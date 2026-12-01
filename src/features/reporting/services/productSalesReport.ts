@@ -1,4 +1,5 @@
-import { loadStationSalesLines, type StationLine } from './stationSalesReport';
+import { supabase } from '@/api';
+import { type loadStationSalesLines, type StationLine } from './stationSalesReport';
 
 export interface ProductSalesSummary {
   bonusQuantity: number;
@@ -59,5 +60,14 @@ export function summarizeProductSales(lines: StationLine[], byOptions = false, l
 }
 
 export async function loadProductSalesSummary(args: Parameters<typeof loadStationSalesLines>[0]): Promise<ProductSalesSummary[]> {
-  return summarizeProductSales(await loadStationSalesLines({ ...args, includeCost: false }), args.filters.sales_view === 'options', args.lang);
+  args.signal?.throwIfAborted();
+  const query = supabase.rpc('get_product_sales_summary', {
+    p_branch_id: args.branchId, p_from_ts: args.fromTs,
+    p_to_exclusive_ts: args.toExclusiveTs, p_filters: { ...args.filters }, p_lang: args.lang,
+  });
+  const { data, error } = await (args.signal ? query.abortSignal(args.signal) : query);
+  args.signal?.throwIfAborted();
+  if (error) throw new Error(error.message || 'PRODUCT_REPORT_LOAD_FAILED');
+  if (!Array.isArray(data)) throw new Error('REPORT_DATASET_INCOMPLETE');
+  return data as unknown as ProductSalesSummary[];
 }
