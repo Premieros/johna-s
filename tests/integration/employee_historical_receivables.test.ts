@@ -225,7 +225,7 @@ describe.skipIf(!dbUrl)('employee historical receivables', () => {
       client,
       ids.users.branch_manager,
       `SELECT public.get_employee_receivables_period_summary($1,$2,$3) AS result`,
-      [ids.branchA, today, monthStart],
+      [ids.branchA, today, String((await client.query(`SELECT ($1::date - 1)::text AS previous_day`, [today])).rows[0].previous_day)],
     );
     expect(invalidPeriod.error).toContain('EMPLOYEE_RECEIVABLE_PERIOD_INVALID');
 
