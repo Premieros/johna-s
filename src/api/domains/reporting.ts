@@ -36,9 +36,9 @@ export interface ConsumptionLatestRow {
  consumption_value: number; price_missing: boolean; product_sold_quantity?: number;
 }
 export interface ManufacturedUnitConsumptionRow {
- branch_id: string; branch_name: string; product_id: string; product_name: string;
+ branch_id: string; branch_name: string; product_id: string | null; product_name: string | null;
  inventory_unit_id: string; inventory_unit_name: string; inventory_unit_code: string;
- consumed_quantity: number; returned_quantity: number; net_quantity: number; product_sold_quantity: number;
+ consumed_quantity: number; returned_quantity: number; net_quantity: number; product_sold_quantity?: number;
 }
 export interface ConsumptionLatestResult {
  manufactured_units?: ManufacturedUnitConsumptionRow[] | null;
@@ -51,6 +51,7 @@ export interface ConsumptionLatestResult {
 
 export const reporting = {
   getRecordedConsumptionReport(p: { p_branch_id: string | null; p_from_date: string; p_to_date: string; p_search: string; p_page: number; p_page_size: number }, signal?: AbortSignal): ApiResult<ConsumptionLatestResult> { return rpc('get_recorded_consumption_report', p, signal); },
+  getRecordedConsumptionBreakdown(p: { p_branch_id: string | null; p_from_date: string; p_to_date: string; p_group_by: 'product' | 'unit'; p_search: string; p_page: number; p_page_size: number }, signal?: AbortSignal): ApiResult<ConsumptionLatestResult> { return rpc('get_recorded_consumption_breakdown', p, signal); },
   getSoldRecipeConsumptionReport(p: { p_branch_id: string | null; p_from_date: string; p_to_date: string; p_group_by: 'material' | 'product' | 'unit'; p_search: string; p_page: number; p_page_size: number }, signal?: AbortSignal): ApiResult<ConsumptionLatestResult> { return rpc('get_sold_recipe_consumption_report', p, signal); },
   getConsumptionLatestReport(p: { p_branch_id: string | null; p_from_date: string; p_to_date: string; p_group_by: 'material' | 'product'; p_search: string; p_include_waste: boolean; p_page: number; p_page_size: number }, signal?: AbortSignal): ApiResult<ConsumptionLatestResult> { return rpc('get_consumption_latest_report', p, signal); },
   getOperationalStockSource(p: { p_branch_id: string | null; p_warehouse_id: string | null; p_low_stock: boolean }, signal?: AbortSignal): ApiResult<OperationalStockSource> { return rpc('get_operational_stock_source', p, signal); },

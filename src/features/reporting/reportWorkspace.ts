@@ -11,11 +11,11 @@ export const BASIC_REPORTS: BasicReport[] = [
   { key: 'sales', ar: 'المبيعات الشامل', en: 'Comprehensive Sales', descriptionAr: 'الفواتير والمنتجات والإضافات والخامات والوحدات المصنعة والمرتجعات', descriptionEn: 'Invoices, products, saved modifiers, materials, manufactured units and returns', views: [
     op('sales', 'الفواتير', 'Invoices'), op('sales_by_product', 'المنتجات وخيارات الإضافات', 'Products & saved options'),
     { ...op('component_consumption','الخامات المرتبطة بالمبيعات','Sales-related materials'),key:'sales_materials',consumptionGroup:'material' },
-    { ...op('component_consumption','الوحدات المصنعة المرتبطة بالمبيعات','Sales-related manufactured units'),key:'sales_manufactured_units',consumptionGroup:'unit' },
+    { ...op('component_consumption','حركات الوحدات المصنعة المسجلة','Recorded manufactured-unit movements'),key:'sales_manufactured_units',consumptionGroup:'unit' },
     op('sales_by_station', 'تفاصيل الأصناف والمحطات', 'Items & stations'), op('cashier_performance', 'أداء الموظفين', 'Employee performance'), op('returns', 'المرتجعات', 'Returns'),
   ] },
-  { key: 'consumption', ar: 'استهلاك الخامات وتكلفته', en: 'Material Consumption & Cost', descriptionAr: 'صافي المباع × الوصفة الحالية × آخر سعر معتمد؛ بالخامـة أو المنتج، وبلا سعر يُحسب بصفر', descriptionEn: 'Net sold × current recipes × latest approved price, by material or product; missing prices count as zero', views: [
-    op('component_consumption', 'استهلاك المباع بالوصفة الحالية', 'Sold-item consumption at current recipes'),
+  { key: 'consumption', ar: 'استهلاك الخامات وتكلفته', en: 'Material Consumption & Cost', descriptionAr: 'حركات المخزون وكلفة الاستهلاك المسجلة، بالخامة أو المنتج، دون إعادة الحساب', descriptionEn: 'Recorded inventory movements and historical costs, by material or product, without recalculation', views: [
+    op('component_consumption', 'استهلاك المباع المسجل', 'Recorded sales consumption'),
     op('raw_material_current_cost', 'الأسعار المعتمدة الحالية ومصادرها', 'Current approved prices and sources'),
     op('recipe_costs', 'تكلفة الوصفة الحالية', 'Current recipe cost'), op('sales_component_reconciliation', 'مطابقة النظري والفعلي', 'Theoretical vs actual reconciliation'),
   ] },
