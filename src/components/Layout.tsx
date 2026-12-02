@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity, AlertTriangle, ArrowLeft, ArrowLeftRight, ArrowRight, BarChart3, BadgeDollarSign, Boxes, BookOpenText, Building2, Calculator, ChefHat,
   ChevronDown, ClipboardCheck, FileSpreadsheet, FileText, FlaskConical,
@@ -77,6 +77,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [expandedGroups, setExpandedGroups] = useState<Set<MenuGroup>>(() => new Set());
   const [desktopSidebarHidden, setDesktopSidebarHidden] = useState(() =>
     typeof window !== 'undefined' && window.localStorage.getItem('premier:desktop-sidebar-hidden') === '1',
   );
@@ -118,10 +119,9 @@ export function Layout({ children }: { children: ReactNode }) {
 
   const visibleItems = useMemo(
     () => MENU_ITEMS.filter((item) =>
-      // Approval Center now lives in the header bell, not the sidebar/tabs.
-      item.id !== 'approvals' &&
       (!item.permission || can(item.permission)) &&
       (!item.permissionsAny || item.permissionsAny.some((permission) => can(permission))) &&
+      (!item.permissionsAll || item.permissionsAll.every((permission) => can(permission))) &&
       (!item.superAdminOnly || user?.role === 'super_admin') &&
       (!item.ownerOnly || isAdmin),
     ),
@@ -132,11 +132,12 @@ export function Layout({ children }: { children: ReactNode }) {
     return acc;
   }, {} as Record<MenuGroup, typeof visibleItems>), [visibleItems]);
 
-  const activeMenuGroup = useMemo<MenuGroup | null>(() => {
-    const activeItem = [...visibleItems]
-      .filter((item) => location.pathname === item.route || location.pathname.startsWith(`${item.route}/`))
+  const activeMenuItem = useMemo(() => {
+    const decoded = (path: string) => { try { return decodeURIComponent(path); } catch { return path; } };
+    const pathname = decoded(location.pathname);
+    return [...visibleItems]
+      .filter((item) => pathname === decoded(item.route) || pathname.startsWith(`${decoded(item.route)}/`))
       .sort((a, b) => b.route.length - a.route.length)[0];
-    return activeItem?.group ?? null;
   }, [location.pathname, visibleItems]);
 
   useEffect(() => {
@@ -145,7 +146,7 @@ export function Layout({ children }: { children: ReactNode }) {
   }, [desktopSidebarHidden]);
 
   const mobilePrimaryItems = useMemo(() => {
-    const priority = ['dashboard', 'pos', 'operations-center', 'inventory-center', 'sales'];
+    const priority = ['dashboard', 'pos', 'floor-plan', 'inventory', 'sales'];
     const picked = priority
       .map((id) => visibleItems.find((item) => item.id === id))
       .filter((item): item is (typeof visibleItems)[number] => !!item);
@@ -381,35 +382,36 @@ export function Layout({ children }: { children: ReactNode }) {
           <div className="mb-3 px-3 text-xs font-semibold text-ui-muted">
             {ar ? 'أقسام النظام' : 'System sections'}
           </div>
-          {/* One sidebar destination per section. The full permission-filtered
-              list stays available as tabs inside its shared workspace. */}
           {(Object.keys(MENU_GROUPS) as MenuGroup[]).map((group) => {
             const items = grouped[group] ?? [];
             if (!items.length) return null;
-            const landing = items[0];
-            const active = activeMenuGroup === group;
+            const expanded = expandedGroups.has(group);
+            const active = activeMenuItem?.group === group;
             return (
               <section key={group} data-testid={`nav-group-${group}`} className="mb-1">
-                <NavLink
+                <button
+                  type="button"
                   data-testid={`nav-group-entry-${group}`}
-                  to={landing.route}
-                  onPointerEnter={() => prefetchAppRoute(landing.route)}
-                  onFocus={() => prefetchAppRoute(landing.route)}
-                  onClick={() => setMobileOpen(false)}
-                  aria-current={active ? 'page' : undefined}
-                  className={`flex min-h-12 items-center gap-3 rounded-xl px-3 text-sm font-bold transition-colors ${active ? 'bg-ui-primary text-ui-primary-fg shadow-ui-sm' : 'text-ui-muted hover:bg-ui-primary-soft hover:text-ui-primary'}`}
+                  aria-expanded={expanded}
+                  aria-controls={`nav-group-pages-${group}`}
+                  onClick={() => setExpandedGroups((current) => {
+                    const next = new Set(current);
+                    if (next.has(group)) next.delete(group);
+                    else next.add(group);
+                    return next;
+                  })}
+                  className={`flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-start text-sm font-bold transition-colors ${active ? 'bg-ui-primary text-ui-primary-fg shadow-ui-sm' : 'text-ui-muted hover:bg-ui-primary-soft hover:text-ui-primary'}`}
                 >
-                  {ICONS[landing.icon]}
+                  {ICONS[items[0].icon]}
                   <span className="flex-1 truncate">{MENU_GROUPS[group][ar ? 'ar' : 'en']}</span>
-
-                </NavLink>
-                {active && items.length > 1 && (
-                  <div data-testid={`nav-group-pages-${group}`} className="mt-1 space-y-0.5 ps-3">
-                    {items.map((item) => {
-                      const selected = location.pathname === item.route || location.pathname.startsWith(`${item.route}/`);
-                      return (
-                        <NavLink
-                          key={item.id}
+                  <ChevronDown aria-hidden="true" className={`h-4 w-4 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+                </button>
+                <ul id={`nav-group-pages-${group}`} data-testid={`nav-group-pages-${group}`} hidden={!expanded} className="mt-1 space-y-0.5 ps-3">
+                  {items.map((item) => {
+                    const selected = activeMenuItem?.id === item.id;
+                    return (
+                      <li key={item.id}>
+                        <Link
                           data-testid={`sidebar-nav-item-${item.id}`}
                           to={item.route}
                           onPointerEnter={() => prefetchAppRoute(item.route)}
@@ -418,12 +420,12 @@ export function Layout({ children }: { children: ReactNode }) {
                           aria-current={selected ? 'page' : undefined}
                           className={`flex min-h-9 items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${selected ? 'bg-ui-primary-soft text-ui-primary' : 'text-ui-muted hover:bg-ui-page-alt hover:text-ui-text'}`}
                         >
-                          <span className="min-w-0 flex-1 truncate">{item.label ? item.label[ar ? 'ar' : 'en'] : item.labelKey ? t(item.labelKey) : item.id}</span>
-                        </NavLink>
-                      );
-                    })}
-                  </div>
-                )}
+                          <span className="min-w-0 flex-1">{item.label ? item.label[ar ? 'ar' : 'en'] : t(item.labelKey)}</span>
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
               </section>
             );
           })}
@@ -439,33 +441,6 @@ export function Layout({ children }: { children: ReactNode }) {
             data-testid="design-content-surface"
             className={`min-h-[calc(100vh-64px)] w-full min-w-0 space-y-3 ${fullWidthContent ? 'max-w-none' : 'mx-auto max-w-[1600px]'}`}
           >
-            {activeMenuGroup && (grouped[activeMenuGroup]?.length ?? 0) > 1 && (
-              <section data-testid="section-workspace-tabs" aria-label={MENU_GROUPS[activeMenuGroup][ar ? 'ar' : 'en']} className={`rounded-2xl border border-ui-border bg-ui-surface p-2 shadow-ui-sm ${desktopSidebarHidden ? '' : 'lg:hidden'}`}>
-                <div className="mb-1 flex items-center justify-between gap-2 px-2">
-                  <h1 className="text-base font-black text-ui-text">{MENU_GROUPS[activeMenuGroup][ar ? 'ar' : 'en']}</h1>
-                  <span className="text-xs font-medium text-ui-subtle">{ar ? 'اختر الشاشة' : 'Choose a screen'}</span>
-                </div>
-                <nav data-testid="section-tabs-list" aria-label={ar ? 'شاشات القسم' : 'Section pages'} className="flex min-w-0 gap-1.5 overflow-x-auto overscroll-x-contain whitespace-nowrap border-b border-ui-border pb-2">
-                  {grouped[activeMenuGroup].map((item) => {
-                    const selected = location.pathname === item.route || location.pathname.startsWith(`${item.route}/`);
-                    return (
-                      <NavLink
-                        key={item.id}
-                        data-testid={`nav-item-${item.id}`}
-                        to={item.route}
-                        onPointerEnter={() => prefetchAppRoute(item.route)}
-                        onFocus={() => prefetchAppRoute(item.route)}
-                        aria-current={selected ? 'page' : undefined}
-                        className={`inline-flex min-h-10 shrink-0 items-center gap-2 rounded-lg border-b-2 px-3 py-2 text-sm font-semibold transition-colors ${selected ? 'border-ui-primary bg-ui-primary-soft text-ui-primary' : 'border-transparent text-ui-muted hover:bg-ui-page-alt hover:text-ui-text'}`}
-                      >
-                        {ICONS[item.icon]}
-                        <span>{item.label ? item.label[ar ? 'ar' : 'en'] : item.labelKey ? t(item.labelKey) : item.id}</span>
-                      </NavLink>
-                    );
-                  })}
-                </nav>
-              </section>
-            )}
             {children}
           </div>
         </main>

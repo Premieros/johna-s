@@ -5,9 +5,6 @@ type RouteLoader = () => Promise<unknown>;
 const routeLoaders: Partial<Record<string, RouteLoader>> = {
   [APP_ROUTES.dashboard]: () => import('@/features/dashboard/pages/DashboardEnhancedPage'),
   [APP_ROUTES.pos]: () => import('@/features/pos/pages/PosWorkspacePage'),
-  [APP_ROUTES.operationsCenter]: () => import('@/features/operations/pages/OperationsCenterPage'),
-  [APP_ROUTES.inventoryCenter]: () => import('@/features/inventory/pages/InventoryCenterPage'),
-  [APP_ROUTES.procurementCenter]: () => import('@/features/trade/pages/ProcurementCenterPage'),
   [APP_ROUTES.products]: () => import('@/features/catalog/pages/ProductsPage'),
   [APP_ROUTES.inventory]: () => import('@/features/inventory/pages/InventoryPage'),
   [APP_ROUTES.inventoryLedger]: () => import('@/features/inventory/pages/InventoryLedgerPage'),
@@ -21,7 +18,8 @@ const routeLoaders: Partial<Record<string, RouteLoader>> = {
 const prefetched = new Set<string>();
 
 export function prefetchAppRoute(route: string): void {
-  const baseRoute = route.startsWith(`${APP_ROUTES.pos}/`) ? APP_ROUTES.pos : route;
+  const baseRoute = [APP_ROUTES.pos, APP_ROUTES.reports, APP_ROUTES.settings]
+    .find((prefix) => route.startsWith(`${prefix}/`)) ?? route;
   const loader = routeLoaders[baseRoute];
   if (!loader || prefetched.has(baseRoute)) return;
   prefetched.add(baseRoute);

@@ -32,14 +32,13 @@ type Tab = 'overview' | 'raw_prices' | 'orders' | 'supplier' | 'period' | 'valua
 type RawHistoryTarget = Pick<RawLatestPriceRow, 'raw_material_id' | 'raw_material_name' | 'branch_id' | 'latest_cost' | 'price_source' | 'priced_at'>;
 type SalesCostSummary = { sales_count: number; net_sales: number; cogs: number; ratio: number };
 
-export function CostingCenterPage() {
+export function CostingCenterPage({ view: tab = 'overview' }: { view?: Tab } = {}) {
   const { t, lang } = useLanguage();
   const isAr = lang === 'ar';
   const { show } = useToast();
   const branchFilter = useBranchFilter();
   const history = useHistoryAccess();
 
-  const [tab, setTab] = useState<Tab>('overview');
   const [overview, setOverview] = useState<CostingOverviewRow[]>([]);
   const [overviewScope, setOverviewScope] = useState<string | null>(null);
   const [orders, setOrders] = useState<HistoricalOrderMargin[]>([]);
@@ -502,7 +501,12 @@ export function CostingCenterPage() {
     { key: 'detail', header: isAr ? 'التوضيح' : 'Details', render: (r) => r.source_detail || '-' },
   ];
 
-  const tabBtn = (key: Tab, label: string) => <button onClick={() => setTab(key)} className={`px-4 py-2 rounded-xl text-sm font-medium transition-all duration-200 ${tab === key ? 'bg-ui-primary text-ui-primary-fg shadow-lg shadow-ui-primary/25 scale-[1.02]' : 'liquid-glass text-ui-text hover:border-ui-primary/40 hover:bg-ui-surface/90'}`}>{label}</button>;
+  const title: Record<Tab, string> = {
+    overview: t('costingOverview'), period: isAr ? 'تكلفة فترة' : 'Period Cost',
+    raw_prices: isAr ? 'أسعار الخامات' : 'Raw Material Prices',
+    valuation: isAr ? 'قيمة المخزون بآخر سعر' : 'Inventory at Latest Price',
+    orders: t('orderMargin'), supplier: t('supplierImpact'),
+  };
 
   const handleExportOverview = () => exportToExcel(filteredOverview.map((r) => ({ Product: r.product_name, Barcode: r.barcode || '', SKU: r.sku || '', Category: r.category_name || '', Type: r.product_type, SalePrice: r.sale_price, CurrentUnitCost: r.actual_cost ?? (isAr ? 'غير مكتملة' : 'Incomplete') })), 'costing-overview');
   const handleExportRawCosts = () => exportToExcel(filteredRawCosts.map((r) => ({ RawMaterial: r.raw_material_name, Code: r.raw_material_code || '', StockQuantity: r.stock_quantity, LatestKnownUnitPrice: r.current_price ?? '', LatestReferenceUnitCost: r.latest_cost, PositiveStockValueAtLatestPrice: r.actual_stock_value, NegativeQuantity: r.negative_quantity, EstimatedNegativeCost: r.estimated_negative_value, UnpricedNegativeQuantity: r.unpriced_negative_quantity, EstimatedValueIncludingNegative: r.estimated_net_stock_value, PreviousCost: r.previous_cost ?? '', ChangePct: r.change_pct ?? '', Source: rawPriceSourceLabel(r.price_source), PriceDate: r.priced_at || '', Reference: r.reference_number || '', Detail: r.source_detail || '' })), 'raw-material-cost-valuation');
@@ -511,16 +515,9 @@ export function CostingCenterPage() {
 
   return (
     <DesignSurface testId="costing-center-page">
-      <DesignPageHeader title={t('costingCenter')} subtitle={isAr ? 'تكلفة المنتجات وربحية المبيعات وآخر أسعار الخامات' : 'Product costing, sales margin and latest raw-material prices'} actions={<Button variant="outline" size="sm" disabled={tab === 'overview' ? !hasOverview : !hasReport || loading} onClick={() => { if (tab === 'overview') handleExportOverview(); else if (tab === 'raw_prices') exportToExcel(filteredLatestPrices.map(row => ({ RawMaterial: row.raw_material_name, Code: row.raw_material_code || '', LatestApprovedUnitPrice: row.latest_cost ?? '', Source: rawPriceSourceLabel(row.price_source), PriceDate: row.priced_at || '', Reference: row.reference_number || '' })), 'latest-raw-prices'); else if (tab === 'valuation') handleExportRawCosts(); else if (tab === 'orders') handleExportOrders(); else if (tab === 'period') exportToExcel(periodRows.map((row) => ({ RawMaterial: row.raw_material_name, Unit: row.unit_name, ConsumedQuantity: row.consumed_quantity, LatestPriceCost: row.price_missing ? '' : row.displayed_cost, PriceMissing: row.price_missing || false, From: fromDate, To: toDate })), 'costing-period'); else handleExportSupplier(); }}><Download className="w-4 h-4" /> {t('exportExcel')}</Button>} />
+      <DesignPageHeader title={title[tab]} actions={<Button variant="outline" size="sm" disabled={tab === 'overview' ? !hasOverview : !hasReport || loading} onClick={() => { if (tab === 'overview') handleExportOverview(); else if (tab === 'raw_prices') exportToExcel(filteredLatestPrices.map(row => ({ RawMaterial: row.raw_material_name, Code: row.raw_material_code || '', LatestApprovedUnitPrice: row.latest_cost ?? '', Source: rawPriceSourceLabel(row.price_source), PriceDate: row.priced_at || '', Reference: row.reference_number || '' })), 'latest-raw-prices'); else if (tab === 'valuation') handleExportRawCosts(); else if (tab === 'orders') handleExportOrders(); else if (tab === 'period') exportToExcel(periodRows.map((row) => ({ RawMaterial: row.raw_material_name, Unit: row.unit_name, ConsumedQuantity: row.consumed_quantity, LatestPriceCost: row.price_missing ? '' : row.displayed_cost, PriceMissing: row.price_missing || false, From: fromDate, To: toDate })), 'costing-period'); else handleExportSupplier(); }}><Download className="w-4 h-4" /> {t('exportExcel')}</Button>} />
 
-      <div className="flex gap-1.5 liquid-glass rounded-2xl p-1.5 w-full flex-wrap mb-4" role="tablist">
-        {tabBtn('period', isAr ? 'تكلفة فترة' : 'Period cost')}
-        {tabBtn('overview', t('costingOverview'))}
-        {tabBtn('raw_prices', isAr ? 'أسعار الخامات' : 'Raw Material Prices')}
-        {tabBtn('valuation', isAr ? 'قيمة المخزون بآخر سعر' : 'Inventory at latest price')}
-        {tabBtn('orders', t('orderMargin'))}
-        {tabBtn('supplier', t('supplierImpact'))}
-      </div>
+
 
       {(tab === 'raw_prices' || tab === 'valuation') && <Select label={t('branch')} value={branchId} onChange={event => setBranchId(event.target.value)}><option value="">{t('allBranches')}</option>{visibleBranches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</Select>}
       {(tab === 'overview' || tab === 'orders' || tab === 'period') && <DesignPanel testId="costing-period-filter">

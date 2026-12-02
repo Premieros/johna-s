@@ -6,13 +6,13 @@ const root = resolve(process.cwd());
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 
 describe('UI consolidation contracts', () => {
-  it('keeps section-level navigation compact with all authorized screens available as tabs', () => {
+  it('opens authorized screens from collapsed sidebar groups, not workspace tabs', () => {
     const layout = read('src/components/Layout.tsx');
 
     expect(layout).toContain('data-testid={`nav-group-entry-${group}`}');
-    expect(layout).toContain('data-testid="section-workspace-tabs"');
-    expect(layout).toContain('activeMenuGroup');
-    expect(layout).toContain('grouped[activeMenuGroup].map((item)');
+    expect(layout).not.toContain('section-workspace-tabs');
+    expect(layout).toContain('expandedGroups.has(group)');
+    expect(layout).toContain('aria-expanded={expanded}');
   });
 
   it('keeps phone data cards concise with expandable secondary fields', () => {
@@ -26,13 +26,13 @@ describe('UI consolidation contracts', () => {
     expect(table).toContain('{labels.details}');
   });
 
-  it('uses the canonical page hierarchy for settings and a touch-friendly section rail', () => {
+  it('uses a standalone settings page per route and no nested settings rail', () => {
     const settings = read('src/features/admin/pages/SettingsControlCenterPage.tsx');
 
     expect(settings).toContain("import { Card, PageHeader } from '@/components/PageHeader'");
     expect(settings).toContain('<PageHeader');
-    expect(settings).toContain('data-testid="settings-section-rail"');
-    expect(settings).toContain('overflow-x-auto');
+    expect(settings).not.toContain('settings-section-rail');
+    expect(settings).toContain('title={labels[active]');
   });
 
   it('renders reports as compact cards on phones and full tables above phone size', () => {

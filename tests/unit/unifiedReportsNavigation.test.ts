@@ -7,8 +7,9 @@ const palette = readFileSync('src/components/CommandPalette.tsx', 'utf8');
 const routes = readFileSync('src/app/routes.tsx', 'utf8');
 
 describe('unified reports navigation permissions', () => {
-  it('exposes one reports menu destination for operational or financial permission', () => {
-    expect(menu).toContain("id: 'reports'");
+  it('exposes every report as a direct permission-gated destination', () => {
+    expect(menu).toContain('route: reportScreenRoute(view.key)');
+    expect(menu).toContain('permissionsAll: view.permissions');
     expect(menu).toContain("permissionsAny: ['reports.view', 'reports.financial']");
     expect(menu).not.toContain("id: 'financial-reports'");
   });

@@ -30,6 +30,8 @@ import {
   Sparkles,
   AlertTriangle,
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { APP_ROUTES } from '@/core/navigation/routes';
 import { useLanguage } from '@/context/LanguageContext';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/components/Toast';
@@ -54,15 +56,15 @@ import { loadImportExportValidationContext } from '../validation-context-service
 import { ImportExecutor } from '../import-executor';
 import { ExportService } from '../export-service';
 
-export function ImportExportCenterPage() {
+export function ImportExportCenterPage({ view: activeTab = 'import' }: { view?: 'import' | 'export' | 'templates' | 'logs' } = {}) {
   const { lang } = useLanguage();
   const isAr = lang === 'ar';
   const { user } = useAuth();
   const { show } = useToast();
   const history = useHistoryAccess();
 
-  // Active Main Tab
-  const [activeTab, setActiveTab] = useState<'import' | 'export' | 'templates' | 'logs'>('import');
+  const navigate = useNavigate();
+  const titles = { import: ['استيراد البيانات', 'Import Data'], export: ['تصدير البيانات', 'Export Data'], templates: ['قوالب إكسل', 'Excel Templates'], logs: ['سجل الاستيراد والتصدير', 'Import & Export History'] };
 
   // Master Data Context for Validation & Branch Isolation
   const [validationContext, setValidationContext] = useState<ValidationContext>({
@@ -432,7 +434,7 @@ export function ImportExportCenterPage() {
       <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto">
         {/* Page Header */}
         <DesignPageHeader
-          title={isAr ? 'مركز الاستيراد والتصدير الموحد' : 'Unified Import & Export Center'}
+          title={titles[activeTab][isAr ? 0 : 1]}
           description={
             isAr
               ? 'المنظومة المركزية الشاملة لجميع عمليات إكسل: استيراد وتصدير الأصناف والمواد الخام والوصفات والمشتريات مع التحقق الصارم من العلاقات والصلاحيات'
@@ -453,62 +455,6 @@ export function ImportExportCenterPage() {
             </div>
           }
         />
-
-        {/* Navigation Tabs */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-border/50 pb-2">
-          <button
-            onClick={() => setActiveTab('import')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${
-              activeTab === 'import'
-                ? 'bg-primary text-primary-foreground shadow-sm'
-                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-            }`}
-          >
-            <Upload className="w-4 h-4" />
-            <span>{isAr ? 'معالج الاستيراد (Import Wizard)' : 'Import Wizard'}</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('export')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${
-              activeTab === 'export'
-                ? 'bg-primary text-primary-foreground shadow-sm'
-                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-            }`}
-          >
-            <Download className="w-4 h-4" />
-            <span>{isAr ? 'تصدير البيانات (Export)' : 'Export Center'}</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('templates')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${
-              activeTab === 'templates'
-                ? 'bg-primary text-primary-foreground shadow-sm'
-                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-            }`}
-          >
-            <FileSpreadsheet className="w-4 h-4" />
-            <span>{isAr ? 'قوالب Excel الجاهزة (Templates)' : 'Excel Templates'}</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('logs')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${
-              activeTab === 'logs'
-                ? 'bg-primary text-primary-foreground shadow-sm'
-                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-            }`}
-          >
-            <Clock className="w-4 h-4" />
-            <span>{isAr ? 'سجل العمليات السابقة' : 'Operation History'}</span>
-            {operationLogs.length > 0 && (
-              <span className="ml-1 px-1.5 py-0.5 rounded-full text-xs bg-muted text-foreground">
-                {operationLogs.length}
-              </span>
-            )}
-          </button>
-        </div>
 
         {/* ========================================================================= */}
         {/* TAB 1: IMPORT WIZARD */}
@@ -1171,7 +1117,7 @@ export function ImportExportCenterPage() {
                       if (selectedEntity === 'products') window.location.hash = '/products';
                       else if (selectedEntity === 'recipes') window.location.hash = '/products';
                       else if (selectedEntity === 'purchases') window.location.hash = '/purchases';
-                      else setActiveTab('logs');
+                      else navigate(APP_ROUTES.importExportHistory);
                     }}
                     className="px-6 gap-2"
                   >

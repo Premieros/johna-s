@@ -6,15 +6,12 @@ import { useAuth } from '../context/AuthContext';
 import { useRoles } from '../context/RolesContext';
 import { Layout } from '../components/Layout';
 import { useCan, isAdminRole, type Permission } from '../lib/permissions';
-import { APP_ROUTES } from '@/core/navigation/routes';
+import { APP_ROUTES, REPORT_SCREEN_PATTERN } from '@/core/navigation/routes';
 import { PageLoadFallback } from '@/components/PageProgressLoader';
 
 const LoginPage = lazy(() => import('../features/auth/pages/LoginPage').then(m => ({ default: m.LoginPage })));
 const DashboardPage = lazy(() => import('../features/dashboard/pages/DashboardEnhancedPage').then(m => ({ default: m.DashboardEnhancedPage })));
 const V2GatewayPage = lazy(() => import('../v2/pages/V2GatewayPage').then(m => ({ default: m.V2GatewayPage })));
-const OperationsCenterPage = lazy(() => import('../features/operations/pages/OperationsCenterPage').then(m => ({ default: m.OperationsCenterPage })));
-const InventoryCenterPage = lazy(() => import('../features/inventory/pages/InventoryCenterPage').then(m => ({ default: m.InventoryCenterPage })));
-const ProcurementCenterPage = lazy(() => import('../features/trade/pages/ProcurementCenterPage').then(m => ({ default: m.ProcurementCenterPage })));
 const PosWorkspacePage = lazy(() => import('../features/pos/pages/PosWorkspacePage').then(m => ({ default: m.PosWorkspacePage })));
 const ActiveOrdersPage = lazy(() => import('../features/pos/pages/ActiveOrdersPage').then(m => ({ default: m.ActiveOrdersPage })));
 const ProductsPage = lazy(() => import('../features/catalog/pages/ProductsPage').then(m => ({ default: m.ProductsPage })));
@@ -76,16 +73,16 @@ function resolveLandingRoute(can: (permission: Permission) => boolean, role?: st
     ['products.view', APP_ROUTES.products], ['categories.view', APP_ROUTES.categories],
     ['raw_materials.view', APP_ROUTES.rawMaterials], ['inventory.view', APP_ROUTES.inventory],
     ['warehouses.view', APP_ROUTES.warehouses], ['inventory.ledger.view', APP_ROUTES.inventoryLedger],
-    ['purchases.view', APP_ROUTES.purchases], ['customers.view', APP_ROUTES.customers], ['suppliers.view', APP_ROUTES.suppliers],
+    ['purchases.view', APP_ROUTES.purchases], ['purchases.requests', APP_ROUTES.purchaseRequests], ['purchases.rfq', APP_ROUTES.rfqs], ['purchases.receiving', APP_ROUTES.receiving], ['products.create', APP_ROUTES.productSetup], ['customers.view', APP_ROUTES.customers], ['suppliers.view', APP_ROUTES.suppliers],
     ['expenses.view', APP_ROUTES.expenses], ['sales.view', APP_ROUTES.sales], ['shifts.view', APP_ROUTES.shifts],
-    ['reports.view', APP_ROUTES.reports], ['reports.financial', APP_ROUTES.financialReports], ['accounts.view', APP_ROUTES.accounts],
+    ['reports.view', APP_ROUTES.reports], ['reports.costing', APP_ROUTES.costingCenter], ['reports.financial', APP_ROUTES.financialReports], ['accounts.view', APP_ROUTES.accounts],
     ['users.view', APP_ROUTES.users], ['roles.permissions.manage', APP_ROUTES.permissions], ['audit.view', APP_ROUTES.auditLog], ['branches.manage', APP_ROUTES.branches], ['settings.manage', APP_ROUTES.settings],
   ];
   for (const [permission, route] of candidates) if (can(permission)) return route;
   return null;
 }
 
-function ProtectedRoute({ children, permission, permissionsAny, fullscreen, superAdminOnly = false, ownerOnly = false }: { children: ReactNode; permission?: Permission; permissionsAny?: Permission[]; fullscreen?: boolean; superAdminOnly?: boolean; ownerOnly?: boolean }) {
+function ProtectedRoute({ children, permission, permissionsAny, permissionsAll, fullscreen, superAdminOnly = false, ownerOnly = false }: { children: ReactNode; permission?: Permission; permissionsAny?: Permission[]; permissionsAll?: Permission[]; fullscreen?: boolean; superAdminOnly?: boolean; ownerOnly?: boolean }) {
   const { session, loading, user, needsOrganizationSetup } = useAuth();
   const { loading: rolesLoading } = useRoles();
   const can = useCan();
@@ -97,6 +94,7 @@ function ProtectedRoute({ children, permission, permissionsAny, fullscreen, supe
   if (ownerOnly && !isAdminRole(user.role)) return landingRoute ? <Navigate to={landingRoute} replace /> : <NoAccessPage />;
   if (permission && !can(permission)) return landingRoute ? <Navigate to={landingRoute} replace /> : <NoAccessPage />;
   if (permissionsAny && !permissionsAny.some((candidate) => can(candidate))) return landingRoute ? <Navigate to={landingRoute} replace /> : <NoAccessPage />;
+  if (permissionsAll && !permissionsAll.every((candidate) => can(candidate))) return landingRoute ? <Navigate to={landingRoute} replace /> : <NoAccessPage />;
   if (fullscreen) return <>{children}</>;
   return <Layout>{children}</Layout>;
 }
@@ -131,9 +129,9 @@ export function AppRoutes() {
         <Route path={`${APP_ROUTES.frontendV2}/pos`} element={<ProtectedRoute permission="pos.view" fullscreen><Navigate to={APP_ROUTES.pos} replace /></ProtectedRoute>} />
         <Route path={`${APP_ROUTES.frontendV2}/shifts`} element={<ProtectedRoute permission="shifts.view" fullscreen><Navigate to={APP_ROUTES.shifts} replace /></ProtectedRoute>} />
         <Route path={APP_ROUTES.dashboard} element={<ProtectedRoute permission="dashboard.view"><DashboardPage /></ProtectedRoute>} />
-        <Route path={APP_ROUTES.operationsCenter} element={<ProtectedRoute permission="dashboard.view"><OperationsCenterPage /></ProtectedRoute>} />
-        <Route path={APP_ROUTES.inventoryCenter} element={<ProtectedRoute permission="inventory.view"><InventoryCenterPage /></ProtectedRoute>} />
-        <Route path={APP_ROUTES.procurementCenter} element={<ProtectedRoute permission="purchases.view"><ProcurementCenterPage /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.operationsCenter} element={<ProtectedRoute permission="dashboard.view"><Navigate to={APP_ROUTES.dashboard} replace /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.inventoryCenter} element={<ProtectedRoute permission="inventory.view"><Navigate to={APP_ROUTES.inventory} replace /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.procurementCenter} element={<ProtectedRoute permission="purchases.view"><Navigate to={APP_ROUTES.purchases} replace /></ProtectedRoute>} />
         <Route path={APP_ROUTES.manufacturingCenter} element={<Navigate to={APP_ROUTES.inventoryUnits} replace />} />
         <Route path={APP_ROUTES.pos} element={<ProtectedRoute permission="pos.view" fullscreen><PosWorkspacePage /></ProtectedRoute>} />
         <Route path={`${APP_ROUTES.pos}/:orderId`} element={<ProtectedRoute permission="pos.view" fullscreen><PosWorkspacePage /></ProtectedRoute>} />
@@ -144,7 +142,9 @@ export function AppRoutes() {
         <Route path="/tables" element={<ProtectedRoute permission="floor_plan.view"><Navigate to={APP_ROUTES.floorPlan} replace /></ProtectedRoute>} />
         <Route path={APP_ROUTES.products} element={<ProtectedRoute permission="products.view"><ProductsPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.pricing} element={<ProtectedRoute permission="products.view"><PricingPage /></ProtectedRoute>} />
-        <Route path={`${APP_ROUTES.products}/setup`} element={<ProtectedRoute permission="products.create"><ProductSetupWizardPage /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.pricingManufactured} element={<ProtectedRoute permission="products.view" permissionsAll={["raw_materials.view"]}><PricingPage view="manufactured" key="manufactured" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.pricingRaw} element={<ProtectedRoute permission="products.view" permissionsAll={["raw_materials.view"]}><PricingPage view="raw" key="raw" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.productSetup} element={<ProtectedRoute permission="products.create"><ProductSetupWizardPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.productModifiers} element={<ProtectedRoute permission="products.modifiers.manage"><ProductModifiersPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.productModifierOptions} element={<ProtectedRoute permission="products.modifiers.manage"><ProductModifierOptionsPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.categories} element={<ProtectedRoute permission="categories.view"><CategoriesPage /></ProtectedRoute>} />
@@ -156,6 +156,8 @@ export function AppRoutes() {
         <Route path={APP_ROUTES.inventory} element={<ProtectedRoute permission="inventory.view"><InventoryPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.warehouses} element={<ProtectedRoute permission="warehouses.view"><WarehousesPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.rawMaterials} element={<ProtectedRoute permission="raw_materials.view"><RawMaterialsPage /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.rawBatches} element={<ProtectedRoute permission="raw_materials.view"><RawMaterialsPage view="batches" key="batches" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.rawStock} element={<ProtectedRoute permission="raw_materials.view"><RawMaterialsPage view="stock" key="stock" /></ProtectedRoute>} />
         <Route path={APP_ROUTES.recipes} element={<Navigate to={APP_ROUTES.products} replace />} />
         <Route path={APP_ROUTES.production} element={<Navigate to={APP_ROUTES.inventoryUnits} replace />} />
         <Route path={APP_ROUTES.productionUnits} element={<Navigate to={APP_ROUTES.inventoryUnits} replace />} />
@@ -166,22 +168,31 @@ export function AppRoutes() {
         <Route path={APP_ROUTES.stockValuation} element={<ProtectedRoute permission="inventory.ledger.view"><StockValuationPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.lowStockAlerts} element={<ProtectedRoute permission="inventory.view"><LowStockAlertsPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.costingCenter} element={<ProtectedRoute permission="reports.costing"><CostingCenterPage /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.costingPeriod} element={<ProtectedRoute permission="reports.costing"><CostingCenterPage key="period" view="period" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.costingRawPrices} element={<ProtectedRoute permission="reports.costing"><CostingCenterPage key="raw_prices" view="raw_prices" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.costingValuation} element={<ProtectedRoute permission="reports.costing"><CostingCenterPage key="valuation" view="valuation" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.costingOrders} element={<ProtectedRoute permission="reports.costing"><CostingCenterPage key="orders" view="orders" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.costingSupplier} element={<ProtectedRoute permission="reports.costing"><CostingCenterPage key="supplier" view="supplier" /></ProtectedRoute>} />
         <Route path={APP_ROUTES.branches} element={<ProtectedRoute permission="branches.manage"><BranchesPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.purchases} element={<ProtectedRoute permission="purchases.view"><PurchasesPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.purchaseRequests} element={<ProtectedRoute permission="purchases.requests"><PurchaseRequestsPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.rfqs} element={<ProtectedRoute permission="purchases.rfq"><RfqsPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.receiving} element={<ProtectedRoute permission="purchases.receiving"><ReceivingPage /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.supplierEvaluation} element={<ProtectedRoute permission="purchases.receiving"><ReceivingPage view="evaluation" key="evaluation" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.purchaseReceipts} element={<ProtectedRoute permission="purchases.receiving"><ReceivingPage view="receipts" key="receipts" /></ProtectedRoute>} />
         <Route path={APP_ROUTES.customers} element={<ProtectedRoute permission="customers.view"><CustomersPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.suppliers} element={<ProtectedRoute permission="suppliers.view"><SuppliersPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.expenses} element={<ProtectedRoute permission="expenses.view"><ExpensesPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.sales} element={<ProtectedRoute permission="sales.view"><SalesPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.shifts} element={<ProtectedRoute permission="shifts.view"><ShiftsPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.reports} element={<ProtectedRoute permissionsAny={["reports.view", "reports.financial"]}><ReportsCenterPage /></ProtectedRoute>} />
+        <Route path={REPORT_SCREEN_PATTERN} element={<ProtectedRoute permissionsAny={["reports.view", "reports.financial"]}><ReportsCenterPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.financialReports} element={<ProtectedRoute permission="reports.financial"><ReportsCenterPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.accounting} element={<ProtectedRoute permission="reports.financial"><Navigate to={APP_ROUTES.financialReports} replace /></ProtectedRoute>} />
         <Route path={APP_ROUTES.accounts} element={<ProtectedRoute permission="accounts.view"><AccountsPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.employeeReceivables} element={<ProtectedRoute permission="accounts.view"><EmployeeReceivablesPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.payments} element={<ProtectedRoute permission="accounts.view"><PaymentsPage /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.supplierPayments} element={<ProtectedRoute permission="accounts.view"><PaymentsPage fixedTab="ap" key="supplier-payments" /></ProtectedRoute>} />
         <Route path={APP_ROUTES.journal} element={<ProtectedRoute permission="accounts.view"><JournalPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.treasury} element={<ProtectedRoute permission="accounts.view"><TreasuryPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.reconciliation} element={<ProtectedRoute permission="accounts.view"><ReconciliationPage /></ProtectedRoute>} />
@@ -191,10 +202,26 @@ export function AppRoutes() {
         <Route path={APP_ROUTES.approvals} element={<ProtectedRoute permission="approvals.review"><ApprovalCenterPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.auditLog} element={<ProtectedRoute permission="audit.view"><AuditLogPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.settings} element={<ProtectedRoute permission="settings.manage"><SettingsControlCenterPage /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.settingsTaxes} element={<ProtectedRoute permission="settings.manage"><SettingsControlCenterPage key="tax" view="tax" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.settingsOnlinePrices} element={<ProtectedRoute permission="settings.manage"><SettingsControlCenterPage key="online_pricing" view="online_pricing" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.settingsBusinessDay} element={<ProtectedRoute permission="settings.manage"><SettingsControlCenterPage key="business_day" view="business_day" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.settingsBranchStaff} element={<ProtectedRoute permission="settings.manage"><SettingsControlCenterPage key="branch_staff" view="branch_staff" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.settingsAppearance} element={<ProtectedRoute permission="settings.manage"><SettingsControlCenterPage key="appearance" view="appearance" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.settingsLanguage} element={<ProtectedRoute permission="settings.manage"><SettingsControlCenterPage key="language" view="language" /></ProtectedRoute>} />
         <Route path={APP_ROUTES.superAdmin} element={<ProtectedRoute superAdminOnly><SuperAdminConsolePage /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.superAudit} element={<ProtectedRoute superAdminOnly><SuperAdminConsolePage defaultTab="users_audit" usersView="audit" key="platform-audit" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.superHealth} element={<ProtectedRoute superAdminOnly><SuperAdminConsolePage defaultTab="health" key="health" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.superUsers} element={<ProtectedRoute superAdminOnly><SuperAdminConsolePage defaultTab="users_audit" key="users_audit" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.superRoles} element={<ProtectedRoute superAdminOnly><SuperAdminConsolePage defaultTab="roles" key="roles" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.superBranches} element={<ProtectedRoute superAdminOnly><SuperAdminConsolePage defaultTab="branches_override" key="branches_override" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.superControls} element={<ProtectedRoute superAdminOnly><SuperAdminConsolePage defaultTab="system_controls" key="system_controls" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.superSupport} element={<ProtectedRoute superAdminOnly><SuperAdminConsolePage defaultTab="support" key="support" /></ProtectedRoute>} />
         <Route path={APP_ROUTES.basicSettings} element={<ProtectedRoute permission="settings.manage"><Navigate to={APP_ROUTES.settings} replace /></ProtectedRoute>} />
         <Route path={APP_ROUTES.systemHealth} element={<ProtectedRoute permission="settings.manage"><SystemHealthPage /></ProtectedRoute>} />
         <Route path={APP_ROUTES.importExport} element={<ProtectedRoute permission="settings.manage"><ImportExportCenterPage /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.importExportHistory} element={<ProtectedRoute permission="settings.manage"><ImportExportCenterPage view="logs" key="logs" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.excelTemplates} element={<ProtectedRoute permission="settings.manage"><ImportExportCenterPage view="templates" key="templates" /></ProtectedRoute>} />
+        <Route path={APP_ROUTES.exportData} element={<ProtectedRoute permission="settings.manage"><ImportExportCenterPage view="export" key="export" /></ProtectedRoute>} />
         <Route path="*" element={<DefaultRoute />} />
       </Routes>
     </Suspense>

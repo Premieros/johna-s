@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { PackageOpen, Save, History, Trophy } from 'lucide-react';
+import { PackageOpen, Save } from 'lucide-react';
 import * as api from '@/api';
 import { useLanguage } from '@/context/LanguageContext';
 import { useBranchFilter } from '@/lib/useBranchFilter';
@@ -28,7 +28,7 @@ interface ReceivingLine {
 
 type Tab = 'backorders' | 'receipts' | 'evaluation';
 
-export function ReceivingPage() {
+export function ReceivingPage({ view: tab = 'backorders' }: { view?: Tab } = {}) {
   const { t, lang } = useLanguage();
   const branchFilter = useBranchFilter();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -39,7 +39,6 @@ export function ReceivingPage() {
   const { branches } = useBranches();
   const { effectiveSettings } = useSettings();
   const currency = effectiveSettings(branchFilter)?.currency || 'EGP';
-  const [tab, setTab] = useState<Tab>('backorders');
 
   const [backorders, setBackorders] = useState<PurchaseBackorderRow[]>([]);
   const [boLoading, setBoLoading] = useState(false);
@@ -76,16 +75,10 @@ export function ReceivingPage() {
   }, [branchFilter]);
 
   useEffect(() => {
-    loadBackorders();
-    loadReceipts();
-  }, [loadBackorders, loadReceipts]);
-
-  const openTab = (next: Tab) => {
-    setTab(next);
-    if (next === 'evaluation') loadEvaluation();
-    if (next === 'receipts') loadReceipts();
-    if (next === 'backorders') loadBackorders();
-  };
+    if (tab === 'backorders') void loadBackorders();
+    else if (tab === 'receipts') void loadReceipts();
+    else void loadEvaluation();
+  }, [tab, loadBackorders, loadReceipts, loadEvaluation]);
 
   const openReceive = useCallback((row: PurchaseBackorderRow) => {
     if (!canReceive) return;
@@ -104,7 +97,7 @@ export function ReceivingPage() {
   }, [backorders, canReceive]);
 
   useEffect(() => {
-    const purchaseId = searchParams.get('purchaseId');
+    const purchaseId = tab === 'backorders' ? searchParams.get('purchaseId') : null;
     if (!purchaseId || boLoading || backorders.length === 0) return;
     const target = backorders.find((row) => row.purchase_id === purchaseId);
     if (target) {
@@ -120,7 +113,7 @@ export function ReceivingPage() {
     const next = new URLSearchParams(searchParams);
     next.delete('purchaseId');
     setSearchParams(next, { replace: true });
-  }, [backorders, boLoading, lang, openReceive, searchParams, setSearchParams, show]);
+  }, [tab, backorders, boLoading, lang, openReceive, searchParams, setSearchParams, show]);
 
   const updateQty = (i: number, qty: string) => setLines(lines.map((l, idx) => idx === i ? { ...l, qty } : l));
 
@@ -172,8 +165,7 @@ export function ReceivingPage() {
     if (!result?.success) { show(result ? receiveFailureMessage(result) : t('error'), 'error'); return; }
     show(result.fully_received ? t('fullyReceived') : t('partiallyReceived'), 'success');
     setReceiveModal(null);
-    loadBackorders();
-    loadReceipts();
+    void loadBackorders();
   };
 
   const boColumns: Column<PurchaseBackorderRow>[] = [
@@ -215,13 +207,7 @@ export function ReceivingPage() {
 
   return (
     <DesignSurface testId="receiving-page">
-      <DesignPageHeader title={t('receiving')} />
-      <div className="flex gap-2 mb-4">
-        <Button size="sm" variant={tab === 'backorders' ? 'primary' : 'outline'} onClick={() => openTab('backorders')}><PackageOpen className="w-4 h-4" /> {t('backorders')}</Button>
-        <Button size="sm" variant={tab === 'receipts' ? 'primary' : 'outline'} onClick={() => openTab('receipts')}><History className="w-4 h-4" /> {t('receipts')}</Button>
-        <Button size="sm" variant={tab === 'evaluation' ? 'primary' : 'outline'} onClick={() => openTab('evaluation')}><Trophy className="w-4 h-4" /> {t('supplierEvaluation')}</Button>
-      </div>
-
+      <DesignPageHeader title={t(tab === 'backorders' ? 'backorders' : tab === 'receipts' ? 'receipts' : 'supplierEvaluation')} />
       {tab === 'backorders' && (
         <DesignPanel testId="backorders-panel">
           <DataTable columns={boColumns} data={backorders} loading={boLoading} emptyMessage={t('noData')} />

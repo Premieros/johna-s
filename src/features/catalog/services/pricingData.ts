@@ -37,6 +37,7 @@ export type ProductPriceRow = {
 export async function loadPricingRows(params: {
   branchId: string;
   includeRaw: boolean;
+  includeManufactured?: boolean;
   includeProducts: boolean;
   includeCurrentCosts?: boolean;
 }): Promise<{
@@ -52,7 +53,7 @@ export async function loadPricingRows(params: {
           .eq('branch_id', params.branchId)
           .order('name')
       : Promise.resolve({ data: [], error: null }),
-    params.includeRaw
+    (params.includeManufactured ?? params.includeRaw)
       ? supabase
           .from('inventory_units')
           .select('id,code,name,branch_id,cost_price,sale_price,is_active')

@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'reader', role: 'manager' } }) }));
 vi.mock('@/lib/useBranchFilter', () => ({ useBranchFilter: () => 'branch-a' }));
@@ -8,45 +8,45 @@ const permissions = vi.hoisted(() => new Set<string>());
 vi.mock('@/lib/permissions', () => ({ useCan: () => (permission: string) => permissions.has(permission) }));
 vi.mock('@/context/LanguageContext', () => ({ useLanguage: () => ({ lang: 'en' }) }));
 vi.mock('@/features/reporting/pages/ReportsPage', () => ({ ReportsPage: ({ controlledReportType }: { controlledReportType: string }) => <div data-testid="operational-report">{controlledReportType}</div> }));
-vi.mock('@/features/accounting/pages/FinancialReportsPage', () => ({ FinancialReportsPage: () => <div data-testid="financial-report" /> }));
+vi.mock('@/features/accounting/pages/FinancialReportsPage', () => ({ FinancialReportsPage: ({ fixedView }: { fixedView: string }) => <div data-testid="financial-report">{fixedView}</div> }));
 import { ReportsCenterPage } from '@/features/reporting/pages/ReportsCenterPage';
 
-const open = (route = '/reports') => render(<MemoryRouter initialEntries={[route]}><ReportsCenterPage /></MemoryRouter>);
-const navigation = () => within(screen.getByRole('complementary'));
+function RouteEcho() {
+  const location = useLocation();
+  return <output data-testid="report-route">{location.pathname}{location.search}</output>;
+}
+const open = (route = '/reports') => render(<MemoryRouter initialEntries={[route]}>
+  <Routes>
+    <Route path="/reports" element={<ReportsCenterPage />} />
+    <Route path="/reports/:reportKey" element={<ReportsCenterPage />} />
+    <Route path="/financial-reports" element={<ReportsCenterPage />} />
+  </Routes>
+  <RouteEcho />
+</MemoryRouter>);
 beforeEach(() => { permissions.clear(); permissions.add('reports.view'); });
 
 describe('basic report navigation', () => {
-  it('filters discovery and requested views by permissions', () => {
-    open('/reports?type=sales_costs');
-    expect(navigation().queryByRole('button', { name: 'Sales Cost & Profit' })).toBeNull();
-    expect(navigation().queryByRole('button', { name: 'Accounting Reports' })).toBeNull();
+  it('enforces per-report permissions on direct URLs before mounting any restricted report', () => {
+    open('/reports/sales_costs');
     expect(screen.getByTestId('operational-report').textContent).toBe('sales');
-    expect(screen.queryByRole('option', { name: 'Sold-item costs & profit' })).toBeNull();
+    expect(screen.getByTestId('report-route')).toHaveTextContent('/reports/sales');
+    expect(screen.queryByRole('complementary')).toBeNull();
   });
-  it('shows seven primary reports and selects internal views', () => {
-    permissions.add('reports.financial'); permissions.add('reports.costing');
-    open('/reports?type=sales_by_product');
-    expect(navigation().getAllByRole('button')).toHaveLength(7);
-    expect(screen.getByTestId('operational-report').textContent).toBe('sales_by_product');
-    fireEvent.change(screen.getByRole('combobox', { name: 'Report view' }), { target: { value: 'sales_by_station' } });
+  it('opens an independent operational view with no in-page navigation or selector', () => {
+    open('/reports/sales_by_station');
     expect(screen.getByTestId('operational-report').textContent).toBe('sales_by_station');
-    fireEvent.click(navigation().getByRole('button', { name: 'Collections & Balances' }));
-    fireEvent.change(screen.getByRole('combobox', { name: 'Report view' }), { target: { value: 'financial:treasury_statement' } });
-    expect(screen.getByTestId('financial-report')).toBeTruthy();
+    expect(screen.queryByRole('complementary')).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Report view' })).toBeNull();
   });
-  it('searches internal views without querying a different report until selection', () => {
-    permissions.add('reports.financial'); open();
-    fireEvent.change(navigation().getByRole('searchbox'), { target: { value: 'Trial balance' } });
-    expect(navigation().queryByRole('button', { name: 'Sales' })).toBeNull();
-    expect(screen.getByTestId('operational-report').textContent).toBe('sales');
-    fireEvent.click(navigation().getByRole('button', { name: 'Trial balance as of date' }));
-    expect(screen.getByTestId('financial-report')).toBeTruthy();
+  it('opens one permitted financial view directly without mounting an operational report', () => {
+    permissions.add('reports.financial'); open('/reports/financial%3Atrial_balance');
+    expect(screen.getByTestId('financial-report')).toHaveTextContent('trial_balance');
+    expect(screen.queryByTestId('operational-report')).toBeNull();
   });
   it('resolves a financial-only fallback before mounting its report', () => {
     permissions.clear(); permissions.add('reports.financial');
     open('/reports?type=sales_costs');
-    expect(screen.getByTestId('financial-report')).toBeTruthy();
-    expect((screen.getByRole('combobox', { name: 'Report view' }) as HTMLSelectElement).value).toBe('financial:inventory_movement');
+    expect(screen.getByTestId('financial-report')).toHaveTextContent('inventory_movement');
     expect(screen.queryByTestId('operational-report')).toBeNull();
   });
   it.each([['detailed_invoices', 'sales'], ['sales_by_employee', 'cashier_performance'], ['top_consumed_products', 'sales_by_product']])('resolves legacy %s to %s', (legacy, current) => {
@@ -72,13 +72,12 @@ describe('basic report navigation', () => {
     expect(document.body.style.overflow).not.toBe('hidden');
   });
 
-  it('opens the consolidated period close from the primary reports menu', () => {
+  it('opens consolidated period close directly without an internal report picker', () => {
     permissions.add('reports.financial');
     permissions.add('reports.costing');
-    open();
-    fireEvent.click(navigation().getByRole('button', { name: 'Month-end Review' }));
+    open('/reports/period_close_raw');
     expect(screen.getByRole('button', { name: 'Run report' })).toBeTruthy();
-    expect(screen.getByRole('combobox', { name: 'Report view' })).toHaveValue('period_close_raw');
+    expect(screen.queryByRole('combobox', { name: 'Report view' })).toBeNull();
   });
 
   it('opens the same selected month in a review report without claiming completion', () => {
