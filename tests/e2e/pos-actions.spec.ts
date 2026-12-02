@@ -238,6 +238,16 @@ async function login(page: Page) {
   await expect(page).toHaveURL(/#\/dashboard$/);
 }
 
+async function openPosFromSidebar(page: Page) {
+  const operations = page.getByTestId('nav-group-entry-operations');
+  await expect(operations).toHaveAttribute('aria-expanded', 'false');
+  await operations.click();
+  const posLink = page.getByTestId('sidebar-nav-item-pos');
+  await expect(posLink).toBeVisible({ timeout: 10000 });
+  await posLink.click();
+  await expect(page).toHaveURL(/#\/pos$/);
+}
+
 async function addProduct(page: Page) {
   await page.waitForLoadState('networkidle');
   const productCard = page.getByTestId(`pos-product-card-${PRODUCT_ID}`);
@@ -266,10 +276,7 @@ test.describe('POS action-level', () => {
   test.beforeEach(async ({ page }) => {
     await mockPosBackend(page);
     await login(page);
-    const posLink = page.getByRole('link', { name: /نقطة البيع|POS/i }).first();
-    await expect(posLink).toBeVisible({ timeout: 10000 });
-    await posLink.click();
-    await expect(page).toHaveURL(/#\/pos$/);
+    await openPosFromSidebar(page);
     await page.getByTestId('pos-action-new-order').click();
     await expect(page.getByTestId('pos-tables-landing-actions')).toBeVisible({ timeout: 15000 });
     await expect(tableButton(page)).toBeVisible({ timeout: 10000 });
@@ -422,8 +429,7 @@ test.describe('POS action-level', () => {
     await page.getByTestId(`branch-option-${BRANCH_ID}`).click();
     await expect(page.getByTestId('branch-indicator')).toContainText('E2E Branch');
 
-    await page.getByRole('link', { name: /نقطة البيع|POS/i }).first().click();
-    await expect(page).toHaveURL(/#\/pos$/);
+    await openPosFromSidebar(page);
     await page.getByLabel(/المزيد|More/i).click();
     await expect(page.locator('select').filter({ has: page.locator(`option[value="${SECOND_BRANCH_ID}"]`) })).toHaveValue(BRANCH_ID);
   });
