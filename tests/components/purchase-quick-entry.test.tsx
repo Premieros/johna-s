@@ -53,7 +53,7 @@ async function openInvoice() {
   });
   render(<MemoryRouter><PurchasesPage /></MemoryRouter>);
   await screen.findByTestId('purchases-page');
-  fireEvent.click(screen.getByRole('button', { name: 'add', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: /^add$/ }));
   const modal = await screen.findByRole('dialog');
   const search = within(modal).getByRole('searchbox', { name: 'ابحث عن خامة بالاسم أو الكود' });
   return { modal, search, invoice: within(modal) };
@@ -91,7 +91,7 @@ describe('purchase invoice quick raw-material entry', () => {
     fireEvent.change(invoice.getByLabelText('cost 1'), { target: { value: '15.25' } });
     fireEvent.change(invoice.getByLabelText('quantity 1'), { target: { value: '2' } });
     fireEvent.change(invoice.getByLabelText('quantity 2'), { target: { value: '3' } });
-    fireEvent.click(invoice.getByRole('button', { name: 'save', exact: true }));
+    fireEvent.click(invoice.getByRole('button', { name: /^save$/ }));
     await waitFor(() => expect(processPurchase).toHaveBeenCalledWith(expect.objectContaining({
       p_branch_id: 'branch-a',
       p_supplier_id: 'vendor',
@@ -107,7 +107,7 @@ describe('purchase invoice quick raw-material entry', () => {
     const { search, invoice } = await openInvoice();
     fireEvent.change(search, { target: { value: 'r-100' } });
     fireEvent.keyDown(search, { key: 'Enter' });
-    fireEvent.click(invoice.getByRole('button', { name: 'add', exact: true }));
+    fireEvent.click(invoice.getByRole('button', { name: /^add$/ }));
     fireEvent.change(search, { target: { value: 'r-200' } });
     fireEvent.keyDown(search, { key: 'Enter' });
     const first = invoice.getByLabelText('quantity 1');
