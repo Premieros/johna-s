@@ -17,18 +17,29 @@ const page = () => <MemoryRouter initialEntries={['/?view=income&from=2026-10-01
 beforeEach(() => { mocks.options.mockReset().mockResolvedValue([{id:'customer',name:'Customer'}]); mocks.branch = 'A'; mocks.salesView = true; mocks.income.mockReset();mocks.party.mockReset();mocks.excel.mockReset(); });
 describe('financial canonical report reads', () => {
   it('keeps invoice navigation within the deployed hash route', async () => {
-    const previous = window.location.hash;
-    window.location.hash = '/financial-reports?view=party_statement&customer=customer&from=2026-10-01&to=2026-10-07';
-    mocks.party.mockResolvedValue({data:{opening:0,rows:[{line_id:'a',entry_date:'2026-10-01',entry_number:'1',reference_type:'sale',reference_number:'INV-1',description:'Sale',debit:10,credit:0,balance:10}]},error:null});
+    const { pathname, search, hash } = window.location;
+    const previousState = window.history.state;
+    // Seed the deployed URL before the router mounts without queuing a later hashchange.
+    window.history.replaceState(previousState, '', `${pathname}${search}#/financial-reports?view=party_statement&customer=customer&from=2026-10-01&to=2026-10-07`);
+    const response = {data:{opening:0,rows:[{line_id:'a',entry_date:'2026-10-01',entry_number:'1',reference_type:'sale',reference_number:'INV-1',description:'Sale',debit:10,credit:0,balance:10}]},error:null};
+    let deliverOptions!: (rows: {id: string; name: string}[]) => void;
+    let deliverStatement!: (value: typeof response) => void;
+    mocks.options.mockReturnValue(new Promise(resolve => { deliverOptions = resolve; }));
+    mocks.party.mockReturnValue(new Promise<typeof response>(resolve => { deliverStatement = resolve; }));
     const mounted = render(<HashRouter><FinancialReportsPage/></HashRouter>);
     try {
-      await waitFor(() => expect(screen.getByLabelText('selectParty')).toHaveValue('customer'));
-      fireEvent.click(screen.getByTestId('financial-run-report'));
-      const link = await screen.findByRole('link',{name:'View invoice'});
-      expect(link).toHaveAttribute('href','#/sales?customer=customer&from=2026-10-01&to=2026-10-07&invoice=INV-1');
+      expect(screen.getByTestId('financial-run-report')).toBeDisabled();
+      await act(async () => deliverOptions([{id:'customer',name:'Customer'}]));
+      expect(screen.getByLabelText('selectParty')).toHaveValue('customer');
+      const run = screen.getByTestId('financial-run-report');
+      expect(run).toBeEnabled();
+      fireEvent.click(run);
+      expect(mocks.party).toHaveBeenCalledWith(expect.objectContaining({p_party_id:'customer'}),expect.any(AbortSignal));
+      await act(async () => deliverStatement(response));
+      expect(screen.getByRole('link',{name:'View invoice'})).toHaveAttribute('href','#/sales?customer=customer&from=2026-10-01&to=2026-10-07&invoice=INV-1');
     } finally {
       mounted.unmount();
-      window.location.hash = previous;
+      window.history.replaceState(previousState, '', `${pathname}${search}${hash}`);
     }
   });
   it('preselects a customer, groups daily movements without changing totals, and links scoped invoices', async () => {
