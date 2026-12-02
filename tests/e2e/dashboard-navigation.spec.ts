@@ -249,6 +249,39 @@ test.describe('dashboard and navigation actions', () => {
     await expect(page.getByTestId('mobile-sidebar-backdrop')).toHaveCount(0);
   });
 
+  test('mobile sidebar scrolls above the bottom bar without scrolling the page underneath', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 500 });
+    await page.getByTestId('app-main').evaluate((element) => { element.style.minHeight = '200vh'; });
+    await page.evaluate(() => window.scrollTo(0, 120));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(120);
+    await page.getByTestId('sidebar-open').click();
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).overflowY)).toBe('hidden');
+
+    const navigation = page.getByTestId('app-navigation');
+    await page.getByTestId('nav-group-entry-inventory').click();
+    await navigation.evaluate((element) => { element.scrollTop = 0; });
+    await expect.poll(() => navigation.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
+    const navBounds = await navigation.boundingBox();
+    if (!navBounds) throw new Error('Sidebar navigation is not visible');
+    await page.mouse.move(navBounds.x + navBounds.width / 2, navBounds.y + 80);
+    await page.mouse.wheel(0, 1600);
+    await expect.poll(() => navigation.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    const lastGroup = navigation.locator('[data-testid^="nav-group-entry-"]').last();
+    await expect(lastGroup).toBeInViewport();
+    await expect.poll(() => lastGroup.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    })).toBe(true);
+
+    await page.mouse.wheel(0, 1600);
+    expect(await page.evaluate(() => window.scrollY)).toBe(120);
+    await lastGroup.click();
+    await expect(lastGroup).toHaveAttribute('aria-expanded', 'true');
+    await page.getByTestId('sidebar-close').click();
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).overflowY)).not.toBe('hidden');
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(120);
+  });
+
   test('mobile opens a standalone screen and closes the sidebar without duplicating navigation', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 840 });
     await page.getByTestId('sidebar-open').click();
