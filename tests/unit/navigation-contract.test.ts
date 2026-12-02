@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { APP_ROUTES } from '@/core/navigation/routes';
-import { MENU_ITEMS, MENU_GROUPS } from '@/core/navigation/menu.config';
+import { APP_ROUTES, reportScreenRoute, REPORT_SCREEN_PATTERN } from '@/core/navigation/routes';
+import { BASIC_REPORTS } from '@/features/reporting/reportWorkspace';
+import { MENU_ITEMS, MENU_GROUPS, REPORT_NAVIGATION_ALIASES } from '@/core/navigation/menu.config';
 
 const root = resolve(process.cwd());
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
@@ -19,7 +20,7 @@ describe('navigation contract', () => {
   });
 
   it('keeps every menu target anchored to the canonical route map', () => {
-    const canonicalRoutes = new Set(Object.values(APP_ROUTES));
+    const canonicalRoutes = new Set<string>([...Object.values(APP_ROUTES), ...BASIC_REPORTS.flatMap((report) => report.views.map((view) => reportScreenRoute(view.key)))]);
     for (const item of MENU_ITEMS) {
       expect(canonicalRoutes.has(item.route), `${item.id} points outside APP_ROUTES`).toBe(true);
     }
@@ -55,43 +56,19 @@ describe('Phase 4 — route resolution', () => {
   });
 });
 
-describe('Phase 4 — center discoverability', () => {
-  function sourceHasRoute(source: string, routeKey: string): boolean {
-    return source.includes(`APP_ROUTES.${routeKey}`);
-  }
-
-  it('Inventory Center exposes all inventory sub-pages', () => {
-    const source = read('src/features/inventory/pages/InventoryCenterPage.tsx');
-    const requiredKeys = ['inventory', 'warehouses', 'inventoryLedger', 'transfers', 'stockCounts', 'inventoryBatches', 'lowStockAlerts', 'stockValuation'];
-    for (const key of requiredKeys) {
-      expect(sourceHasRoute(source, key), `InventoryCenter missing APP_ROUTES.${key}`).toBe(true);
+describe('Legacy directory routes', () => {
+  it('redirects obsolete center bookmarks under the original permissions', () => {
+    const source = read('src/app/routes.tsx');
+    for (const [previous, permission, destination] of [
+      ['operationsCenter', 'dashboard.view', 'dashboard'],
+      ['inventoryCenter', 'inventory.view', 'inventory'],
+      ['procurementCenter', 'purchases.view', 'purchases'],
+    ]) {
+      expect(source).toContain(`path={APP_ROUTES.${previous}} element={<ProtectedRoute permission="${permission}"><Navigate to={APP_ROUTES.${destination}} replace />`);
+      expect(MENU_ITEMS.some((item) => item.route === APP_ROUTES[previous as keyof typeof APP_ROUTES])).toBe(false);
     }
   });
-
-  it('Procurement Center exposes requests, RFQs, and receiving', () => {
-    const source = read('src/features/trade/pages/ProcurementCenterPage.tsx');
-    expect(sourceHasRoute(source, 'purchases')).toBe(true);
-    expect(sourceHasRoute(source, 'purchaseRequests')).toBe(true);
-    expect(sourceHasRoute(source, 'rfqs')).toBe(true);
-    expect(sourceHasRoute(source, 'receiving')).toBe(true);
-    expect(sourceHasRoute(source, 'suppliers')).toBe(true);
-    expect(sourceHasRoute(source, 'payments')).toBe(true);
-  });
-
-  it('Operations Center links to POS, inventory, warehouses, transfers, counts, alerts, and kitchen', () => {
-    const source = read('src/features/operations/pages/OperationsCenterPage.tsx');
-    expect(sourceHasRoute(source, 'pos')).toBe(true);
-    expect(sourceHasRoute(source, 'inventoryCenter')).toBe(true);
-    expect(sourceHasRoute(source, 'inventory')).toBe(true);
-    expect(sourceHasRoute(source, 'warehouses')).toBe(true);
-    expect(sourceHasRoute(source, 'transfers')).toBe(true);
-    expect(sourceHasRoute(source, 'stockCounts')).toBe(true);
-    expect(sourceHasRoute(source, 'lowStockAlerts')).toBe(true);
-    expect(sourceHasRoute(source, 'purchases')).toBe(true);
-    expect(sourceHasRoute(source, 'floorPlan')).toBe(true);
-  });
 });
-
 describe('Phase 4 — retired manufacturing compatibility', () => {
   it('legacy manufacturing routes redirect to reusable component definitions', () => {
     const source = read('src/app/routes.tsx');
@@ -106,10 +83,6 @@ describe('Phase 4 — retired manufacturing compatibility', () => {
 });
 
 describe('Phase 4 — feature discoverability', () => {
-  function sourceHasRoute(source: string, routeKey: string): boolean {
-    return source.includes(`APP_ROUTES.${routeKey}`);
-  }
-
   it('retired recipes are not a live sidebar destination', () => {
     expect(MENU_ITEMS.find((i) => i.id === 'recipes')).toBeUndefined();
   });
@@ -121,26 +94,10 @@ describe('Phase 4 — feature discoverability', () => {
     expect(item!.permission).toBe('raw_materials.view');
   });
 
-  it('Warehouses are accessible from Inventory Center', () => {
-    const source = read('src/features/inventory/pages/InventoryCenterPage.tsx');
-    expect(sourceHasRoute(source, 'warehouses')).toBe(true);
-  });
-
-  it('Stock Counts are accessible from Inventory Center', () => {
-    const source = read('src/features/inventory/pages/InventoryCenterPage.tsx');
-    expect(sourceHasRoute(source, 'stockCounts')).toBe(true);
-  });
-
-  it('Inventory Ledger is accessible from Inventory Center', () => {
-    const source = read('src/features/inventory/pages/InventoryCenterPage.tsx');
-    expect(sourceHasRoute(source, 'inventoryLedger')).toBe(true);
-  });
-
-  it('Procurement sub-modules are accessible from Procurement Center', () => {
-    const source = read('src/features/trade/pages/ProcurementCenterPage.tsx');
-    expect(sourceHasRoute(source, 'purchaseRequests')).toBe(true);
-    expect(sourceHasRoute(source, 'rfqs')).toBe(true);
-    expect(sourceHasRoute(source, 'receiving')).toBe(true);
+  it('warehouse and inventory screens go directly to distinct pages', () => {
+    expect(MENU_ITEMS.find((item) => item.route === APP_ROUTES.warehouses)?.group).toBe('warehouse');
+    expect(MENU_ITEMS.find((item) => item.route === APP_ROUTES.stockCounts)?.group).toBe('inventory');
+    expect(MENU_ITEMS.find((item) => item.route === APP_ROUTES.inventoryLedger)?.group).toBe('inventory');
   });
 });
 
@@ -188,27 +145,14 @@ describe('Phase 4 — no duplicate destinations', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it('all important routes appear in at least one discoverability path (menu or center)', () => {
-    const menuRoutes = new Set(MENU_ITEMS.map((i) => i.route));
-    const centerFiles = [
-      'src/features/inventory/pages/InventoryCenterPage.tsx',
-      'src/features/trade/pages/ProcurementCenterPage.tsx',
-      'src/features/operations/pages/OperationsCenterPage.tsx',
-    ];
-    const centerSource = centerFiles.map((f) => read(f)).join('\n');
-    const allDiscoverable = new Set([...menuRoutes]);
-    for (const [key, value] of Object.entries(APP_ROUTES)) {
-      if (centerSource.includes(value) || centerSource.includes(`APP_ROUTES.${key}`)) {
-        allDiscoverable.add(value);
-      }
-    }
+  it('all important screens are direct sidebar targets', () => {
+    const allDiscoverable = new Set(MENU_ITEMS.map((item) => item.route));
 
     const criticalRoutes = [
       APP_ROUTES.dashboard,
       APP_ROUTES.pos,
       APP_ROUTES.products,
       APP_ROUTES.categories,
-      APP_ROUTES.components,
       APP_ROUTES.inventoryUnits,
       APP_ROUTES.inventory,
       APP_ROUTES.warehouses,
@@ -228,7 +172,7 @@ describe('Phase 4 — no duplicate destinations', () => {
       APP_ROUTES.expenses,
       APP_ROUTES.sales,
       APP_ROUTES.shifts,
-      APP_ROUTES.reports,
+      reportScreenRoute('sales'),
       APP_ROUTES.users,
       APP_ROUTES.branches,
       APP_ROUTES.floorPlan,
@@ -244,30 +188,45 @@ describe('Phase 4 — no duplicate destinations', () => {
       APP_ROUTES.auditLog,
     ];
     for (const route of criticalRoutes) {
-      expect(allDiscoverable.has(route), `Route ${route} is not discoverable from menu or any center`).toBe(true);
+      expect(allDiscoverable.has(route), `Route ${route} is not discoverable from the sidebar`).toBe(true);
     }
   });
 });
 
-describe('section workspace navigation', () => {
-  it('shows one sidebar destination per section with each authorized screen in a workspace tab', () => {
+describe('Flat sidebar disclosure', () => {
+  it('has collapsed group buttons and one level of links, never a page tab rail', () => {
     const layout = read('src/components/Layout.tsx');
     expect(layout).toContain('data-testid={`nav-group-entry-${group}`}');
-    expect(layout).toContain('data-testid="section-workspace-tabs"');
-    expect(layout).toContain('data-testid="section-tabs-list"');
-    expect(layout).toContain('data-testid={`nav-item-${item.id}`}');
-    expect(layout).toContain('const items = grouped[group] ?? []');
-    expect(layout).toContain('grouped[activeMenuGroup].map((item)');
+    expect(layout).toContain('aria-expanded={expanded}');
+    expect(layout).toContain('hidden={!expanded}');
+    expect(layout).toContain('data-testid={`sidebar-nav-item-${item.id}`}');
+    expect(layout).toContain('to={item.route}');
+    expect(layout).not.toContain('section-workspace-tabs');
+    expect(layout).not.toContain('to={landing.route}');
   });
 
-  it('preserves each original route and its existing permission-gated menu registry', () => {
-    const layout = read('src/components/Layout.tsx');
-    expect(layout).toContain('(!item.permission || can(item.permission))');
-    expect(layout).toContain('item.permissionsAny.some((permission) => can(permission))');
-    expect(layout).toContain("(!item.superAdminOnly || user?.role === 'super_admin')");
-    expect(layout).toContain('to={item.route}');
-    expect(layout).toContain('to={landing.route}');
-    expect(MENU_ITEMS.filter(item => item.group === 'main').some(item => item.id === 'pos')).toBe(true);
+  it('keeps same-purpose inventory batch routes exclusive in discovery without dropping either permission path', () => {
+    const batches = MENU_ITEMS.find((item) => item.route === APP_ROUTES.inventoryBatches);
+    const rawBatches = MENU_ITEMS.find((item) => item.route === APP_ROUTES.rawBatches);
+    expect(batches?.permission).toBe('inventory.view');
+    expect(rawBatches?.permission).toBe('raw_materials.view');
+    expect(rawBatches?.hideWhenAllowed).toBe(batches?.permission);
+    expect(read('src/components/Layout.tsx')).toContain('!can(item.hideWhenAllowed)');
+    expect(read('src/components/CommandPalette.tsx')).toContain('can(item.hideWhenAllowed)');
+  });
+
+  it('uses one independent route per report while carrying its full permission set', () => {
+    expect(REPORT_SCREEN_PATTERN).toBe('/reports/:reportKey');
+    expect(read('src/app/routes.tsx')).toContain('path={REPORT_SCREEN_PATTERN}');
+    for (const view of BASIC_REPORTS.flatMap((report) => report.views)) {
+      const item = MENU_ITEMS.find((item) => item.route === reportScreenRoute(view.key));
+      if (REPORT_NAVIGATION_ALIASES.has(view.key)) {
+        expect(item, view.key).toBeUndefined();
+        continue;
+      }
+      expect(item?.group, view.key).toBe('reports');
+      expect(item?.permissionsAll, view.key).toEqual(view.permissions);
+    }
   });
 });
 

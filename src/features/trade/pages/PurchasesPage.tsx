@@ -1,6 +1,7 @@
 import { loadRawMaterialDisplayPrices, rawCurrentPriceMap } from '@/features/costing/services/rawCurrentPriceData';
 import { convertPurchaseUnitPrice } from '../services/purchasePriceUnits';
-import { useEffect, useState, useMemo } from 'react';
+import { PurchaseRawQuickPicker } from '../components/PurchaseRawQuickPicker';
+import { useEffect, useState, useMemo, useRef, type KeyboardEvent } from 'react';
 import { Plus, Trash2, Eye, Download, Send, Check, X, PackageOpen, RotateCcw, Edit2 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import * as api from '@/api';
@@ -96,6 +97,7 @@ export function PurchasesPage() {
     notes: '',
   });
   const [lineItems, setLineItems] = useState<PurchaseFormItem[]>([{ ...EMPTY_LINE }]);
+  const lineGrid = useRef<HTMLDivElement>(null);
 
   async function loadMeta() {
     const meta = await fetchPurchaseMeta(branchFilter);
@@ -129,6 +131,15 @@ export function PurchasesPage() {
   const formSuppliers = useMemo(
     () => suppliers.filter((supplier) => !form.branch_id || supplier.branch_id === form.branch_id),
     [suppliers, form.branch_id],
+  );
+
+  const formRawMaterials = useMemo(
+    () => form.branch_id ? rawMaterials.filter((material) => material.branch_id === form.branch_id) : [],
+    [rawMaterials, form.branch_id],
+  );
+  const selectedRawIds = useMemo(
+    () => new Set(lineItems.filter((line) => line.line_type === 'raw' && line.raw_material_id).map((line) => line.raw_material_id)),
+    [lineItems],
   );
 
   const subtotal = useMemo(() => lineItems.reduce((s, i) => s + i.quantity * i.unit_cost, 0), [lineItems]);
@@ -238,11 +249,53 @@ export function PurchasesPage() {
     return [{ value: stockUnit, label: stockUnit }];
   };
 
+  const rawLineDefaults = (rawMaterialId: string) => {
+    const material = rawMaterials.find((raw) => raw.id === rawMaterialId);
+    const stockUnit = rawUnitName(rawMaterialId);
+    const unit = purchaseUnitOptions(rawMaterialId)[0]?.value ?? stockUnit;
+    const approvedPrice = Number(material?.default_cost ?? 0);
+    const price = Number.isFinite(approvedPrice) && approvedPrice >= 0 ? approvedPrice : 0;
+    return {
+      raw_material_id: rawMaterialId,
+      unit_name: unit,
+      unit_cost: convertPurchaseUnitPrice(price, stockUnit, unit) ?? price,
+    };
+  };
+
   const updateRawMaterial = (index: number, rawMaterialId: string) => {
-    const defaultUnit = purchaseUnitOptions(rawMaterialId)[0]?.value || rawUnitName(rawMaterialId);
+    const defaults = rawLineDefaults(rawMaterialId);
     setLineItems((current) => current.map((line, idx) => (
-      idx === index ? { ...line, raw_material_id: rawMaterialId, unit_name: defaultUnit, unit_cost: Number(rawMaterials.find(raw => raw.id === rawMaterialId)?.default_cost || 0) } : line
+      idx === index && line.raw_material_id !== rawMaterialId ? { ...line, ...defaults } : line
     )));
+  };
+
+  const addQuickRawMaterial = (id: string) => {
+    if (!formRawMaterials.some((material) => material.id === id)) return;
+    const next: PurchaseFormItem = { ...EMPTY_LINE, ...rawLineDefaults(id), line_type: 'raw', quantity: 0 };
+    setLineItems((current) => {
+      if (current.some((line) => line.line_type === 'raw' && line.raw_material_id === id)) return current;
+      if (current.length === 1 && !current[0].product_id && !current[0].raw_material_id) return [next];
+      return [...current, next];
+    });
+  };
+
+  const rawQuantityInputs = () => Array.from(lineGrid.current?.querySelectorAll<HTMLInputElement>('[data-purchase-raw-quantity]') ?? []);
+
+  const focusQuantity = (input?: HTMLInputElement) => {
+    input?.focus();
+    input?.select();
+  };
+
+  const moveRawQuantity = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (
+      (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing
+    ) return;
+    const inputs = rawQuantityInputs();
+    const from = inputs.indexOf(event.currentTarget);
+    if (from < 0) return;
+    event.preventDefault(); // At either edge, do not turn the arrow into a stock quantity change.
+    focusQuantity(inputs[from + (event.key === 'ArrowDown' ? 1 : -1)]);
   };
 
   const openInlineRaw = (lineIndex: number) => {
@@ -291,7 +344,7 @@ export function PurchasesPage() {
     if (rawTargetLine !== null) {
       const unitName = selectedUnit?.symbol || selectedUnit?.name || 'وحدة';
       setLineItems((current) => current.map((line, idx) => idx === rawTargetLine
-        ? { ...line, line_type: 'raw', raw_material_id: created.id, product_id: '', unit_name: unitName }
+        ? { ...line, line_type: 'raw', raw_material_id: created.id, product_id: '', unit_name: unitName, unit_cost: 0 }
         : line));
     }
     await logAudit('create', 'raw_materials', created.id, { unit_id: rawForm.unit_id, source: 'purchase_invoice' });
@@ -691,7 +744,17 @@ export function PurchasesPage() {
               <h3 className="font-semibold text-ui-muted">{t('addProduct')}</h3>
               <Button size="sm" variant="outline" onClick={addLine}><Plus className="w-4 h-4" /> {t('add')}</Button>
             </div>
-            <div className="space-y-2">
+            {form.branch_id && (
+              <PurchaseRawQuickPicker
+                key={form.branch_id}
+                materials={formRawMaterials}
+                selectedIds={selectedRawIds}
+                onAdd={addQuickRawMaterial}
+                onStartQuantities={() => focusQuantity(rawQuantityInputs()[0])}
+                lang={lang}
+              />
+            )}
+            <div ref={lineGrid} className="space-y-2">
               {lineItems.map((l, i) => (
                 <div key={i} className="grid grid-cols-12 gap-2 items-center">
                   <select value={l.line_type} onChange={(e) => updateLine(i, 'line_type', e.target.value)} className="col-span-2 rounded-md border border-ui-border bg-ui-surface px-2 py-1.5 text-sm">
@@ -735,8 +798,18 @@ export function PurchasesPage() {
                   ) : (
                     <input value={l.unit_name} onChange={(e) => updateLine(i, 'unit_name', e.target.value)} className="col-span-2 rounded-md border border-ui-border bg-ui-surface px-2 py-1.5 text-sm" placeholder={lang === 'ar' ? 'الوحدة' : 'Unit'} />
                   )}
-                  <input type="number" placeholder={t('quantity')} value={l.quantity || ''} onChange={(e) => updateLine(i, 'quantity', parseFloat(e.target.value) || 0)} className="col-span-1 rounded-md border border-ui-border bg-ui-surface px-2 py-1.5 text-sm" />
-                  <input type="number" placeholder={t('cost')} step="0.01" value={l.unit_cost || ''} onChange={(e) => updateLine(i, 'unit_cost', parseFloat(e.target.value) || 0)} className="col-span-2 rounded-md border border-ui-border bg-ui-surface px-2 py-1.5 text-sm" />
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder={t('quantity')}
+                    aria-label={`${t('quantity')} ${i + 1}`}
+                    value={l.quantity || ''}
+                    data-purchase-raw-quantity={l.line_type === 'raw' && l.raw_material_id ? '' : undefined}
+                    onKeyDown={moveRawQuantity}
+                    onChange={(e) => updateLine(i, 'quantity', parseFloat(e.target.value) || 0)}
+                    className="col-span-1 rounded-md border border-ui-border bg-ui-surface px-2 py-1.5 text-sm"
+                  />
+                  <input type="number" aria-label={`${t('cost')} ${i + 1}`} placeholder={t('cost')} step="0.01" value={l.line_type === 'raw' && l.raw_material_id ? l.unit_cost : l.unit_cost || ''} onChange={(e) => updateLine(i, 'unit_cost', parseFloat(e.target.value) || 0)} className="col-span-2 rounded-md border border-ui-border bg-ui-surface px-2 py-1.5 text-sm" />
                   <span className="col-span-1 text-sm text-ui-muted text-end">{formatCurrency(l.quantity * l.unit_cost, currency, lang)}</span>
                   <button onClick={() => removeLine(i)} className="col-span-1 p-1.5 text-ui-danger hover:bg-ui-danger-soft rounded-md"><Trash2 className="w-4 h-4" /></button>
                 </div>

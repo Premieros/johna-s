@@ -146,8 +146,9 @@ test('current raw prices render without FIFO valuation reads', async ({ page }) 
     if (isValuationOrBatchRead(request.url())) expensiveReads.push(request.url());
   });
   await login(page);
-  await page.goto('/#/costing');
-  await page.getByRole('button', { name: /^(أسعار الخامات|Raw Material Prices)$/ }).click();
+  await page.getByTestId('nav-group-entry-finance').click();
+  await page.getByTestId('sidebar-nav-item-costing-raw-prices').click();
+  await expect(page).toHaveURL(/#\/costing\/raw-prices$/);
   await page.getByTestId('costing-run-report').click();
   const prices = page.getByTestId('raw-latest-price-table');
   await expect(prices).toBeVisible();

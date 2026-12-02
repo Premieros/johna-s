@@ -60,9 +60,10 @@ type SuperTab =
 
 interface SuperAdminConsoleProps {
   defaultTab?: SuperTab;
+  usersView?: "users" | "audit";
 }
 
-export function SuperAdminConsolePage({ defaultTab }: SuperAdminConsoleProps = {}) {
+export function SuperAdminConsolePage({ defaultTab, usersView: userAuditSubTab = "users" }: SuperAdminConsoleProps = {}) {
   const [searchParams] = useSearchParams();
   const { lang } = useLanguage();
   const { show } = useToast();
@@ -70,12 +71,14 @@ export function SuperAdminConsolePage({ defaultTab }: SuperAdminConsoleProps = {
   const { branchSettingsMap, saveBranchSettings, refresh: refreshSettings } = useSettings();
   const { branches } = useBranches();
 
-  const queryTab = searchParams.get('tab') as SuperTab | 'general' | null;
+  const requestedTab = searchParams.get('tab');
+  const queryTab = (['tenants', 'support', 'system_controls', 'branches_override', 'roles', 'users_audit', 'health', 'general'] as const)
+    .find((tab) => tab === requestedTab);
 
   const initialTab: SuperTab | 'general' = defaultTab || queryTab || 'tenants';
   // Historical deep links to the removed global operational editor go to the
   // new branch-specific editor, never to a global save form.
-  const [activeTab, setActiveTab] = useState<SuperTab>(initialTab === 'general' ? 'branches_override' : initialTab);
+  const activeTab: SuperTab = initialTab === 'general' ? 'branches_override' : initialTab;
 
   // Tenants state
   const [tenants, setTenants] = useState<TenantStats[]>([]);
@@ -95,7 +98,6 @@ export function SuperAdminConsolePage({ defaultTab }: SuperAdminConsoleProps = {
   const [savingBranchCustom, setSavingBranchCustom] = useState(false);
 
   // Users & Audit Log state
-  const [userAuditSubTab, setUserAuditSubTab] = useState<'users' | 'audit'>('users');
   const [allUsers, setAllUsers] = useState<TenantUser[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
   const [loadingUsersAudit, setLoadingUsersAudit] = useState(false);
@@ -337,7 +339,7 @@ export function SuperAdminConsolePage({ defaultTab }: SuperAdminConsoleProps = {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-xl font-black tracking-tight text-ui-text sm:text-2xl">
-                {ar ? 'لوحة تحكم المدير العام (Super Admin)' : 'Super Admin Command Center'}
+                {activeTab === 'users_audit' ? (userAuditSubTab === 'users' ? (ar ? 'مستخدمو المنصة' : 'Platform Users') : (ar ? 'تدقيق المنصة' : 'Platform Audit Logs')) : TABS.find((entry) => entry.key === activeTab)?.label}
               </h1>
               <span className="inline-flex items-center gap-1 rounded-full bg-brand-500/10 px-2.5 py-0.5 text-xs font-bold text-brand-600 dark:text-brand-400">
                 <Sparkles className="h-3 w-3" />
@@ -367,24 +369,6 @@ export function SuperAdminConsolePage({ defaultTab }: SuperAdminConsoleProps = {
             <span className="hidden sm:inline">{ar ? 'تحديث البيانات' : 'Refresh'}</span>
           </Button>
         </div>
-      </div>
-
-      {/* ── Master Tabs Bar ── */}
-      <div className="flex gap-1.5 overflow-x-auto pb-1 border-b border-ui-border">
-        {TABS.map((t) => (
-          <button
-            key={t.key}
-            onClick={() => setActiveTab(t.key)}
-            className={`flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
-              activeTab === t.key
-                ? 'bg-brand-600 text-white shadow-sm shadow-brand-500/25'
-                : 'bg-ui-page-alt text-ui-muted hover:bg-ui-border/50 hover:text-ui-text'
-            }`}
-          >
-            {t.icon}
-            <span>{t.label}</span>
-          </button>
-        ))}
       </div>
 
       {/* ───────────────────────────────────────────────────────────── */}
@@ -754,27 +738,6 @@ export function SuperAdminConsolePage({ defaultTab }: SuperAdminConsoleProps = {
       {/* ───────────────────────────────────────────────────────────── */}
       {activeTab === 'users_audit' && (
         <div className="space-y-4 animate-fade-in">
-          <div className="flex gap-2 border-b border-ui-border pb-3">
-            <button
-              onClick={() => setUserAuditSubTab('users')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-                userAuditSubTab === 'users' ? 'bg-ui-text text-ui-page' : 'bg-ui-page-alt text-ui-subtle hover:text-ui-text'
-              }`}
-            >
-              <Users className="w-4 h-4" />
-              <span>{ar ? `المستخدمون (${allUsers.length})` : `Users (${allUsers.length})`}</span>
-            </button>
-            <button
-              onClick={() => setUserAuditSubTab('audit')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-                userAuditSubTab === 'audit' ? 'bg-ui-text text-ui-page' : 'bg-ui-page-alt text-ui-subtle hover:text-ui-text'
-              }`}
-            >
-              <Activity className="w-4 h-4" />
-              <span>{ar ? 'سجل التدقيق والحركات (Audit Log)' : 'Audit Logs'}</span>
-            </button>
-          </div>
-
           {userAuditSubTab === 'users' && (
             <Card className="p-4 space-y-4">
               <div className="flex justify-between items-center gap-4">

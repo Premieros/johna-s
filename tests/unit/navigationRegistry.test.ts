@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { APP_ROUTES } from '@/core/navigation/routes';
+import { APP_ROUTES, reportScreenRoute } from '@/core/navigation/routes';
+import { BASIC_REPORTS } from '@/features/reporting/reportWorkspace';
 import { MENU_ITEMS } from '@/core/navigation/menu.config';
 
 describe('navigation registry', () => {
   it('keeps every menu target inside the centralized route registry', () => {
-    const routes = new Set(Object.values(APP_ROUTES));
+    const routes = new Set<string>([...Object.values(APP_ROUTES), ...BASIC_REPORTS.flatMap((report) => report.views.map((view) => reportScreenRoute(view.key)))]);
     expect(MENU_ITEMS.every((item) => routes.has(item.route))).toBe(true);
   });
 

@@ -19,9 +19,9 @@ describe('dashboard recovery and navigation density', () => {
     expect(dashboard).toContain("'min-h-16'");
   });
 
-  it('shows page tabs on mobile or when the desktop sidebar is collapsed, without desktop duplicates', () => {
-    expect(layout).toContain("desktopSidebarHidden ? '' : 'lg:hidden'");
-    expect(layout).toContain('data-testid="section-workspace-tabs"');
+  it('uses one sidebar disclosure hierarchy on mobile and desktop', () => {
+    expect(layout).toContain('aria-expanded={expanded}');
+    expect(layout).not.toContain('section-workspace-tabs');
     expect(layout).toContain('data-testid={`sidebar-nav-item-${item.id}`}');
   });
 });

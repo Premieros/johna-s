@@ -7,6 +7,13 @@ export const APP_ROUTES = {
   register: '/register',
   dashboard: '/dashboard',
   superAdmin: '/super-admin',
+  superSupport: '/super-admin/support',
+  superControls: '/super-admin/platform-controls',
+  superBranches: '/super-admin/branches',
+  superRoles: '/super-admin/roles',
+  superUsers: '/super-admin/users',
+  superAudit: '/super-admin/audit',
+  superHealth: '/super-admin/diagnostics',
   frontendV2: '/v2',
   pos: '/pos',
   delivery: '/delivery',
@@ -17,7 +24,10 @@ export const APP_ROUTES = {
   manufacturingCenter: '/manufacturing-center',
   floorPlan: '/floor-plan',
   products: '/products',
+  productSetup: '/products/setup',
   pricing: '/pricing',
+  pricingRaw: '/pricing/materials',
+  pricingManufactured: '/pricing/manufactured',
   productModifiers: '/product-modifiers',
   productModifierOptions: '/product-modifier-options',
   categories: '/categories',
@@ -25,6 +35,8 @@ export const APP_ROUTES = {
   inventory: '/inventory',
   warehouses: '/warehouses',
   rawMaterials: '/raw-materials',
+  rawStock: '/raw-materials/stock',
+  rawBatches: '/raw-materials/batches',
   recipes: '/recipes',
   production: '/production',
   productionUnits: '/production/units',
@@ -39,11 +51,18 @@ export const APP_ROUTES = {
   wasteCenter: '/waste-center',
   kitchenDisplay: '/kitchen-display',
   costingCenter: '/costing',
+  costingPeriod: '/costing/period',
+  costingRawPrices: '/costing/raw-prices',
+  costingValuation: '/costing/valuation',
+  costingOrders: '/costing/order-margin',
+  costingSupplier: '/costing/supplier-impact',
   branches: '/branches',
   purchases: '/purchases',
   purchaseRequests: '/purchases/requests',
   rfqs: '/purchases/rfqs',
   receiving: '/purchases/receiving',
+  purchaseReceipts: '/purchases/receipts',
+  supplierEvaluation: '/purchases/supplier-evaluation',
   customers: '/customers',
   suppliers: '/suppliers',
   expenses: '/expenses',
@@ -55,6 +74,7 @@ export const APP_ROUTES = {
   accounts: '/accounts',
   employeeReceivables: '/employee-receivables',
   payments: '/payments',
+  supplierPayments: '/payments/suppliers',
   journal: '/journal',
   treasury: '/treasury',
   reconciliation: '/reconciliation',
@@ -65,11 +85,25 @@ export const APP_ROUTES = {
   auditLog: '/audit-log',
   settings: '/settings',
   basicSettings: '/settings/basic',
+  settingsTaxes: '/settings/tax',
+  settingsOnlinePrices: '/settings/online-pricing',
+  settingsBusinessDay: '/settings/business-day',
+  settingsBranchStaff: '/settings/branch-staff',
+  settingsAppearance: '/settings/appearance',
+  settingsLanguage: '/settings/language',
   systemHealth: '/system-health',
   importExport: '/import-export',
+  exportData: '/import-export/export',
+  excelTemplates: '/import-export/templates',
+  importExportHistory: '/import-export/history',
 } as const;
 
-export type AppRoute = (typeof APP_ROUTES)[keyof typeof APP_ROUTES];
+export type ReportScreenRoute = `${typeof APP_ROUTES.reports}/${string}`;
+export type AppRoute = (typeof APP_ROUTES)[keyof typeof APP_ROUTES] | ReportScreenRoute;
+export const REPORT_SCREEN_PATTERN = `${APP_ROUTES.reports}/:reportKey`;
+export function reportScreenRoute(key: string): ReportScreenRoute {
+  return `${APP_ROUTES.reports}/${encodeURIComponent(key)}`;
+}
 export function posOrderRoute(orderId: string): string {
   return `${APP_ROUTES.pos}/${encodeURIComponent(orderId)}`;
 }

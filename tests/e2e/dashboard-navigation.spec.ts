@@ -8,21 +8,6 @@ function base64Url(value: unknown) {
   return Buffer.from(JSON.stringify(value)).toString('base64url');
 }
 
-const fakeJwt = [
-  base64Url({ alg: 'none', typ: 'JWT' }),
-  base64Url({ aud: 'authenticated', role: 'authenticated', sub: TEST_USER_ID, email: 'e2e@example.test', exp: Math.floor(Date.now() / 1000) + 3600 }),
-  'e2e-signature',
-].join('.');
-
-const fakeSession = {
-  access_token: fakeJwt,
-  refresh_token: 'e2e-refresh-token',
-  expires_in: 3600,
-  expires_at: Math.floor(Date.now() / 1000) + 3600,
-  token_type: 'bearer',
-  user: { id: TEST_USER_ID, aud: 'authenticated', role: 'authenticated', email: 'e2e@example.test', user_metadata: {}, app_metadata: {} },
-};
-
 const fakeUser = {
   id: TEST_USER_ID,
   email: 'e2e@example.test',
@@ -33,7 +18,25 @@ const fakeUser = {
   created_at: new Date().toISOString(),
 };
 
-async function mockAuthenticatedApp(page: Page) {
+async function mockAuthenticatedApp(page: Page, actor = fakeUser) {
+  const fakeJwt = [
+    base64Url({ alg: 'none', typ: 'JWT' }),
+    base64Url({ aud: 'authenticated', role: 'authenticated', sub: actor.id, email: actor.email, exp: Math.floor(Date.now() / 1000) + 3600 }),
+    'e2e-signature',
+  ].join('.');
+
+  const fakeSession = {
+    access_token: fakeJwt,
+    refresh_token: 'e2e-refresh-token',
+    expires_in: 3600,
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+    token_type: 'bearer',
+    user: { id: actor.id, aud: 'authenticated', role: 'authenticated', email: actor.email, user_metadata: {}, app_metadata: {} },
+  };
+  // Navigation is tested independently of optional network assets so a font or
+  // customer-support CDN outage cannot become an application console failure.
+  await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
+  await page.route('https://premieros-ai-sales-agent.vercel.app/support/widget.js', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '' }));
   await mockSupabaseRealtime(page);
   // Register broad mocks first; specific mocks below intentionally win because
   // Playwright matches the most recently registered route first.
@@ -58,7 +61,7 @@ async function mockAuthenticatedApp(page: Page) {
   });
 
   await page.route(new RegExp(`${SUPABASE_ORIGIN.replace('.', '\\.')}/rest/v1/users(?:\\?.*)?$`), async (route) => {
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([fakeUser]) });
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([actor]) });
   });
 
   await page.route(new RegExp(`${SUPABASE_ORIGIN.replace('.', '\\.')}/rest/v1/roles(?:\\?.*)?$`), async (route) => {
@@ -91,9 +94,12 @@ async function loginAsE2EAdmin(page: Page) {
 }
 
 const NAV_GROUP_BY_ROUTE: Record<string, string> = {
-  '/branches': 'operations',
-  '/inventory-center': 'centers',
-  '/pos': 'main',
+  '/branches': 'admin',
+  '/inventory': 'inventory',
+  '/pos': 'operations',
+  '/reports/sales': 'reports',
+  '/settings/tax': 'preferences',
+  '/purchases/receipts': 'purchasing',
 };
 
 async function clickRouteLink(page: Page, route: string) {
@@ -101,13 +107,10 @@ async function clickRouteLink(page: Page, route: string) {
   if (!group) throw new Error(`No section mapped for ${route}`);
   const section = page.getByTestId(`nav-group-entry-${group}`);
   await expect(section).toBeVisible();
-  await section.click();
-
-  if (!(await page.evaluate((target) => window.location.hash === `#${target}`, route))) {
-    const directLink = page.locator(`[data-testid^="sidebar-nav-item-"][href="#${route}"]`);
-    await expect(directLink).toBeVisible();
-    await directLink.click();
-  }
+  if (await section.getAttribute('aria-expanded') !== 'true') await section.click();
+  const directLink = page.locator(`[data-testid^="sidebar-nav-item-"][href="#${route}"]`);
+  await expect(directLink).toBeVisible();
+  await directLink.click();
 }
 
 test.describe('dashboard and navigation actions', () => {
@@ -122,21 +125,147 @@ test.describe('dashboard and navigation actions', () => {
 
     await expect(page.locator('header').first()).toBeVisible();
     await expect(page.locator('main').first()).toBeVisible();
-    await expect(page.getByTestId('nav-group-entry-main')).toBeVisible();
-    await expect(page.getByTestId('nav-group-entry-centers')).toBeVisible();
-    await expect(page.getByTestId('sidebar-nav-item-dashboard')).toBeVisible();
+    const mainGroup = page.getByTestId('nav-group-entry-main');
+    const operationsGroup = page.getByTestId('nav-group-entry-operations');
+    await expect(mainGroup).toHaveAttribute('aria-expanded', 'false');
+    await expect(operationsGroup).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByTestId('sidebar-nav-item-dashboard')).toBeHidden();
+    await expect(page.getByTestId('sidebar-nav-item-pos')).toBeHidden();
+    await operationsGroup.click();
+    await expect(page).toHaveURL(/#\/dashboard$/);
+    await expect(operationsGroup).toHaveAttribute('aria-expanded', 'true');
     await expect(page.getByTestId('sidebar-nav-item-pos')).toBeVisible();
-    await expect(page.getByTestId('section-workspace-tabs')).toBeHidden();
+    await operationsGroup.click();
+    await expect(page.getByTestId('sidebar-nav-item-pos')).toBeHidden();
+    await expect(page.getByTestId('section-workspace-tabs')).toHaveCount(0);
     expect(consoleErrors).toEqual([]);
   });
 
   test('sidebar navigation actions keep stable route targets', async ({ page }) => {
-    const cases = ['/branches', '/inventory-center', '/pos'];
+    const cases = ['/branches', '/inventory', '/pos', '/reports/sales', '/settings/tax', '/purchases/receipts'];
     for (const route of cases) {
       await clickRouteLink(page, route);
       await expect(page).toHaveURL(new RegExp(`#${route}$`));
       await page.goto('/#/dashboard');
     }
+  });
+
+  test('fresh deep links keep all groups closed and keyboard disclosures never navigate', async ({ page }) => {
+    await page.goto('/#/payments/suppliers');
+    await page.reload();
+    const sidebar = page.getByTestId('app-navigation');
+    await expect(sidebar).toBeVisible();
+    const groupButtons = sidebar.locator('button[aria-expanded]');
+    expect(await groupButtons.count()).toBeGreaterThan(3);
+    await expect(sidebar.locator('button[aria-expanded="true"]')).toHaveCount(0);
+    const finance = page.getByTestId('nav-group-entry-finance');
+    const inventory = page.getByTestId('nav-group-entry-inventory');
+    await finance.focus();
+    await page.keyboard.press('Enter');
+    await expect(finance).toBeFocused();
+    await expect(finance).toHaveAttribute('aria-expanded', 'true');
+    await expect(page).toHaveURL(/#\/payments\/suppliers$/);
+    await expect(page.getByTestId('sidebar-nav-item-supplier-payments')).toHaveAttribute('aria-current', 'page');
+    await page.keyboard.press('Tab');
+    await expect(page.getByTestId('nav-group-pages-finance').getByRole('link').first()).toBeFocused();
+    await inventory.focus();
+    await page.keyboard.press('Space');
+    await expect(inventory).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByTestId('nav-group-pages-inventory').getByRole('link', { name: /^(دفعات الخامات|Raw Material Batches)$/ })).toHaveCount(1);
+    await expect(page.getByTestId('sidebar-nav-item-report-sales_materials')).toHaveCount(0);
+    await expect(page).toHaveURL(/#\/payments\/suppliers$/);
+    await page.getByTestId('sidebar-nav-item-stock-counts').click();
+    await expect(page).toHaveURL(/#\/stock-counts$/);
+    await expect(page.getByTestId('section-workspace-tabs')).toHaveCount(0);
+  });
+
+  test('remembers group and screen order after refresh, isolates accounts, and restores defaults', async ({ page }) => {
+    const edit = page.getByTestId('sidebar-order-edit');
+    const inventory = page.getByTestId('nav-group-entry-inventory');
+    const groupIds = () => page.getByTestId('app-navigation').locator('[data-testid^="nav-group-entry-"]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-testid')));
+    const inventoryIds = () => page.getByTestId('nav-group-pages-inventory').getByRole('link').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-testid')));
+    const enterSession = async (actor: typeof fakeUser) => {
+      await page.getByTestId('sign-out-button').first().click();
+      await expect(page).toHaveURL(/#\/login$/);
+      await mockAuthenticatedApp(page, actor);
+      await loginAsE2EAdmin(page);
+    };
+
+    await expect(inventory).toBeVisible();
+    const defaultGroups = await groupIds();
+    expect(defaultGroups.length).toBeGreaterThan(3);
+    await inventory.click();
+    const defaultLinks = await inventoryIds();
+    await edit.click();
+    const groupUp = page.getByTestId('sidebar-order-group-inventory-up');
+    await groupUp.focus();
+    await page.keyboard.press('Enter');
+    await expect(groupUp).toBeFocused();
+    const linkUp = page.getByTestId('sidebar-order-link-stock-counts-up');
+    await linkUp.click();
+    const myGroups = await groupIds();
+    const myLinks = await inventoryIds();
+    expect(myGroups).not.toEqual(defaultGroups);
+    expect(myLinks).not.toEqual(defaultLinks);
+    await expect(page).toHaveURL(/#\/dashboard$/);
+    await edit.click();
+    await page.reload();
+    await expect(inventory).toHaveAttribute('aria-expanded', 'false');
+    await expect(edit).toHaveAttribute('aria-pressed', 'false');
+    expect(await groupIds()).toEqual(myGroups);
+    await inventory.click();
+    expect(await inventoryIds()).toEqual(myLinks);
+
+    await enterSession({ ...fakeUser, id: '00000000-0000-0000-0000-000000000002', email: 'other@example.test' });
+    await expect(inventory).toHaveAttribute('aria-expanded', 'false');
+    expect(await groupIds()).toEqual(defaultGroups);
+    await inventory.click();
+    expect(await inventoryIds()).toEqual(defaultLinks);
+
+    await enterSession(fakeUser);
+    await expect(inventory).toHaveAttribute('aria-expanded', 'false');
+    expect(await groupIds()).toEqual(myGroups);
+    await edit.click();
+    await page.getByTestId('sidebar-order-reset').click();
+    expect(await groupIds()).toEqual(defaultGroups);
+    await page.reload();
+    await expect(inventory).toHaveAttribute('aria-expanded', 'false');
+    expect(await groupIds()).toEqual(defaultGroups);
+    await inventory.click();
+    expect(await inventoryIds()).toEqual(defaultLinks);
+  });
+
+  test('sidebar ordering controls remain usable in the mobile drawer', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 840 });
+    await page.getByTestId('sidebar-open').click();
+    await page.getByTestId('sidebar-order-edit').click();
+    const inventory = page.getByTestId('nav-group-entry-inventory');
+    await inventory.click();
+    await page.getByTestId('sidebar-order-link-stock-counts-up').click();
+    await expect(page).toHaveURL(/#\/dashboard$/);
+    await page.getByTestId('sidebar-order-edit').click();
+    await page.getByTestId('sidebar-nav-item-stock-counts').click();
+    await expect(page).toHaveURL(/#\/stock-counts$/);
+    await expect(page.getByTestId('mobile-sidebar-backdrop')).toHaveCount(0);
+  });
+
+  test('mobile opens a standalone screen and closes the sidebar without duplicating navigation', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 840 });
+    await page.getByTestId('sidebar-open').click();
+    await clickRouteLink(page, '/settings/tax');
+    await expect(page).toHaveURL(/#\/settings\/tax$/);
+    await expect(page.getByTestId('mobile-sidebar-backdrop')).toHaveCount(0);
+    await expect(page.getByTestId('settings-section-rail')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: /الضريبة|Tax/, exact: true }).first()).toBeVisible();
+  });
+
+  test('legacy center links and report bookmarks remain functional', async ({ page }) => {
+    await page.goto('/#/inventory-center');
+    await expect(page).toHaveURL(/#\/inventory$/);
+    await page.goto('/#/reports?type=sales');
+    await expect(page.getByTestId('run-report-button')).toBeVisible();
+    await page.goto('/#/financial-reports?view=trial_balance');
+    await expect(page.getByTestId('unified-reports-center')).toContainText(/ميزان المراجعة|Trial balance/);
   });
 
   test('header actions are real actions, not placeholders', async ({ page }) => {
