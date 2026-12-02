@@ -1,16 +1,9 @@
 import { useEffect, useState, useCallback } from 'react';
 import {
-  Palette,
-  Languages,
-  Store,
-  Users,
   ShieldAlert,
   Sparkles,
   Save,
   Loader2,
-  CalendarClock,
-  Percent,
-  Globe2,
   LockKeyhole,
   Unlock,
   Activity,
@@ -34,9 +27,9 @@ import { OnlinePricingSettings } from '../components/OnlinePricingSettings';
 
 type SettingsTab = 'branch_profile' | 'online_pricing' | 'tax' | 'business_day' | 'branch_staff' | 'appearance' | 'language';
 
-export function SettingsControlCenterPage() {
+export function SettingsControlCenterPage({ view: active = 'branch_profile' }: { view?: SettingsTab } = {}) {
   const { user } = useAuth();
-  const { t, lang, setLang, languageLocked, lockLanguagePreference, unlockLanguagePreference } = useLanguage();
+  const { lang, setLang, languageLocked, lockLanguagePreference, unlockLanguagePreference } = useLanguage();
   const { theme, setTheme, setUiTheme } = useTheme();
   const { settings, branchSettingsMap, saveBranchSettings } = useSettings();
   const { branches } = useBranches();
@@ -45,7 +38,6 @@ export function SettingsControlCenterPage() {
 
   const isSuperAdmin = user?.role === 'super_admin';
 
-  const [active, setActive] = useState<SettingsTab>('branch_profile');
   const [saving, setSaving] = useState(false);
 
   const myBranchId = user?.branch_id || (branches[0]?.id ?? '');
@@ -128,15 +120,16 @@ export function SettingsControlCenterPage() {
     setSaving(false);
   };
 
-  const SECTIONS: { key: SettingsTab; label: string; icon: React.ReactNode }[] = [
-    { key: 'branch_profile', label: isAr ? 'بيانات الفرع والطباعة' : 'Branch Profile & Receipts', icon: <Store className="w-4 h-4" /> },
-    { key: 'tax', label: isAr ? 'الضريبة' : 'Tax', icon: <Percent className="w-4 h-4" /> },
-    { key: 'online_pricing', label: isAr ? 'أسعار الأونلاين' : 'Online Pricing', icon: <Globe2 className="w-4 h-4" /> },
-    { key: 'business_day', label: isAr ? 'اليوم المالي والشفتات' : 'Business Day & Shifts', icon: <CalendarClock className="w-4 h-4" /> },
-    { key: 'branch_staff', label: isAr ? 'طاقم عمل الفرع' : 'Branch Staff', icon: <Users className="w-4 h-4" /> },
-    { key: 'appearance', label: isAr ? 'المظهر والثيم' : 'Appearance & Theme', icon: <Palette className="w-4 h-4" /> },
-    { key: 'language', label: isAr ? 'اللغة والتوطين' : 'Language', icon: <Languages className="w-4 h-4" /> },
-  ];
+  const labels: Record<SettingsTab, [string, string]> = {
+    branch_profile: ['بيانات الفرع والطباعة', 'Branch Profile & Receipts'],
+    tax: ['الضريبة', 'Tax'],
+    online_pricing: ['أسعار الأونلاين', 'Online Pricing'],
+    business_day: ['اليوم المالي والورديات', 'Business Day & Shifts'],
+    branch_staff: ['طاقم عمل الفرع', 'Branch Staff'],
+    appearance: ['المظهر والثيم', 'Appearance & Theme'],
+    language: ['اللغة والتوطين', 'Language'],
+  };
+  const isBranchSetting = active !== 'appearance' && active !== 'language';
 
   return (
     <div className="space-y-6">
@@ -167,9 +160,8 @@ export function SettingsControlCenterPage() {
       )}
 
       <PageHeader
-        title={t('settings')}
-        subtitle={isAr ? 'إدارة وتخصيص إعدادات الفرع، الإيصالات، والمظهر' : 'Manage branch configurations, receipts, and appearance'}
-        actions={branches.length > 1 ? (
+        title={labels[active][isAr ? 0 : 1]}
+        actions={isBranchSetting && branches.length > 1 ? (
           <div className="w-52 shrink-0">
             <Select
               value={selectedBranchId}
@@ -211,25 +203,7 @@ export function SettingsControlCenterPage() {
         </span>
       </Link>
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-4 md:gap-6">
-        <div data-testid="settings-section-rail" className="flex gap-2 overflow-x-auto overscroll-x-contain pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:col-span-1 md:block md:space-y-1 md:overflow-visible md:pb-0">
-          {SECTIONS.map((sec) => (
-            <button
-              key={sec.key}
-              onClick={() => setActive(sec.key)}
-              className={`flex min-h-11 shrink-0 items-center gap-2 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition text-start md:w-full md:gap-3 md:py-3 ${
-                active === sec.key
-                  ? 'bg-brand-600 text-white shadow-sm shadow-brand-500/20'
-                  : 'bg-ui-surface hover:bg-ui-page-alt text-ui-muted hover:text-ui-text border border-ui-border/50'
-              }`}
-            >
-              {sec.icon}
-              <span>{sec.label}</span>
-            </button>
-          ))}
-        </div>
-
-        <div className="md:col-span-3 space-y-6">
+      <div className="space-y-6">
           {active === 'branch_profile' && (
             <Card className="space-y-6 p-4 sm:p-6">
               <div>
@@ -589,7 +563,6 @@ export function SettingsControlCenterPage() {
               </div>
             </Card>
           )}
-        </div>
       </div>
     </div>
   );

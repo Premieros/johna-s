@@ -14,7 +14,7 @@ const OPEN_COMMAND_PALETTE_EVENT = 'premier:open-command-palette';
  * permission drift, so navigation metadata now has exactly one source of truth.
  */
 export function CommandPalette() {
-  const { lang } = useLanguage();
+  const { lang, t } = useLanguage();
   const { user } = useAuth();
   const can = useCan();
   const navigate = useNavigate();
@@ -57,11 +57,13 @@ export function CommandPalette() {
       if (item.ownerOnly && !admin) return false;
       if (item.permission && !can(item.permission)) return false;
       if (item.permissionsAny && !item.permissionsAny.some((permission) => can(permission))) return false;
+      if (item.permissionsAll && !item.permissionsAll.every((permission) => can(permission))) return false;
+      if (item.hideWhenAllowed && can(item.hideWhenAllowed)) return false;
       if (!normalizedQuery) return true;
-      return [item.id, item.labelKey, item.group, item.route]
+      return [item.id, t(item.labelKey), item.group, item.route, item.label?.ar ?? '', item.label?.en ?? '']
         .some((value) => value.toLocaleLowerCase().includes(normalizedQuery));
     });
-  }, [can, query, user?.role]);
+  }, [can, query, t, user?.role]);
 
   useEffect(() => {
     if (selectedIndex >= items.length) setSelectedIndex(Math.max(items.length - 1, 0));
@@ -104,7 +106,7 @@ export function CommandPalette() {
           ) : items.map((item, index) => (
             <button key={item.id} type="button" onMouseEnter={() => setSelectedIndex(index)} onClick={() => choose(index)} className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-start transition ${index === selectedIndex ? 'bg-ui-primary-soft text-ui-primary' : 'text-ui-text hover:bg-ui-page-alt'}`}>
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-ui-page-alt"><Package className="h-4 w-4" /></span>
-              <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{item.labelKey}</span><span className="block truncate text-xs text-ui-muted">{item.route}</span></span>
+              <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{item.label?.[ar ? 'ar' : 'en'] ?? t(item.labelKey)}</span><span className="block truncate text-xs text-ui-muted">{item.route}</span></span>
               {item.permission && <span className="hidden text-[10px] text-ui-subtle sm:block">{item.permission}</span>}
             </button>
           ))}

@@ -1,9 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter } from 'react-router-dom';
 import { RawMaterialsPage } from '@/features/manufacturing/pages/RawMaterialsPage';
 import { LowStockAlertsPage } from '@/features/inventory/pages/LowStockAlertsPage';
-import { ProcurementCenterPage } from '@/features/trade/pages/ProcurementCenterPage';
 import { PaymentsPage } from '@/features/accounting/pages/PaymentsPage';
 
 const mocks = vi.hoisted(() => ({
@@ -73,18 +72,18 @@ describe('audited screen regressions', () => {
     const label = screen.getByText('statusOut', { selector: 'p' });
     expect(within(label.parentElement!).getByText('0')).toBeVisible();
   });
-  it('opens supplier payments from procurement without first requesting customer aging', async () => {
-    render(<MemoryRouter initialEntries={['/procurement-center']}><Routes>
-      <Route path="/procurement-center" element={<ProcurementCenterPage />} />
-      <Route path="/payments" element={<PaymentsPage />} />
-    </Routes></MemoryRouter>);
-    fireEvent.click(screen.getByTestId('procurement-center-payables'));
+  it('opens standalone supplier payments without requesting customer aging', async () => {
+    render(<MemoryRouter initialEntries={['/payments/suppliers']}><PaymentsPage fixedTab="ap" /></MemoryRouter>);
     await waitFor(() => expect(mocks.ap).toHaveBeenCalled());
     expect(mocks.ar).not.toHaveBeenCalled();
     expect(screen.getByText('days60', { selector: 'p' })).toBeVisible();
     const bucket = screen.getByText('days60', { selector: 'p' }).parentElement!;
     expect(within(bucket).getByText(/12/)).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'customerPayments' }));
-    await waitFor(() => expect(mocks.ar).toHaveBeenCalled());
+  });
+
+  it('keeps saved supplier payment bookmarks working without first requesting customer aging', async () => {
+    render(<MemoryRouter initialEntries={['/payments?tab=ap']}><PaymentsPage /></MemoryRouter>);
+    await waitFor(() => expect(mocks.ap).toHaveBeenCalled());
+    expect(mocks.ar).not.toHaveBeenCalled();
   });
 });

@@ -13,7 +13,7 @@ import { todayISO } from '@/lib/format';
 import { useBranchFilter } from '@/lib/useBranchFilter';
 import { userFacingErrorMessage } from '@/lib/userFacingError';
 
-type Summary = { raw: PeriodCloseRaw; sales: number; collection: number; purchases: number; expenses: number; consumption: number | null; unpriced: number; missingRecipes: number; invalidUnits: number; unattributed: number; partial: boolean; recipeError?: string };
+type Summary = { raw: PeriodCloseRaw; sales: number; collection: number; purchases: number; expenses: number; consumption: number | null; unpriced: number; unattributed: number; partial: boolean; consumptionError?: string };
 
 export function PeriodCloseReport() {
   const { lang } = useLanguage();
@@ -61,15 +61,14 @@ export function PeriodCloseReport() {
       if (typeof collection !== 'number' || !Number.isFinite(collection)) throw new Error('REPORT_SOURCE_INVALID');
       const purchases = (await financial('purchases', 'Net Purchases')).value;
       const expenses = (await financial('expenses', 'Amount')).value;
-      const recipe = await reporting.getSoldRecipeConsumptionReport({ p_branch_id: branch, p_from_date: from, p_to_date: to,
-        p_group_by: 'material', p_search: '', p_page: 0, p_page_size: 1 }, controller.signal);
-      const costs = recipe.data?.summary;
-      const usable = costs && !recipe.error && Number.isFinite(costs.total);
+      const movements = await reporting.getRecordedConsumptionReport({ p_branch_id: branch, p_from_date: from, p_to_date: to,
+        p_search: '', p_page: 0, p_page_size: 1 }, controller.signal);
+      const costs = movements.data?.summary;
+      const usable = costs && !movements.error && movements.data?.pricing_basis === 'recorded_ledger' && Number.isFinite(costs.total);
       if (!controller.signal.aborted) setState({ scope, data: { raw: response.data, sales, collection, purchases, expenses,
         consumption: usable ? costs.total : null, unpriced: costs?.unpriced_count ?? 0,
-        missingRecipes: costs?.missing_recipe_count ?? 0, invalidUnits: costs?.invalid_unit_count ?? 0,
         unattributed: costs?.unattributed_count ?? 0, partial: Boolean(costs && !costs.complete),
-        recipeError: usable ? undefined : userFacingErrorMessage(recipe.error ?? new Error('REPORT_SOURCE_INVALID'), lang) } });
+        consumptionError: usable ? undefined : userFacingErrorMessage(movements.error ?? new Error('REPORT_SOURCE_INVALID'), lang) } });
     } catch (error) {
       if (!controller.signal.aborted) setState({ scope, error: userFacingErrorMessage(error, lang) });
     }
@@ -88,7 +87,7 @@ export function PeriodCloseReport() {
     ['صافي مشتريات الخامات بآخر سعر', 'Net raw purchases at latest prices', data.raw.purchase],
     ['صافي تحويلات الخامات بآخر سعر', 'Net raw transfers at latest prices', data.raw.transfer],
     ['رصيد الخامات آخر المدة', 'Closing raw stock balance', data.raw.closing],
-    ['تكلفة استهلاك صافي المبيعات', 'Net sales consumption cost', consumption],
+    ['تكلفة استهلاك الخامات المسجلة', 'Recorded material consumption cost', consumption],
     ['صافي فواتير المشتريات', 'Net invoiced purchases', data.purchases],
     ['المصروفات المرحلة', 'Posted expenses', data.expenses],
     ['فواتير المشتريات والمصروفات (للمراجعة)', 'Invoiced purchases and expenses (reference)', data.purchases + data.expenses],
@@ -163,26 +162,19 @@ export function PeriodCloseReport() {
       // Full evidence is fetched only for an explicit export, inside the same
       // combined row budget as invoices. Never silently export the first page.
       {
-        const records: Record<string, unknown>[] = [];
-        let count: number | undefined;
-        for (let page = 0; count === undefined || records.length < count; page++) {
-          controller.signal.throwIfAborted();
-          const response = await reporting.getSoldRecipeConsumptionReport({p_branch_id:branch,p_from_date:from,p_to_date:to,p_group_by:'material',p_search:'',p_page:page,p_page_size:200},controller.signal);
-          if (response.error || !response.data) throw response.error ?? new Error('REPORT_SOURCE_INVALID');
-          const data = response.data;
-          const totalCount = data.summary.count;
-          if (count === undefined) count = totalCount;
-          if (!Number.isSafeInteger(count) || count < 0 || count !== totalCount) throw new Error('REPORT_SOURCE_INVALID');
-          if (count > remaining) throw new Error('REPORT_SOURCE_LIMIT');
-          if (data.rows.length !== Math.min(200,count-records.length)) throw new Error('REPORT_SOURCE_INVALID');
-          records.push(...data.rows.map(row => ({
+        if (data.consumption !== null) {
+          // Read the saved movements in one aggregate pass, not a separate recalculation per export page.
+          const response = await reporting.getRecordedConsumptionReport({p_branch_id:branch,p_from_date:from,p_to_date:to,p_search:'',p_page:0,p_page_size:Math.max(1,remaining)},controller.signal);
+          if (response.error || !response.data || response.data.pricing_basis !== 'recorded_ledger') throw response.error ?? new Error('REPORT_SOURCE_INVALID');
+          const movements = response.data;
+          if (movements.summary.count > remaining) throw new Error('REPORT_SOURCE_LIMIT');
+          if (movements.rows.length !== movements.summary.count || Math.abs(movements.summary.total-data.consumption)>0.01) throw new Error('REPORT_SOURCE_INVALID');
+          sheet(label('الاستهلاك المسجل','Recorded consumption'),movements.rows.map(row => ({
             [label('الخامة','Material')]:row.raw_material_name,[label('الوحدة','Unit')]:row.unit_name,
             [label('استهلاك قبل المرتجع','Gross consumption')]:row.consumed_quantity,[label('المرتجع','Returned')]:row.returned_quantity,
-            [label('صافي الاستهلاك','Net consumption')]:row.net_quantity,[label('آخر سعر','Latest price')]:row.unit_price,[label('القيمة','Value')]:row.consumption_value,
+            [label('صافي الاستهلاك','Net consumption')]:row.net_quantity,[label('القيمة المسجلة','Recorded value')]:row.consumption_value,
           })));
         }
-        remaining -= records.length;
-        sheet(label('استهلاك الوصفات','Recipe consumption'),records);
       }
       controller.signal.throwIfAborted();
       XLSX.writeFile(book, `period-close-${from}-${to}.xlsx`);
@@ -207,12 +199,12 @@ export function PeriodCloseReport() {
     {current?.error && <p role="alert">{current.error}</p>}
     {data && <div className="overflow-auto">
       <p>{ar ? 'تقييم الخامات بآخر سعر معتمد بتاريخ' : 'Raw stock valued at latest approved prices as of'} {new Date(data.raw.valued_at).toLocaleString(lang, { timeZone: 'Africa/Cairo' })}</p>
-      {data.recipeError && <p role="alert">{ar ? 'تعذر تحميل تكلفة الاستهلاك:' : 'Could not load consumption cost:'} {data.recipeError}</p>}
-      {(data.missingRecipes > 0 || data.invalidUnits > 0 || data.unattributed > 0 || (data.partial && !data.unpriced)) && <p role="status">
+      {data.consumptionError && <p role="alert">{ar ? 'تعذر تحميل تكلفة الاستهلاك:' : 'Could not load consumption cost:'} {data.consumptionError}</p>}
+      {(data.unattributed > 0 || (data.partial && !data.unpriced)) && <p role="status">
         {ar ? 'التكلفة والربح تقديريان حسب البيانات المدخلة. لاستكمال النتيجة راجع:' : 'Cost and profit reflect the recorded data. To complete the estimate, review:'}
-        {' '}{ar ? 'وصفات ناقصة' : 'Missing recipes'}: {data.missingRecipes} · {ar ? 'وحدات غير مضبوطة' : 'Unresolved units'}: {data.invalidUnits} · {ar ? 'بنود غير مرتبطة' : 'Unattributed lines'}: {data.unattributed}
+        <br />{ar ? 'بنود غير مرتبطة' : 'Unattributed lines'}: {data.unattributed}
       </p>}
-      {data.unpriced > 0 && <p role="status">{ar ? 'خامات استهلاك المبيعات بلا سعر محسوبة بصفر:' : 'Unpriced sales-consumption materials counted at zero:'} {data.unpriced}</p>}
+      {data.unpriced > 0 && <p role="status">{ar ? 'خامات بها حركات استهلاك بتكلفة صفر مسجلة:' : 'Materials with recorded zero-cost movements:'} {data.unpriced}</p>}
       {data.raw.unpriced > 0 && <p role="status">{ar ? 'خامات بلا سعر محسوبة بصفر:' : 'Unpriced materials counted at zero:'} {data.raw.unpriced}</p>}
       <p className="text-sm">{ar ? 'أول المدة: قبل بداية اليوم الأول. آخر المدة: بعد حركات اليوم الأخير، بتوقيت القاهرة. الأرصدة من الحركات المسجلة، والجرد يؤثر بعد تطبيقه فقط.' : 'Opening: before the first day. Closing: after the final day’s movements, Cairo time. Balances follow posted movements; counts affect stock only after application.'}</p>
       <p className="text-sm">{ar ? 'المحصّل والآجل حسب حالة سداد فواتير الفترة عند عرض التقرير. الآجل ضمن المبيعات والربح، وليس مصروفًا. هذا ليس إجمالي حركات الخزينة للفترة.' : 'Collected and credit amounts reflect the payment status of period invoices when the report runs. Credit remains part of sales and profit. This is not the period treasury cash flow.'}</p>

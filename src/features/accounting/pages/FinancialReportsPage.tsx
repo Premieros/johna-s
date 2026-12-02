@@ -35,7 +35,7 @@ import type {
 
 type View = 'trial_balance' | 'ledger' | 'treasury_statement' | 'inventory_movement' | 'income' | 'balance_sheet' | 'ar_aging' | 'ap_aging' | 'aging_summary' | 'cash_flow' | 'party_statement';
 
-export function FinancialReportsPage({ hideViewPicker = false }: { hideViewPicker?: boolean } = {}) {
+export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hideViewPicker?: boolean; fixedView?: View } = {}) {
   const { t, lang } = useLanguage();
   const branchFilter = useBranchFilter();
   const isAr = lang === 'ar';
@@ -49,7 +49,7 @@ export function FinancialReportsPage({ hideViewPicker = false }: { hideViewPicke
   const statementPrintRef = useRef<HTMLDivElement>(null);
   const [statementPrintError, setStatementPrintError] = useState('');
 
-  const requestedView = searchParams.get('view');
+  const requestedView = fixedView ?? searchParams.get('view');
   const validViews: View[] = ['trial_balance', 'ledger', 'treasury_statement', 'inventory_movement', 'income', 'balance_sheet', 'ar_aging', 'ap_aging', 'aging_summary', 'cash_flow', 'party_statement'];
   const initialView = validViews.includes(requestedView as View) ? (requestedView as View) : 'trial_balance';
 

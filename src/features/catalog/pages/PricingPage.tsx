@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, BadgeDollarSign, Boxes, Download, Package, RefreshCw, Save, Upload } from 'lucide-react';
 import { costing } from '@/api';
 import { useLanguage } from '@/context/LanguageContext';
@@ -64,7 +64,7 @@ const safePrice = (value: number | string | null | undefined) => {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 };
 
-export function PricingPage() {
+export function PricingPage({ view: tab = 'products' }: { view?: PricingTab } = {}) {
   const { lang } = useLanguage();
   const ar = lang === 'ar';
   const { show } = useToast();
@@ -78,14 +78,6 @@ export function PricingPage() {
   const canProductsView = can('products.view');
   const canProductsEdit = can('products.edit');
 
-  const visibleTabs = useMemo(() => {
-    const tabs: PricingTab[] = [];
-    if (canRawView) tabs.push('raw', 'manufactured');
-    if (canProductsView) tabs.push('products');
-    return tabs;
-  }, [canProductsView, canRawView]);
-
-  const [tab, setTab] = useState<PricingTab>('products');
   const [search, setSearch] = useState('');
   const [rawRows, setRawRows] = useState<RawPriceRow[]>([]);
   const [manufacturedRows, setManufacturedRows] = useState<ManufacturedPriceRow[]>([]);
@@ -106,11 +98,6 @@ export function PricingPage() {
 
   const branchName = branches.find((branch) => branch.id === branchId)?.name || (ar ? 'الفرع الحالي' : 'Current branch');
 
-  useEffect(() => {
-    if (!visibleTabs.length) return;
-    if (!visibleTabs.includes(tab)) setTab(visibleTabs[0]);
-  }, [tab, visibleTabs]);
-
   async function load() {
     const requestId = ++loadRequest.current;
     if (!branchId) {
@@ -124,8 +111,9 @@ export function PricingPage() {
     try {
       const data = await loadPricingRows({
         branchId,
-        includeRaw: canRawView,
-        includeProducts: canProductsView,
+        includeRaw: tab === 'raw' && canRawView,
+        includeManufactured: tab === 'manufactured' && canRawView,
+        includeProducts: tab === 'products' && canProductsView,
         includeCurrentCosts: canCurrentCostView,
       });
 
@@ -159,7 +147,7 @@ export function PricingPage() {
     // remain stuck as an empty initial result.
     return () => { loadRequest.current += 1; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [branchId, canRawView, canProductsView, canCurrentCostView]);
+  }, [branchId, tab, canRawView, canProductsView, canCurrentCostView]);
 
   const normalizedSearch = search.trim().toLocaleLowerCase();
   const matches = (name: string, code?: string | null) =>
@@ -421,7 +409,7 @@ export function PricingPage() {
   return (
     <DesignSurface testId="pricing-page">
       <DesignPageHeader
-        title={ar ? 'التسعير' : 'Pricing'}
+        title={tabMeta[tab].label}
         subtitle={ar
           ? `إدارة أسعار الخامات والمكونات والمنتجات — ${branchName}`
           : `Manage raw material, component and product prices — ${branchName}`}
@@ -454,20 +442,6 @@ export function PricingPage() {
           </p>
         </div>
       </DesignPanel>
-
-      <div className="flex flex-wrap gap-2" data-testid="pricing-tabs">
-        {visibleTabs.map((key) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setTab(key)}
-            className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition ${tab === key ? 'bg-ui-primary text-ui-primary-fg shadow-ui-sm' : 'border border-ui-border bg-ui-surface text-ui-muted hover:bg-ui-page-alt'}`}
-          >
-            {tabMeta[key].icon}
-            {tabMeta[key].label}
-          </button>
-        ))}
-      </div>
 
       {preview && <DesignPanel testId="pricing-import-preview">
         <div className="space-y-3 text-sm">

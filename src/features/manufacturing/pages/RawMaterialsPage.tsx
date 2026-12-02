@@ -1,6 +1,6 @@
 import { rawCurrentPriceMap } from '@/features/costing/services/rawCurrentPriceData';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Plus, Edit2, Boxes, Layers, Trash2 } from 'lucide-react';
+import { Plus, Edit2, Trash2 } from 'lucide-react';
 import * as api from '@/api';
 import { useLanguage } from '@/context/LanguageContext';
 import { useToast } from '@/components/Toast';
@@ -39,14 +39,13 @@ const EMPTY_FORM: MaterialForm = {
   min_stock: 0, default_cost: 0, description: '', branch_id: '', is_active: true,
 };
 
-export function RawMaterialsPage() {
+export function RawMaterialsPage({ view: tab = 'materials' }: { view?: Tab } = {}) {
   const { t, lang } = useLanguage();
   const isAr = lang === 'ar';
   const { show } = useToast();
   const can = useCan();
   const branchFilter = useBranchFilter();
 
-  const [tab, setTab] = useState<Tab>('materials');
   const [search, setSearch] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
   useEffect(() => {
@@ -60,6 +59,7 @@ export function RawMaterialsPage() {
     branch_id: branchFilter,
     search: { term: searchTerm, columns: ['name', 'code', 'category'] },
     pageSize: 100,
+    enabled: tab === 'materials',
   });
   const [currentPrices, setCurrentPrices] = useState<Record<string, number | null>>({});
   const [inventory, setInventory] = useState<RawMaterialInventory[]>([]);
@@ -246,17 +246,10 @@ export function RawMaterialsPage() {
     { key: 'source_type', header: t('sourceType'), render: (b) => b.source_type },
   ];
 
-  const tabs: { key: Tab; label: string; icon: React.ReactNode }[] = [
-    { key: 'materials', label: t('rawMaterials'), icon: <Boxes className="w-4 h-4" /> },
-    { key: 'stock', label: t('stockByBranch'), icon: <Layers className="w-4 h-4" /> },
-    { key: 'batches', label: t('batches'), icon: <Layers className="w-4 h-4" /> },
-  ];
-
   return (
     <DesignSurface testId="raw-materials-page">
-      <DesignPageHeader title={t('rawMaterials')} subtitle={isAr ? 'وحدة القياس تحدد عند إنشاء الخامة وتبقى ثابتة بعد ذلك' : 'Measurement unit is selected when the raw material is created and remains fixed afterwards'} actions={can('raw_materials.manage') ? <Button size="sm" onClick={openAdd}><Plus className="w-4 h-4" /> {t('addRawMaterial')}</Button> : undefined} />
+      <DesignPageHeader title={t(tab === 'materials' ? 'rawMaterials' : tab === 'stock' ? 'stockByBranch' : 'batches')} subtitle={tab !== 'materials' ? undefined : isAr ? 'وحدة القياس تحدد عند إنشاء الخامة وتبقى ثابتة بعد ذلك' : 'Measurement unit is selected when the raw material is created and remains fixed afterwards'} actions={tab === 'materials' && can('raw_materials.manage') ? <Button size="sm" onClick={openAdd}><Plus className="w-4 h-4" /> {t('addRawMaterial')}</Button> : undefined} />
 
-      <div className="flex flex-wrap gap-2 mb-4">{tabs.map((tb) => <button key={tb.key} onClick={() => setTab(tb.key)} className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-all duration-200 ${tab === tb.key ? 'bg-ui-primary text-ui-primary-fg shadow-lg shadow-ui-primary/25 scale-[1.02]' : 'liquid-glass text-ui-text hover:border-ui-primary/40 hover:bg-ui-surface/90'}`}>{tb.icon}{tb.label}</button>)}</div>
 
       {tab !== 'materials' && <DesignPanel testId="raw-materials-branch-panel"><div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center"><Select value={stockBranch} onChange={(e) => setStockBranch(e.target.value)} label={t('branch')} className="sm:w-64"><option value="">{t('all')} - {t('branches')}</option>{branches.map((br) => <option key={br.id} value={br.id}>{br.name}</option>)}</Select></div></DesignPanel>}
       {tab === 'materials' && <DesignPanel testId="raw-materials-search-panel"><DesignSearch value={search} onChange={setSearch} label={t('search')} placeholder={t('search')} testId="raw-materials-search" /></DesignPanel>}

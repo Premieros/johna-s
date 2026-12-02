@@ -14,7 +14,7 @@ vi.mock('@/features/catalog/services/pricingData', () => ({ loadPricingRows: asy
 }) }));
 describe('pricing latest-price presentation', () => {
   it('displays latest known price separately from a different editable reference and prevents unauthorized editing', async () => {
-    render(<MemoryRouter><PricingPage /></MemoryRouter>);
+    render(<MemoryRouter><PricingPage view="raw" /></MemoryRouter>);
     await waitFor(() => expect(screen.getByText('Sugar')).toBeVisible());
     expect(screen.getByRole('columnheader', { name: 'Latest known price / unit' })).toBeVisible();
     expect(screen.getByRole('columnheader', { name: 'Manual reference price' })).toBeVisible();

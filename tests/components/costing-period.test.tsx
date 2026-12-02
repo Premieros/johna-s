@@ -37,12 +37,12 @@ describe('costing selected-period reports', () => {
     mocks.overview.mockImplementationOnce((_params, signal: AbortSignal) => new Promise((_resolve, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
     }));
-    render(<MemoryRouter><CostingCenterPage /></MemoryRouter>);
+    const view = render(<MemoryRouter><CostingCenterPage /></MemoryRouter>);
     fireEvent.click(screen.getByTestId('costing-run-report'));
     await waitFor(() => expect(mocks.overview).toHaveBeenCalledTimes(1));
     const signal = mocks.overview.mock.calls[0][1] as AbortSignal;
     expect(signal.aborted).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: 'Raw Material Prices' }));
+    view.rerender(<MemoryRouter><CostingCenterPage key="raw_prices" view="raw_prices" /></MemoryRouter>);
     await waitFor(() => expect(signal.aborted).toBe(true));
     expect(mocks.summary).not.toHaveBeenCalled(); expect(mocks.historical).not.toHaveBeenCalled();
     expect(mocks.latest).not.toHaveBeenCalled(); expect(mocks.show).not.toHaveBeenCalled();
@@ -77,7 +77,7 @@ describe('costing selected-period reports', () => {
   });
 
   it('leaves tab/date navigation idle and omits unused FIFO and price reads from overview', async () => {
-    render(<MemoryRouter><CostingCenterPage /></MemoryRouter>);
+    const view = render(<MemoryRouter><CostingCenterPage /></MemoryRouter>);
     await screen.findByRole('option', { name: 'A' });
     expect(mocks.overview).not.toHaveBeenCalled();
     expect(mocks.rawOverview).not.toHaveBeenCalled();
@@ -87,7 +87,7 @@ describe('costing selected-period reports', () => {
     await screen.findByTestId('historical-cost-summary');
     expect(mocks.overview).toHaveBeenCalledOnce();
     expect(mocks.fifo).not.toHaveBeenCalled(); expect(mocks.prices).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Raw Material Prices' }));
+    view.rerender(<MemoryRouter><CostingCenterPage key="raw_prices" view="raw_prices" /></MemoryRouter>);
     expect(mocks.rawOverview).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'exportExcel' })).toBeDisabled();
   });
@@ -96,9 +96,8 @@ describe('costing selected-period reports', () => {
       { raw_material_id: 'r', raw_material_name: 'Egg', raw_material_code: 'E', branch_id: 'a', latest_cost: 3.6, price_source: 'pricing', priced_at: null, reference_number: null },
       { raw_material_id: 'u', raw_material_name: 'Unknown', raw_material_code: 'U', branch_id: 'a', latest_cost: null, price_source: 'unpriced', priced_at: null, reference_number: null },
     ]);
-    render(<MemoryRouter><CostingCenterPage /></MemoryRouter>);
+    render(<MemoryRouter><CostingCenterPage view="raw_prices" /></MemoryRouter>);
     await screen.findByRole('option', { name: 'A' });
-    fireEvent.click(screen.getByRole('button', { name: 'Raw Material Prices' }));
     expect(mocks.latest).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('costing-run-report'));
     await screen.findByTestId('raw-latest-price-table');
@@ -112,9 +111,8 @@ describe('costing selected-period reports', () => {
   });
 
   it('loads accounting valuation only after its own explicit request', async () => {
-    render(<MemoryRouter><CostingCenterPage /></MemoryRouter>);
+    render(<MemoryRouter><CostingCenterPage view="valuation" /></MemoryRouter>);
     await screen.findByRole('option', { name: 'A' });
-    fireEvent.click(screen.getByRole('button', { name: 'Inventory at latest price' }));
     expect(mocks.rawOverview).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('costing-run-report'));
     await screen.findByTestId('raw-material-cost-table');
@@ -127,12 +125,12 @@ describe('costing selected-period reports', () => {
   it('waits for current reads before historical pricing and avoids stale follow-up reads', async () => {
     let finish!: (value: unknown) => void;
     mocks.summary.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    render(<MemoryRouter><CostingCenterPage /></MemoryRouter>);
+    const view = render(<MemoryRouter><CostingCenterPage /></MemoryRouter>);
     expect(mocks.summary).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('costing-run-report'));
     await waitFor(() => expect(mocks.summary).toHaveBeenCalledTimes(1));
     expect(mocks.historical).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Raw Material Prices' }));
+    view.rerender(<MemoryRouter><CostingCenterPage key="raw_prices" view="raw_prices" /></MemoryRouter>);
     fireEvent.click(screen.getByTestId('costing-run-report'));
     finish({ data: { cogs: 12, net_sales: 100, sales_count: 1, ratio: 12 } });
     await waitFor(() => expect(mocks.latest).toHaveBeenCalled());
@@ -161,8 +159,7 @@ describe('costing selected-period reports', () => {
   });
   it('recovers from a rejected report request without leaving loading stuck or exposing technical detail', async () => {
     mocks.orders.mockRejectedValueOnce(new Error('PostgREST PGRST999 internal failure'));
-    render(<MemoryRouter><CostingCenterPage /></MemoryRouter>);
-    fireEvent.click(screen.getByRole('button', { name: 'orderMargin' }));
+    render(<MemoryRouter><CostingCenterPage view="orders" /></MemoryRouter>);
     fireEvent.click(screen.getByTestId('costing-run-report'));
     await waitFor(() => expect(mocks.show).toHaveBeenCalledWith(expect.stringContaining('Data could not be loaded'), 'error', expect.objectContaining({ action: 'costing_orders', operation: 'read' })));
     expect(screen.getByTestId('costing-run-report')).toBeEnabled();
@@ -170,13 +167,13 @@ describe('costing selected-period reports', () => {
   });
 
   it('does not load unrelated selectors or rerun overview when branch selectors finish', async () => {
-    render(<MemoryRouter><CostingCenterPage /></MemoryRouter>);
+    const view = render(<MemoryRouter><CostingCenterPage /></MemoryRouter>);
     expect(mocks.summary).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('costing-run-report'));
     await waitFor(() => expect(mocks.summary).toHaveBeenCalledTimes(1));
     expect(mocks.supplierOptions).not.toHaveBeenCalled();
     expect(mocks.unitOptions).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Raw Material Prices' }));
+    view.rerender(<MemoryRouter><CostingCenterPage key="raw_prices" view="raw_prices" /></MemoryRouter>);
     fireEvent.click(screen.getByTestId('costing-run-report'));
     await waitFor(() => expect(mocks.latest).toHaveBeenCalledWith('a'));
     expect(mocks.unitOptions).not.toHaveBeenCalled();
@@ -185,7 +182,7 @@ describe('costing selected-period reports', () => {
   });
 
   it('uses applied dates for COGS summary, order margins and raw consumption cost with an inclusive end day', async () => {
-    render(<MemoryRouter><CostingCenterPage /></MemoryRouter>);
+    const view = render(<MemoryRouter><CostingCenterPage /></MemoryRouter>);
     expect(mocks.summary).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('costing-run-report'));
     await waitFor(() => expect(mocks.summary).toHaveBeenCalled());
@@ -193,13 +190,18 @@ describe('costing selected-period reports', () => {
     fireEvent.change(screen.getByTestId('costing-to'), { target: { value: '2026-09-30' } });
     fireEvent.click(screen.getByTestId('costing-run-report'));
     await waitFor(() => expect(mocks.summary).toHaveBeenLastCalledWith({ p_branch_id: 'a', p_from: '2026-09-01', p_to: '2026-09-30' }, expect.any(AbortSignal)));
-    fireEvent.click(screen.getByRole('button', { name: 'Period cost' }));
+    view.rerender(<MemoryRouter><CostingCenterPage key="period" view="period" /></MemoryRouter>);
+    await screen.findByRole('option', { name: 'A' });
+    fireEvent.change(screen.getByTestId('costing-from'), { target: { value: '2026-09-01' } });
+    fireEvent.change(screen.getByTestId('costing-to'), { target: { value: '2026-09-30' } });
     fireEvent.click(screen.getByTestId('costing-run-report'));
     await waitFor(() => expect(mocks.consumption).toHaveBeenLastCalledWith({ p_branch_id: 'a', p_from: '2026-08-31T21:00:00.000Z', p_to: '2026-09-30T20:59:59.999Z' }));
     expect((await screen.findAllByText('Sugar')).length).toBeGreaterThan(0);
     expect(screen.getAllByText('Latest-price cost').length).toBeGreaterThan(0);
     expect(screen.queryByText('Estimated cost')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'orderMargin' }));
+    view.rerender(<MemoryRouter><CostingCenterPage key="orders" view="orders" /></MemoryRouter>);
+    fireEvent.change(screen.getByTestId('costing-from'), { target: { value: '2026-09-01' } });
+    fireEvent.change(screen.getByTestId('costing-to'), { target: { value: '2026-09-30' } });
     fireEvent.click(screen.getByTestId('costing-run-report'));
     await waitFor(() => expect(mocks.orders).toHaveBeenLastCalledWith({ p_branch_id: 'a', p_from: '2026-09-01', p_to: '2026-09-30' }, expect.any(AbortSignal)));
   });

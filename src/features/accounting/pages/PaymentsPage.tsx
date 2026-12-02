@@ -26,20 +26,15 @@ import { fetchOpenCustomerInvoices, fetchOpenSupplierPurchases } from '../servic
 
 type Tab = 'ar' | 'ap';
 
-export function PaymentsPage() {
+export function PaymentsPage({ fixedTab }: { fixedTab?: Tab } = {}) {
   const { t, lang } = useLanguage();
   const { show } = useToast();
   const branchFilter = useBranchFilter();
   const history = useHistoryAccess();
   const can = useCan();
   const { effectiveSettings } = useSettings();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const tab: Tab = searchParams.get('tab') === 'ap' ? 'ap' : 'ar';
-  const setTab = (next: Tab) => setSearchParams((previous) => {
-    const params = new URLSearchParams(previous);
-    params.set('tab', next);
-    return params;
-  });
+  const [searchParams] = useSearchParams();
+  const tab: Tab = fixedTab ?? (searchParams.get('tab') === 'ap' ? 'ap' : 'ar');
   const [rows, setRows] = useState<ArAgingRow[]>([]);
   const [apRows, setApRows] = useState<ApAgingRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -316,18 +311,7 @@ export function PaymentsPage() {
     <DesignSurface testId="payments-page">
       {loadError && <p role="alert" className="text-ui-danger">{loadError}</p>}
       {sourceError && <p role="alert" className="text-ui-danger">{sourceError}<Button onClick={() => void loadSources()}>{t('refresh')}</Button></p>}
-      <DesignPageHeader title={t('receivePayment')} subtitle={t('customerPayments')} />
-
-      <div className="flex gap-2 mb-6">
-        <button onClick={() => setTab('ar')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-colors ${tab === 'ar' ? 'bg-brand-600 text-white' : 'bg-ui-page-alt text-ui-muted hover:bg-ui-page-alt dark:hover:bg-ui-page-alt'}`}>
-          <User className="w-4 h-4" /> {t('customerPayments')}
-        </button>
-        <button onClick={() => setTab('ap')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-colors ${tab === 'ap' ? 'bg-brand-600 text-white' : 'bg-ui-page-alt text-ui-muted hover:bg-ui-page-alt dark:hover:bg-ui-page-alt'}`}>
-          <Building2 className="w-4 h-4" /> {t('supplierPayments')}
-        </button>
-      </div>
+      <DesignPageHeader title={t(tab === 'ar' ? 'customerPayments' : 'supplierPayments')} />
 
       {tab === 'ar' && loadedScope === scopeKey && !loadError && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-6">

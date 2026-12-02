@@ -5,17 +5,18 @@ const center = readFileSync('src/features/reporting/pages/ReportsCenterPage.tsx'
 const sales = readFileSync('src/features/reporting/pages/ReportsPage.tsx', 'utf8');
 
 describe('compact reports center', () => {
-  it('uses seven primary reports with one view selector', () => {
+  it('uses a direct URL for each report and removes the report navigation inside the page', () => {
     expect(center).not.toContain('ReportCard');
     expect(center).not.toContain('ReportingShell');
-    expect(center).toContain('data-report-primary');
-    expect(center).toContain('Report view');
+    expect(center).not.toContain('data-report-primary');
+    expect(center).not.toContain('Report view');
+    expect(center).toContain('reportScreenRoute(target.key)');
   });
 
   it('keeps financial and operational reports in the same list surface', () => {
     expect(center).toContain('permittedBasicReports');
     expect(center).toContain('view.financial');
-    expect(center).toContain('FinancialReportsPage hideViewPicker');
+    expect(center).toContain('hideViewPicker fixedView={view.financial}');
   });
 
   it('makes the sales report a broad master invoice report', () => {
