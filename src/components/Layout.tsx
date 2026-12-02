@@ -119,27 +119,6 @@ export function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
-  useEffect(() => {
-    if (!mobileOpen || typeof window.matchMedia !== 'function') return;
-    const mobile = window.matchMedia('(max-width: 1023px)');
-    const pageStyle = document.documentElement.style;
-    const previousOverflow = pageStyle.getPropertyValue('overflow-y');
-    const previousPriority = pageStyle.getPropertyPriority('overflow-y');
-    const restore = () => {
-      if (previousOverflow) pageStyle.setProperty('overflow-y', previousOverflow, previousPriority);
-      else pageStyle.removeProperty('overflow-y');
-    };
-    const syncScrollLock = () => {
-      if (mobile.matches) pageStyle.setProperty('overflow-y', 'hidden');
-      else restore();
-    };
-    syncScrollLock();
-    mobile.addEventListener('change', syncScrollLock);
-    return () => {
-      mobile.removeEventListener('change', syncScrollLock);
-      restore();
-    };
-  }, [mobileOpen]);
   const userId = user?.id ?? '';
   const [disclosure, setDisclosure] = useState<{ owner: string; groups: Set<MenuGroup> } | null>(null);
   const expandedGroups = disclosure?.owner === userId ? disclosure.groups : new Set<MenuGroup>();
@@ -261,7 +240,7 @@ export function Layout({ children }: { children: ReactNode }) {
   );
 
   return (
-    <div dir={ar ? 'rtl' : 'ltr'} className="min-h-screen bg-ui-page text-ui-text overflow-x-hidden" data-testid="app-shell">
+    <div dir={ar ? 'rtl' : 'ltr'} className="min-h-screen bg-ui-page text-ui-text overflow-x-hidden" data-testid="app-shell" data-mobile-sidebar-open={mobileOpen ? true : undefined}>
       <header data-testid="app-header" className={`fixed top-0 start-0 end-0 z-[60] flex h-[64px] items-center justify-between gap-3 liquid-glass-header px-4 shadow-ui-sm transition-all duration-200 sm:px-6 ${desktopSidebarHidden ? 'lg:start-0' : 'lg:start-[260px]'}`}>
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <button data-testid="sidebar-open" type="button" onClick={() => setMobileOpen(true)} className="rounded-lg p-2 text-ui-muted hover:bg-ui-page-alt lg:hidden" aria-label={ar ? 'فتح القائمة' : 'Open sidebar'}>
@@ -362,7 +341,7 @@ export function Layout({ children }: { children: ReactNode }) {
         </div>
       </header>
 
-      <aside data-testid="app-sidebar" className={`fixed inset-y-0 start-0 z-[70] flex w-[260px] flex-col overflow-hidden liquid-glass lg:z-50 border-e border-ui-border shadow-ui-md transition-transform duration-200 ease-[var(--ui-ease)] ${mobileOpen ? 'translate-x-0' : ar ? 'translate-x-full' : '-translate-x-full'} ${desktopSidebarHidden ? (ar ? 'lg:translate-x-full' : 'lg:-translate-x-full') : 'lg:translate-x-0'} ${mobileOpen ? 'pointer-events-auto' : 'pointer-events-none'} ${desktopSidebarHidden ? 'lg:pointer-events-none' : 'lg:pointer-events-auto'}`}>
+      <aside data-testid="app-sidebar" className={`fixed top-0 bottom-0 start-0 z-50 flex w-[260px] flex-col overflow-hidden liquid-glass border-e border-ui-border shadow-ui-md transition-transform duration-200 ease-[var(--ui-ease)] ${mobileOpen ? 'translate-x-0' : ar ? 'translate-x-full' : '-translate-x-full'} ${desktopSidebarHidden ? (ar ? 'lg:translate-x-full' : 'lg:-translate-x-full') : 'lg:translate-x-0'} ${mobileOpen ? 'pointer-events-auto' : 'pointer-events-none'} ${desktopSidebarHidden ? 'lg:pointer-events-none' : 'lg:pointer-events-auto'}`}>
         <div className="flex h-14 shrink-0 items-center justify-between border-b border-ui-border px-5">
           <Logo variant="horizontal" size={28} tone="auto" showTagline={false} />
           <button data-testid="sidebar-close" type="button" onClick={() => setMobileOpen(false)} className="rounded-lg p-2 text-ui-muted hover:bg-ui-page-alt lg:hidden" aria-label={ar ? 'إغلاق القائمة' : 'Close sidebar'}><X className="h-5 w-5" /></button>
@@ -557,7 +536,7 @@ export function Layout({ children }: { children: ReactNode }) {
         </nav>
       </aside>
 
-      {mobileOpen && <button data-testid="mobile-sidebar-backdrop" type="button" className="fixed inset-0 z-[65] touch-none bg-ui-text/20 backdrop-blur-sm lg:hidden" onClick={() => setMobileOpen(false)} aria-label={ar ? 'إغلاق' : 'Close'} />}
+      {mobileOpen && <button data-testid="mobile-sidebar-backdrop" type="button" className="fixed inset-0 z-40 touch-none bg-ui-text/20 backdrop-blur-sm lg:hidden" onClick={() => setMobileOpen(false)} aria-label={ar ? 'إغلاق' : 'Close'} />}
 
       <div data-testid="app-content-shell" className={`min-h-screen pt-[64px] transition-all duration-200 ${desktopSidebarHidden ? 'lg:ms-0' : 'lg:ms-[260px]'}`}>
         <ReturnContextBanner />
