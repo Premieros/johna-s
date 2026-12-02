@@ -1,7 +1,7 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, AlertTriangle, ArrowLeft, ArrowLeftRight, ArrowRight, BarChart3, BadgeDollarSign, Boxes, BookOpenText, Building2, Calculator, ChefHat,
+  Activity, AlertTriangle, ArrowLeft, ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, BarChart3, BadgeDollarSign, Boxes, BookOpenText, Building2, Calculator, ChefHat,
   ChevronDown, ClipboardCheck, FileSpreadsheet, FileText, FlaskConical,
   Globe, HandCoins, Headphones, Landmark, Layers, LayoutDashboard, LogOut, Menu, Moon, NotebookPen,
   Package, Receipt, Scale, ScrollText, Settings, ShoppingCart, SlidersHorizontal, Store, Sun,
@@ -20,6 +20,7 @@ import { ApprovalInbox } from './ApprovalInbox';
 import { APP_ROUTES } from '@/core/navigation/routes';
 import { prefetchAppRoute } from '@/core/navigation/prefetch';
 import { MENU_GROUPS, MENU_ITEMS, type MenuIcon, type MenuGroup } from '@/core/navigation/menu.config';
+import { EMPTY_SIDEBAR_ORDER, moveSidebarEntry, readSidebarOrder, visibleSidebarOrder, writeSidebarOrder, type SidebarOrder } from '@/core/navigation/sidebarOrder';
 import { CommandPalette, CommandPaletteTrigger } from './CommandPalette';
 import { OfflineStatusIndicator } from './OfflineStatusIndicator';
 import { PageUtilityControls } from './PageUtilityControls';
@@ -69,6 +70,47 @@ const ICONS: Record<MenuIcon, ReactNode> = {
   importExport: <FileSpreadsheet className="h-5 w-5" />,
 };
 
+const DEFAULT_GROUP_IDS = Object.keys(MENU_GROUPS) as MenuGroup[];
+const DEFAULT_LINK_IDS = Object.fromEntries(DEFAULT_GROUP_IDS.map((group) => [
+  group,
+  MENU_ITEMS.filter((item) => item.group === group).map((item) => item.id),
+])) as Record<MenuGroup, string[]>;
+
+function localSidebarStorage() {
+  try { return typeof window === 'undefined' ? undefined : window.localStorage; }
+  catch { return undefined; }
+}
+
+function SidebarMoveControls({ id, label, index, length, ar, onMove }: {
+  id: string;
+  label: string;
+  index: number;
+  length: number;
+  ar: boolean;
+  onMove: (delta: -1 | 1, button: HTMLButtonElement) => void;
+}) {
+  return (
+    <div className="flex shrink-0">
+      {([-1, 1] as const).map((delta) => {
+        const direction = delta < 0 ? 'up' : 'down';
+        const blocked = index + delta < 0 || index + delta >= length;
+        const description = ar ? `نقل ${label} ${delta < 0 ? 'لأعلى' : 'لأسفل'}` : `Move ${label} ${direction}`;
+        const Arrow = delta < 0 ? ArrowUp : ArrowDown;
+        return <button
+          key={direction}
+          type="button"
+          data-testid={`sidebar-order-${id}-${direction}`}
+          aria-label={description}
+          title={description}
+          aria-disabled={blocked}
+          className={`grid h-11 w-11 place-items-center rounded-lg outline-ui-primary ${blocked ? 'text-ui-subtle opacity-50' : 'text-ui-text hover:bg-ui-page-alt'}`}
+          onClick={(event) => { if (!blocked) onMove(delta, event.currentTarget); }}
+        ><Arrow aria-hidden="true" className="h-4 w-4" /></button>;
+      })}
+    </div>
+  );
+}
+
 export function Layout({ children }: { children: ReactNode }) {
   const { t, lang, setLang } = useLanguage();
   const { theme, toggleTheme } = useTheme();
@@ -77,7 +119,19 @@ export function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [expandedGroups, setExpandedGroups] = useState<Set<MenuGroup>>(() => new Set());
+  const userId = user?.id ?? '';
+  const [disclosure, setDisclosure] = useState<{ owner: string; groups: Set<MenuGroup> } | null>(null);
+  const expandedGroups = disclosure?.owner === userId ? disclosure.groups : new Set<MenuGroup>();
+  const [editor, setEditor] = useState<{ owner: string; order: SidebarOrder; editing: boolean; status: string } | null>(null);
+  const storedOrder = useMemo(() => readSidebarOrder(localSidebarStorage(), userId), [userId]);
+  const sidebarOrder = editor?.owner === userId ? editor.order : storedOrder;
+  const editingOrder = editor?.owner === userId && editor.editing;
+  const orderStatus = editor?.owner === userId ? editor.status : '';
+  const pendingOrderFocus = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    if (pendingOrderFocus.current?.isConnected) pendingOrderFocus.current.focus({ preventScroll: true });
+    pendingOrderFocus.current = null;
+  }, [sidebarOrder]);
   const [desktopSidebarHidden, setDesktopSidebarHidden] = useState(() =>
     typeof window !== 'undefined' && window.localStorage.getItem('premier:desktop-sidebar-hidden') === '1',
   );
@@ -132,6 +186,24 @@ export function Layout({ children }: { children: ReactNode }) {
     (acc[item.group] ??= []).push(item);
     return acc;
   }, {} as Record<MenuGroup, typeof visibleItems>), [visibleItems]);
+
+  const visibleGroupIds = DEFAULT_GROUP_IDS.filter((group) => grouped[group]?.length);
+  const displayedGroups = visibleSidebarOrder(DEFAULT_GROUP_IDS, sidebarOrder.groups, visibleGroupIds) as MenuGroup[];
+  const moveOrder = (id: string, delta: -1 | 1, button: HTMLButtonElement, label: string, group?: MenuGroup) => {
+    if (!userId || !editingOrder) return;
+    const defaults = group ? DEFAULT_LINK_IDS[group] : DEFAULT_GROUP_IDS;
+    const saved = group ? sidebarOrder.links[group] ?? [] : sidebarOrder.groups;
+    const visible = group ? grouped[group].map((item) => item.id) : visibleGroupIds;
+    const moved = moveSidebarEntry(defaults, saved, visible, id, delta);
+    if (!moved) return;
+    const order = group ? { ...sidebarOrder, links: { ...sidebarOrder.links, [group]: moved } } : { ...sidebarOrder, groups: moved };
+    const position = visibleSidebarOrder(defaults, moved, visible).indexOf(id) + 1;
+    const savedToBrowser = writeSidebarOrder(localSidebarStorage(), userId, order);
+    pendingOrderFocus.current = button;
+    setEditor({ owner: userId, order, editing: true, status: savedToBrowser
+      ? (ar ? `تم نقل ${label} إلى الموضع ${position} من ${visible.length}` : `${label} moved to position ${position} of ${visible.length}`)
+      : (ar ? 'الترتيب مؤقت: تعذر حفظه في هذا المتصفح' : 'Temporary order: it could not be saved in this browser') });
+  };
 
   const activeMenuItem = useMemo(() => {
     const decoded = (path: string) => { try { return decodeURIComponent(path); } catch { return path; } };
@@ -380,38 +452,68 @@ export function Layout({ children }: { children: ReactNode }) {
             )}
           </section>
 
-          <div className="mb-3 px-3 text-xs font-semibold text-ui-muted">
-            {ar ? 'أقسام النظام' : 'System sections'}
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-1 px-2 text-xs font-semibold text-ui-muted">
+            <span>{ar ? 'أقسام النظام' : 'System sections'}</span>
+            {!!userId && <button
+              type="button"
+              data-testid="sidebar-order-edit"
+              aria-pressed={editingOrder}
+              className="min-h-11 rounded-lg px-2 text-ui-primary hover:bg-ui-primary-soft"
+              onClick={() => setEditor({ owner: userId, order: sidebarOrder, editing: !editingOrder, status: '' })}
+            >{ar ? (editingOrder ? 'تم' : 'ترتيب القائمة') : (editingOrder ? 'Done' : 'Reorder menu')}</button>}
           </div>
-          {(Object.keys(MENU_GROUPS) as MenuGroup[]).map((group) => {
+          {editingOrder && <div className="mb-2 rounded-lg border border-ui-border px-2 py-1 text-xs text-ui-muted">
+            <p>{ar ? 'افتح القسم لترتيب شاشاته. يُحفظ ترتيب حسابك على هذا المتصفح.' : 'Open a group to reorder its screens. Your account order is saved in this browser.'}</p>
+            <button
+              type="button"
+              data-testid="sidebar-order-reset"
+              className="min-h-11 rounded-lg px-1 text-ui-primary hover:underline"
+              onClick={() => {
+                const saved = writeSidebarOrder(localSidebarStorage(), userId, null);
+                setEditor({ owner: userId, order: EMPTY_SIDEBAR_ORDER, editing: true, status: saved
+                  ? (ar ? 'تمت استعادة الترتيب الافتراضي' : 'Default order restored')
+                  : (ar ? 'الترتيب الافتراضي مؤقت: تعذر حفظه في هذا المتصفح' : 'Temporary default order: it could not be saved in this browser') });
+              }}
+            >{ar ? 'استعادة الترتيب الافتراضي' : 'Restore default order'}</button>
+          </div>}
+          <span className="sr-only" role="status">{orderStatus}</span>
+          {displayedGroups.map((group, groupIndex) => {
             const items = grouped[group] ?? [];
-            if (!items.length) return null;
             const expanded = expandedGroups.has(group);
             const active = activeMenuItem?.group === group;
+            const groupLabel = MENU_GROUPS[group][ar ? 'ar' : 'en'];
+            const itemsById = new Map(items.map((item) => [item.id, item]));
+            const itemIds = visibleSidebarOrder(DEFAULT_LINK_IDS[group], sidebarOrder.links[group] ?? [], items.map((item) => item.id));
             return (
               <section key={group} data-testid={`nav-group-${group}`} className="mb-1">
-                <button
-                  type="button"
-                  data-testid={`nav-group-entry-${group}`}
-                  aria-expanded={expanded}
-                  aria-controls={`nav-group-pages-${group}`}
-                  onClick={() => setExpandedGroups((current) => {
-                    const next = new Set(current);
-                    if (next.has(group)) next.delete(group);
-                    else next.add(group);
-                    return next;
-                  })}
-                  className={`flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-start text-sm font-bold transition-colors ${active ? 'bg-ui-primary text-ui-primary-fg shadow-ui-sm' : 'text-ui-muted hover:bg-ui-primary-soft hover:text-ui-primary'}`}
-                >
-                  {ICONS[items[0].icon]}
-                  <span className="flex-1 truncate">{MENU_GROUPS[group][ar ? 'ar' : 'en']}</span>
-                  <ChevronDown aria-hidden="true" className={`h-4 w-4 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
-                </button>
+                <div className="flex items-center">
+                  <button
+                    type="button"
+                    data-testid={`nav-group-entry-${group}`}
+                    aria-expanded={expanded}
+                    aria-controls={`nav-group-pages-${group}`}
+                    onClick={() => setDisclosure((current) => {
+                      const groups = new Set(current?.owner === userId ? current.groups : []);
+                      if (groups.has(group)) groups.delete(group);
+                      else groups.add(group);
+                      return { owner: userId, groups };
+                    })}
+                    className={`flex min-h-12 min-w-0 flex-1 items-center gap-3 rounded-xl px-3 text-start text-sm font-bold transition-colors ${active ? 'bg-ui-primary text-ui-primary-fg shadow-ui-sm' : 'text-ui-muted hover:bg-ui-primary-soft hover:text-ui-primary'}`}
+                  >
+                    {ICONS[MENU_ITEMS.find((item) => item.group === group)?.icon ?? 'dashboard']}
+                    <span className="flex-1">{groupLabel}</span>
+                    <ChevronDown aria-hidden="true" className={`h-4 w-4 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+                  </button>
+                  {editingOrder && <SidebarMoveControls id={`group-${group}`} label={groupLabel} index={groupIndex} length={displayedGroups.length} ar={ar} onMove={(delta, button) => moveOrder(group, delta, button, groupLabel)} />}
+                </div>
                 <ul id={`nav-group-pages-${group}`} data-testid={`nav-group-pages-${group}`} hidden={!expanded} className="mt-1 space-y-0.5 ps-3">
-                  {items.map((item) => {
+                  {itemIds.map((itemId, itemIndex) => {
+                    const item = itemsById.get(itemId);
+                    if (!item) return null;
                     const selected = activeMenuItem?.id === item.id;
+                    const label = item.label ? item.label[ar ? 'ar' : 'en'] : t(item.labelKey);
                     return (
-                      <li key={item.id}>
+                      <li key={item.id} className="flex items-center">
                         <Link
                           data-testid={`sidebar-nav-item-${item.id}`}
                           to={item.route}
@@ -419,10 +521,11 @@ export function Layout({ children }: { children: ReactNode }) {
                           onFocus={() => prefetchAppRoute(item.route)}
                           onClick={() => setMobileOpen(false)}
                           aria-current={selected ? 'page' : undefined}
-                          className={`flex min-h-9 items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${selected ? 'bg-ui-primary-soft text-ui-primary' : 'text-ui-muted hover:bg-ui-page-alt hover:text-ui-text'}`}
+                          className={`flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${selected ? 'bg-ui-primary-soft text-ui-primary' : 'text-ui-muted hover:bg-ui-page-alt hover:text-ui-text'}`}
                         >
-                          <span className="min-w-0 flex-1">{item.label ? item.label[ar ? 'ar' : 'en'] : t(item.labelKey)}</span>
+                          <span className="min-w-0 flex-1">{label}</span>
                         </Link>
+                        {editingOrder && <SidebarMoveControls id={`link-${item.id}`} label={label} index={itemIndex} length={itemIds.length} ar={ar} onMove={(delta, button) => moveOrder(item.id, delta, button, label, group)} />}
                       </li>
                     );
                   })}

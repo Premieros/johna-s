@@ -29,3 +29,17 @@ adjustable raw balance remains separate from the read-only warehouse balance.
 Transactional actions, modal confirmations, report period filters, active POS
 orders, KDS queue filters, and print behavior are not changed. This is a
 frontend-only change; no database migration is included.
+
+
+## Personal menu order
+
+Select **Reorder menu** in the sidebar. Move visible groups up or down; open a
+group to move its screens within that group. Each movement takes effect and
+saves immediately. **Done** exits edit mode; **Restore default order** clears the
+current account’s changes. Keyboard and mobile controls work the same way.
+
+The preference is associated with the authenticated user ID in this browser,
+not with the active branch, role, or a shared preference. It does not sync
+between browsers or devices. A move never exposes hidden links, assigns
+permissions, or changes another user's ordering. Added and removed screens are
+handled by stable IDs; temporarily hidden items retain their position.

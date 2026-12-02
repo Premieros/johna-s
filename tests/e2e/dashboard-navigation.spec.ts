@@ -8,21 +8,6 @@ function base64Url(value: unknown) {
   return Buffer.from(JSON.stringify(value)).toString('base64url');
 }
 
-const fakeJwt = [
-  base64Url({ alg: 'none', typ: 'JWT' }),
-  base64Url({ aud: 'authenticated', role: 'authenticated', sub: TEST_USER_ID, email: 'e2e@example.test', exp: Math.floor(Date.now() / 1000) + 3600 }),
-  'e2e-signature',
-].join('.');
-
-const fakeSession = {
-  access_token: fakeJwt,
-  refresh_token: 'e2e-refresh-token',
-  expires_in: 3600,
-  expires_at: Math.floor(Date.now() / 1000) + 3600,
-  token_type: 'bearer',
-  user: { id: TEST_USER_ID, aud: 'authenticated', role: 'authenticated', email: 'e2e@example.test', user_metadata: {}, app_metadata: {} },
-};
-
 const fakeUser = {
   id: TEST_USER_ID,
   email: 'e2e@example.test',
@@ -33,7 +18,25 @@ const fakeUser = {
   created_at: new Date().toISOString(),
 };
 
-async function mockAuthenticatedApp(page: Page) {
+async function mockAuthenticatedApp(page: Page, actor = fakeUser) {
+  const fakeJwt = [
+    base64Url({ alg: 'none', typ: 'JWT' }),
+    base64Url({ aud: 'authenticated', role: 'authenticated', sub: actor.id, email: actor.email, exp: Math.floor(Date.now() / 1000) + 3600 }),
+    'e2e-signature',
+  ].join('.');
+
+  const fakeSession = {
+    access_token: fakeJwt,
+    refresh_token: 'e2e-refresh-token',
+    expires_in: 3600,
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+    token_type: 'bearer',
+    user: { id: actor.id, aud: 'authenticated', role: 'authenticated', email: actor.email, user_metadata: {}, app_metadata: {} },
+  };
+  // Navigation is tested independently of optional network assets so a font or
+  // customer-support CDN outage cannot become an application console failure.
+  await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
+  await page.route('https://premieros-ai-sales-agent.vercel.app/support/widget.js', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '' }));
   await mockSupabaseRealtime(page);
   // Register broad mocks first; specific mocks below intentionally win because
   // Playwright matches the most recently registered route first.
@@ -58,7 +61,7 @@ async function mockAuthenticatedApp(page: Page) {
   });
 
   await page.route(new RegExp(`${SUPABASE_ORIGIN.replace('.', '\\.')}/rest/v1/users(?:\\?.*)?$`), async (route) => {
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([fakeUser]) });
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([actor]) });
   });
 
   await page.route(new RegExp(`${SUPABASE_ORIGIN.replace('.', '\\.')}/rest/v1/roles(?:\\?.*)?$`), async (route) => {
@@ -174,6 +177,76 @@ test.describe('dashboard and navigation actions', () => {
     await page.getByTestId('sidebar-nav-item-stock-counts').click();
     await expect(page).toHaveURL(/#\/stock-counts$/);
     await expect(page.getByTestId('section-workspace-tabs')).toHaveCount(0);
+  });
+
+  test('remembers group and screen order after refresh, isolates accounts, and restores defaults', async ({ page }) => {
+    const edit = page.getByTestId('sidebar-order-edit');
+    const inventory = page.getByTestId('nav-group-entry-inventory');
+    const groupIds = () => page.getByTestId('app-navigation').locator('[data-testid^="nav-group-entry-"]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-testid')));
+    const inventoryIds = () => page.getByTestId('nav-group-pages-inventory').getByRole('link').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-testid')));
+    const enterSession = async (actor: typeof fakeUser) => {
+      await page.getByTestId('sign-out-button').first().click();
+      await expect(page).toHaveURL(/#\/login$/);
+      await mockAuthenticatedApp(page, actor);
+      await loginAsE2EAdmin(page);
+    };
+
+    await expect(inventory).toBeVisible();
+    const defaultGroups = await groupIds();
+    expect(defaultGroups.length).toBeGreaterThan(3);
+    await inventory.click();
+    const defaultLinks = await inventoryIds();
+    await edit.click();
+    const groupUp = page.getByTestId('sidebar-order-group-inventory-up');
+    await groupUp.focus();
+    await page.keyboard.press('Enter');
+    await expect(groupUp).toBeFocused();
+    const linkUp = page.getByTestId('sidebar-order-link-stock-counts-up');
+    await linkUp.click();
+    const myGroups = await groupIds();
+    const myLinks = await inventoryIds();
+    expect(myGroups).not.toEqual(defaultGroups);
+    expect(myLinks).not.toEqual(defaultLinks);
+    await expect(page).toHaveURL(/#\/dashboard$/);
+    await edit.click();
+    await page.reload();
+    await expect(inventory).toHaveAttribute('aria-expanded', 'false');
+    await expect(edit).toHaveAttribute('aria-pressed', 'false');
+    expect(await groupIds()).toEqual(myGroups);
+    await inventory.click();
+    expect(await inventoryIds()).toEqual(myLinks);
+
+    await enterSession({ ...fakeUser, id: '00000000-0000-0000-0000-000000000002', email: 'other@example.test' });
+    await expect(inventory).toHaveAttribute('aria-expanded', 'false');
+    expect(await groupIds()).toEqual(defaultGroups);
+    await inventory.click();
+    expect(await inventoryIds()).toEqual(defaultLinks);
+
+    await enterSession(fakeUser);
+    await expect(inventory).toHaveAttribute('aria-expanded', 'false');
+    expect(await groupIds()).toEqual(myGroups);
+    await edit.click();
+    await page.getByTestId('sidebar-order-reset').click();
+    expect(await groupIds()).toEqual(defaultGroups);
+    await page.reload();
+    await expect(inventory).toHaveAttribute('aria-expanded', 'false');
+    expect(await groupIds()).toEqual(defaultGroups);
+    await inventory.click();
+    expect(await inventoryIds()).toEqual(defaultLinks);
+  });
+
+  test('sidebar ordering controls remain usable in the mobile drawer', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 840 });
+    await page.getByTestId('sidebar-open').click();
+    await page.getByTestId('sidebar-order-edit').click();
+    const inventory = page.getByTestId('nav-group-entry-inventory');
+    await inventory.click();
+    await page.getByTestId('sidebar-order-link-stock-counts-up').click();
+    await expect(page).toHaveURL(/#\/dashboard$/);
+    await page.getByTestId('sidebar-order-edit').click();
+    await page.getByTestId('sidebar-nav-item-stock-counts').click();
+    await expect(page).toHaveURL(/#\/stock-counts$/);
+    await expect(page.getByTestId('mobile-sidebar-backdrop')).toHaveCount(0);
   });
 
   test('mobile opens a standalone screen and closes the sidebar without duplicating navigation', async ({ page }) => {
