@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-12T16:23:58.914Z",
+  "generated_at": "2026-12-02T20:14:47.986Z",
   "source": "scripts/db/gen-contract.js (extracted from src/api/domains + src)",
   "rpcs": [
     {
@@ -859,6 +859,17 @@
         "branch_id",
         "limit",
         "offset"
+      ]
+    },
+    {
+      "name": "get_recorded_consumption_report",
+      "params": [
+        "branch_id",
+        "from_date",
+        "page",
+        "page_size",
+        "search",
+        "to_date"
       ]
     },
     {
