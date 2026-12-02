@@ -168,6 +168,8 @@ test.describe('dashboard and navigation actions', () => {
     await inventory.focus();
     await page.keyboard.press('Space');
     await expect(inventory).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByTestId('nav-group-pages-inventory').getByRole('link', { name: /^(دفعات الخامات|Raw Material Batches)$/ })).toHaveCount(1);
+    await expect(page.getByTestId('sidebar-nav-item-report-sales_materials')).toHaveCount(0);
     await expect(page).toHaveURL(/#\/payments\/suppliers$/);
     await page.getByTestId('sidebar-nav-item-stock-counts').click();
     await expect(page).toHaveURL(/#\/stock-counts$/);

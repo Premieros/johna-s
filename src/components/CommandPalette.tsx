@@ -58,6 +58,7 @@ export function CommandPalette() {
       if (item.permission && !can(item.permission)) return false;
       if (item.permissionsAny && !item.permissionsAny.some((permission) => can(permission))) return false;
       if (item.permissionsAll && !item.permissionsAll.every((permission) => can(permission))) return false;
+      if (item.hideWhenAllowed && can(item.hideWhenAllowed)) return false;
       if (!normalizedQuery) return true;
       return [item.id, t(item.labelKey), item.group, item.route, item.label?.ar ?? '', item.label?.en ?? '']
         .some((value) => value.toLocaleLowerCase().includes(normalizedQuery));

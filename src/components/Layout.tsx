@@ -122,6 +122,7 @@ export function Layout({ children }: { children: ReactNode }) {
       (!item.permission || can(item.permission)) &&
       (!item.permissionsAny || item.permissionsAny.some((permission) => can(permission))) &&
       (!item.permissionsAll || item.permissionsAll.every((permission) => can(permission))) &&
+      (!item.hideWhenAllowed || !can(item.hideWhenAllowed)) &&
       (!item.superAdminOnly || user?.role === 'super_admin') &&
       (!item.ownerOnly || isAdmin),
     ),

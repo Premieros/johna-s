@@ -18,6 +18,7 @@ export interface MenuItemConfig {
   permission?: Permission;
   permissionsAny?: Permission[];
   permissionsAll?: Permission[];
+  hideWhenAllowed?: Permission;
   group: MenuGroup;
   superAdminOnly?: boolean;
   ownerOnly?: boolean;
@@ -38,6 +39,10 @@ export const MENU_GROUPS: Record<MenuGroup, { ar: string; en: string }> = {
   platform: { ar: 'إدارة المنصة', en: 'Platform Administration' },
 };
 
+// Both consumption entries render the same material report. Keep the old
+// URL valid, but offer only its canonical link in discovery.
+export const REPORT_NAVIGATION_ALIASES = new Set(['sales_materials']);
+
 export const MENU_ITEMS: MenuItemConfig[] = [
   { id: 'dashboard', route: APP_ROUTES.dashboard, icon: 'dashboard', labelKey: 'dashboard', permission: 'dashboard.view', group: 'main' },
   { id: 'pos', route: APP_ROUTES.pos, icon: 'pos', labelKey: 'pos', permission: 'pos.view', group: 'operations' },
@@ -48,9 +53,9 @@ export const MENU_ITEMS: MenuItemConfig[] = [
   { id: 'transfers', route: APP_ROUTES.transfers, icon: 'transfers', labelKey: 'transfers', label: { ar: 'التحويلات المخزنية', en: 'Stock Transfers' }, permission: 'inventory.view', group: 'warehouse' },
   { id: 'inventory-ledger', route: APP_ROUTES.inventoryLedger, icon: 'inventoryLedger', labelKey: 'inventory', label: { ar: 'حركة المخزون', en: 'Inventory Ledger' }, permission: 'inventory.ledger.view', group: 'inventory' },
   { id: 'stock-counts', route: APP_ROUTES.stockCounts, icon: 'stockCounts', labelKey: 'inventory', label: { ar: 'الجرد المخزني', en: 'Stock Counts' }, permission: 'inventory.view', group: 'inventory' },
-  { id: 'raw-stock', route: APP_ROUTES.rawStock, icon: 'inventory', labelKey: 'rawMaterials', label: { ar: 'أرصدة الخامات بالفروع', en: 'Branch Raw Material Stock' }, permission: 'raw_materials.view', group: 'inventory' },
-  { id: 'raw-batches', route: APP_ROUTES.rawBatches, icon: 'inventoryBatches', labelKey: 'rawMaterials', label: { ar: 'دفعات الخامات', en: 'Raw Material Batches' }, permission: 'raw_materials.view', group: 'inventory' },
-  { id: 'inventory-batches', route: APP_ROUTES.inventoryBatches, icon: 'inventoryBatches', labelKey: 'inventory', label: { ar: 'دفعات المخزون', en: 'Inventory Batches' }, permission: 'inventory.view', group: 'inventory' },
+  { id: 'raw-stock', route: APP_ROUTES.rawStock, icon: 'inventory', labelKey: 'rawMaterials', label: { ar: 'أرصدة الخامات وتسويتها', en: 'Raw Material Stock & Adjustments' }, permission: 'raw_materials.view', group: 'inventory' },
+  { id: 'raw-batches', route: APP_ROUTES.rawBatches, icon: 'inventoryBatches', labelKey: 'rawMaterials', label: { ar: 'دفعات الخامات', en: 'Raw Material Batches' }, permission: 'raw_materials.view', group: 'inventory', hideWhenAllowed: 'inventory.view' },
+  { id: 'inventory-batches', route: APP_ROUTES.inventoryBatches, icon: 'inventoryBatches', labelKey: 'inventory', label: { ar: 'دفعات الخامات', en: 'Raw Material Batches' }, permission: 'inventory.view', group: 'inventory' },
   { id: 'stock-valuation', route: APP_ROUTES.stockValuation, icon: 'stockValuation', labelKey: 'inventory', label: { ar: 'تقييم المخزون', en: 'Stock Valuation' }, permission: 'inventory.ledger.view', group: 'inventory' },
   { id: 'low-stock-alerts', route: APP_ROUTES.lowStockAlerts, icon: 'lowStockAlerts', labelKey: 'inventory', label: { ar: 'تنبيهات نقص المخزون', en: 'Low Stock Alerts' }, permission: 'inventory.view', group: 'inventory' },
   { id: 'purchases', route: APP_ROUTES.purchases, icon: 'purchases', labelKey: 'purchases', permission: 'purchases.view', group: 'purchasing' },
@@ -114,7 +119,7 @@ export const MENU_ITEMS: MenuItemConfig[] = [
   { id: 'settings-branch-staff', route: APP_ROUTES.settingsBranchStaff, icon: 'settings', labelKey: 'settings', label: { ar: 'طاقم عمل الفرع', en: 'Branch Staff' }, permission: 'settings.manage', group: 'preferences' },
   { id: 'settings-appearance', route: APP_ROUTES.settingsAppearance, icon: 'settings', labelKey: 'settings', label: { ar: 'المظهر والثيم', en: 'Appearance & Theme' }, permission: 'settings.manage', group: 'preferences' },
   { id: 'settings-language', route: APP_ROUTES.settingsLanguage, icon: 'settings', labelKey: 'settings', label: { ar: 'اللغة والتوطين', en: 'Language' }, permission: 'settings.manage', group: 'preferences' },
-  ...BASIC_REPORTS.flatMap((report) => report.views.map((view): MenuItemConfig => ({
+  ...BASIC_REPORTS.flatMap((report) => report.views.filter((view) => !REPORT_NAVIGATION_ALIASES.has(view.key)).map((view): MenuItemConfig => ({
     id: `report-${view.key}`,
     route: reportScreenRoute(view.key),
     icon: view.financial ? 'financialReports' : 'reports',

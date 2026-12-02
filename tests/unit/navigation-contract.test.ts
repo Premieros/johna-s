@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { APP_ROUTES, reportScreenRoute, REPORT_SCREEN_PATTERN } from '@/core/navigation/routes';
 import { BASIC_REPORTS } from '@/features/reporting/reportWorkspace';
-import { MENU_ITEMS, MENU_GROUPS } from '@/core/navigation/menu.config';
+import { MENU_ITEMS, MENU_GROUPS, REPORT_NAVIGATION_ALIASES } from '@/core/navigation/menu.config';
 
 const root = resolve(process.cwd());
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
@@ -205,11 +205,25 @@ describe('Flat sidebar disclosure', () => {
     expect(layout).not.toContain('to={landing.route}');
   });
 
+  it('keeps same-purpose inventory batch routes exclusive in discovery without dropping either permission path', () => {
+    const batches = MENU_ITEMS.find((item) => item.route === APP_ROUTES.inventoryBatches);
+    const rawBatches = MENU_ITEMS.find((item) => item.route === APP_ROUTES.rawBatches);
+    expect(batches?.permission).toBe('inventory.view');
+    expect(rawBatches?.permission).toBe('raw_materials.view');
+    expect(rawBatches?.hideWhenAllowed).toBe(batches?.permission);
+    expect(read('src/components/Layout.tsx')).toContain('!can(item.hideWhenAllowed)');
+    expect(read('src/components/CommandPalette.tsx')).toContain('can(item.hideWhenAllowed)');
+  });
+
   it('uses one independent route per report while carrying its full permission set', () => {
     expect(REPORT_SCREEN_PATTERN).toBe('/reports/:reportKey');
     expect(read('src/app/routes.tsx')).toContain('path={REPORT_SCREEN_PATTERN}');
     for (const view of BASIC_REPORTS.flatMap((report) => report.views)) {
       const item = MENU_ITEMS.find((item) => item.route === reportScreenRoute(view.key));
+      if (REPORT_NAVIGATION_ALIASES.has(view.key)) {
+        expect(item, view.key).toBeUndefined();
+        continue;
+      }
       expect(item?.group, view.key).toBe('reports');
       expect(item?.permissionsAll, view.key).toEqual(view.permissions);
     }

@@ -11,6 +11,11 @@ Router entry point is `src/app/routes.tsx`. Report links are generated from the
 report registry and require their original per-view grants. Search uses the
 same grants and translated names. Only visible sections are rendered.
 
+Material consumption has one discovery link; its old sales-materials link
+still works. Batch views also appear once: the inventory screen is preferred,
+and raw-material-only roles retain their original guarded batch screen. The
+adjustable raw balance remains separate from the read-only warehouse balance.
+
 | Previous workspace | New screen entry points |
 | --- | --- |
 | Operations, inventory, procurement directories | Direct entries under sales and operations, warehouse, inventory, and purchasing. Old center URLs redirect to dashboard, inventory, or purchases respectively, retaining original route guards. |
