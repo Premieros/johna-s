@@ -169,3 +169,66 @@ test('raw material catalog prices skip inventory metadata and batch history', as
   await expect(page.getByTestId('raw-materials-page').getByRole('cell', { name: '12.5', exact: true })).toBeVisible();
   expect(expensiveReads).toEqual([]);
 });
+
+const LIST_SCOPE_CASES = [
+  { path: 'purchases/rfqs', view: 'rfqs', table: 'rfqs', field: 'rfq_number', alias: null },
+  { path: 'warehouses', view: 'warehouses', table: 'warehouses', field: 'name', alias: 'search_branch' },
+  { path: 'purchases/requests', view: 'purchase-requests', table: 'purchase_requests', field: 'request_number', alias: 'search_supplier' },
+  { path: 'purchases', view: 'purchases', table: 'purchases', field: 'invoice_number', alias: 'search_supplier' },
+  { path: 'stock-counts', view: 'stock-counts', table: 'stock_counts', field: 'count_number', alias: 'search_warehouse' },
+] as const;
+
+for (const { path, view, table, field, alias } of LIST_SCOPE_CASES) {
+  test(`${view} searches across authorized rows before pagination`, async ({ page }) => {
+    await mockInventoryBackend(page);
+    await mockLatestPrices(page);
+    const needle = 'ScopeSearch741';
+    const term = alias ? needle : 'Archive-741';
+    const fixture = (index: number, label: string) => ({
+      id: `list-row-${index}`,
+      [field]: label,
+      branch_id: BRANCH_ID,
+      branch,
+      address: index === 140 ? needle : '',
+      supplier: { id: 'supplier-search-fixture', name: index === 140 ? needle : 'Other supplier' },
+      warehouse: { id: WAREHOUSE_ID, name: index === 140 ? needle : 'Other warehouse' },
+      is_active: true,
+      items: [],
+      status: 'draft',
+      count_type: 'full',
+      priority: 'normal',
+      subtotal: 12.0,
+      total: 12.0,
+      paid_amount: 0,
+      payment_method: 'cash',
+      created_at: '2025-12-02T10:00:00.000Z',
+    });
+    const first = Array.from({ length: 101 }, (_, i) => fixture(i, `Current row ${i}`));
+    const old = fixture(140, 'Archive-741');
+    const filtered: URL[] = [];
+    await page.route(new RegExp(`/rest/v1/${table}(?:\\?.*)?$`), async route => {
+      const url = new URL(route.request().url());
+      const searchable = url.searchParams.getAll('or').some(v => v.includes(`${field}.ilike.`));
+      if (searchable) filtered.push(url);
+      return route.fulfill({ json: searchable ? [old] : first });
+    });
+    await login(page);
+    await page.goto(`/#/${path}`);
+    const results = page.getByTestId(`${view}-table-panel`).locator('tbody');
+    await expect(results.getByText('Current row 0', { exact: true })).toBeVisible();
+    await expect(results.getByText('Archive-741', { exact: true })).toHaveCount(0);
+    await page.getByTestId(`${view}-search`).fill(term);
+    await expect(results.getByText('Archive-741', { exact: true })).toBeVisible();
+    await expect(results.getByText('Current row 0', { exact: true })).toHaveCount(0);
+    expect(filtered).toHaveLength(1);
+    const query = filtered[0].searchParams;
+    expect(query.get('branch_id')).toBe(`eq.${BRANCH_ID}`);
+    expect(query.get('limit')).toBe('101');
+    expect(query.getAll('or').some(v => v.includes(`${field}.ilike.*${term}*`))).toBeTruthy();
+    if (alias) {
+      expect(query.getAll('or').some(v => v.includes(`${alias}.not.is.null`))).toBeTruthy();
+      expect(query.get(`${alias}.or`)).toContain(`name.ilike.*${term}*`);
+      expect(query.get('select')).toContain(`${alias}:`);
+    }
+  });
+}
