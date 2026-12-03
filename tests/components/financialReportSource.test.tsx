@@ -78,6 +78,7 @@ describe('financial canonical report reads', () => {
   it('allows a party statement period and aligns debit/credit with the closing balance in table and export',async()=>{
     mocks.party.mockResolvedValue({data:{opening:5,rows:[{line_id:'a',entry_date:'2026-10-01',entry_number:'1',description:'First',debit:10,credit:2,balance:13},{line_id:'b',entry_date:'2026-10-02',entry_number:'2',description:'Second',debit:3,credit:1,balance:15}]},error:null});
     render(<MemoryRouter initialEntries={['/?view=party_statement&from=2026-10-01&to=2026-10-07']}><FinancialReportsPage/></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button',{name:'Filters'}));
     expect(screen.getByLabelText('from')).toBeVisible();expect(screen.getByLabelText('to')).toBeVisible();
     await waitFor(()=>expect(screen.getByRole('option',{name:'Customer'})).toBeTruthy());
     fireEvent.change(screen.getByLabelText('from'),{target:{value:'2026-09-01'}});fireEvent.change(screen.getByLabelText('selectParty'),{target:{value:'customer'}});
@@ -91,6 +92,7 @@ describe('financial canonical report reads', () => {
     render(<MemoryRouter initialEntries={['/?view=party_statement']}><FinancialReportsPage/></MemoryRouter>);
     await screen.findByRole('alert');expect(screen.getByTestId('financial-run-report')).toBeDisabled();expect(mocks.options).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button',{name:'Retry'}));
+    fireEvent.click(screen.getByRole('button',{name:'Filters'}));
     await screen.findByRole('option',{name:'Customer'});expect(screen.queryByRole('alert')).toBeNull();expect(screen.getByTestId('financial-run-report')).not.toBeDisabled();expect(mocks.options).toHaveBeenCalledTimes(2);
   });
   it('keeps receivables and payables separate and aligns each aging column',async()=>{

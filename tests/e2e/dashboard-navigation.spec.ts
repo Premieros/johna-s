@@ -173,6 +173,23 @@ test.describe('dashboard and navigation actions', () => {
     }
   });
 
+  test('report filters stay compact on a phone and expose the same options on demand', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/#/reports/purchases');
+    const toolbar = page.getByTestId('compact-report-toolbar');
+    const filters = toolbar.getByRole('button', { name: /^(الفلاتر|Filters)$/ });
+    await expect(filters).toHaveAttribute('aria-expanded', 'false');
+    await expect(toolbar.getByTestId('run-report-button')).toBeVisible();
+    await expect(toolbar.locator('input[type="date"]').first()).toBeHidden();
+    await expect.poll(async () => (await toolbar.boundingBox())?.height ?? 999).toBeLessThan(112);
+    await filters.click();
+    await expect(toolbar.locator('input[type="date"]').first()).toBeVisible();
+    await expect(toolbar.getByLabel(/عرض المشتريات حسب|Purchase view/)).toBeVisible();
+    await filters.click();
+    await expect(toolbar.locator('input[type="date"]').first()).toBeHidden();
+    await expect(page).toHaveURL(/#\/reports\/purchases$/);
+  });
+
   test('fresh deep links keep all groups closed and keyboard disclosures never navigate', async ({ page }) => {
     await page.goto('/#/payments/suppliers');
     await page.reload();
