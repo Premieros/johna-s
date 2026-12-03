@@ -84,7 +84,7 @@ export function ReportsPage({ controlledReportType, onReportTypeChange, workspac
   const { user } = useAuth();
   const history = useHistoryAccess();
   const navigate = useNavigate();
-  const [reportParams] = useSearchParams();
+  const [reportParams, setReportParams] = useSearchParams();
   const branchFilter = useBranchFilter();
   const [reportType, setReportType] = useState<ReportType>(controlledReportType || 'sales');
   const [from, setFrom] = useState(() => reportParams.get('from')?.match(/^\d{4}-\d{2}-\d{2}$/)?.[0] || todayISO());
@@ -193,7 +193,8 @@ export function ReportsPage({ controlledReportType, onReportTypeChange, workspac
     const next = new URLSearchParams(reportParams);
     next.set('from', reportType === 'inventory_as_of' ? allowed.to : allowed.from);
     next.set('to', allowed.to);
-    navigate(`/reports?${next}`, { replace: true });
+    // Save the period without leaving the dedicated report route.
+    setReportParams(next, { replace: true });
     setFiltersDirty(false);
     setQueryVersion((version) => version + 1);
   };

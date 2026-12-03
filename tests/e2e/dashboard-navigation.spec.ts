@@ -150,6 +150,29 @@ test.describe('dashboard and navigation actions', () => {
     }
   });
 
+  test('running a selected report keeps its screen and sends the selected report type', async ({ page }) => {
+    const calls: Array<{ p_report_type: string; p_from_date: string; p_to_date: string }> = [];
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_operational_report_page`, async route => {
+      calls.push(route.request().postDataJSON());
+      await route.fulfill({ json: { rows: [], summary: { total: 0, count: 0 } } });
+    });
+
+    const reports = page.getByTestId('nav-group-entry-reports');
+    await reports.click();
+    for (const type of ['purchases', 'expenses']) {
+      await page.getByTestId(`sidebar-nav-item-report-${type}`).click();
+      await expect(page).toHaveURL(new RegExp(`#/reports/${type}$`));
+      const workspace = page.getByTestId('unified-reports-center');
+      const heading = await workspace.locator('h1').innerText();
+      await workspace.getByTestId('run-report-button').click();
+      await expect(page).toHaveURL(new RegExp(`#/reports/${type}\\?from=\\d{4}-\\d{2}-\\d{2}&to=\\d{4}-\\d{2}-\\d{2}$`));
+      await expect(workspace.locator('h1')).toHaveText(heading);
+      await expect.poll(() => calls.map(call => call.p_report_type)).toEqual(type === 'purchases' ? ['purchases'] : ['purchases', 'expenses']);
+      const params = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
+      expect(calls[calls.length - 1]).toMatchObject({ p_from_date: params.get('from'), p_to_date: params.get('to') });
+    }
+  });
+
   test('fresh deep links keep all groups closed and keyboard disclosures never navigate', async ({ page }) => {
     await page.goto('/#/payments/suppliers');
     await page.reload();
