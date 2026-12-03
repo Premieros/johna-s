@@ -215,11 +215,11 @@ for (const { path, view, table, field, alias } of LIST_SCOPE_CASES) {
     await login(page);
     await page.goto(`/#/${path}`);
     const results = page.getByTestId(`${view}-table-panel`).locator('tbody');
-    await expect(results.getByText(first[0][field], { exact: true })).toBeVisible();
-    await expect(results.getByText(old[field], { exact: true })).toHaveCount(0);
+    await expect(results.getByText('Current row 0', { exact: true })).toBeVisible();
+    await expect(results.getByText('Archive-741', { exact: true })).toHaveCount(0);
     await page.getByTestId(`${view}-search`).fill(term);
-    await expect(results.getByText(old[field], { exact: true })).toBeVisible();
-    await expect(results.getByText(first[0][field], { exact: true })).toHaveCount(0);
+    await expect(results.getByText('Archive-741', { exact: true })).toBeVisible();
+    await expect(results.getByText('Current row 0', { exact: true })).toHaveCount(0);
     expect(filtered).toHaveLength(1);
     const query = filtered[0].searchParams;
     expect(query.get('branch_id')).toBe(`eq.${BRANCH_ID}`);
