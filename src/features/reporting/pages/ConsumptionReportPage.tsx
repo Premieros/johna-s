@@ -13,6 +13,7 @@ import { userFacingErrorMessage } from '@/lib/userFacingError';
 import { exportToExcelAdvanced } from '@/lib/excel';
 import { openPrintWindow } from '@/lib/reportExport';
 import { Button } from '@/components/Button';
+import { CompactReportToolbar } from '../CompactReportToolbar';
 import { useColumnPreferences } from '../useColumnPreferences';
 import { ColumnPicker } from '../ColumnPicker';
 import { orderReportColumns } from '../reportColumnLayout';
@@ -116,14 +117,21 @@ export function ConsumptionReportPage({fixedGroup}: {fixedGroup?: Query['group']
   <p role="note" className="text-xs text-ui-muted">{text('يعرض الاستهلاك الفعلي من حركات المخزون المسجلة، دون إعادة حساب الوصفات أو الأسعار.','Shows actual consumption from recorded inventory movements without recalculating recipes or prices.')}</p>
   {units && <p role="note" className="text-sm text-ui-muted">{text('يعرض حركات الوحدات المصنعة المسجلة فقط. عند صرف الخامات مباشرة دون تسجيل حركة للوحدة، تظهر الخامات في تقرير الخامات ولا نحتسب وحدات افتراضية.','Shows posted manufactured-unit movements only. Raw materials issued directly appear in the materials report; no hypothetical unit quantities are inferred.')}</p>}
   {!history.unlimited && <p role="status" className="text-sm text-ui-warning">{text('البيانات والإجماليات تخضع لصلاحية الاطلاع على التاريخ؛ يلزم التاريخ الكامل لمراجعة شهر كامل.','History visibility applies to rows and totals. Full history permission is needed for a complete month review.')}</p>}
-  <details open className="rounded-lg border border-ui-border p-2"><summary className="cursor-pointer text-sm font-semibold">{text('الفترة والفلاتر','Period & filters')} · {query.from} — {query.to}</summary><form onSubmit={event=>{event.preventDefault();void run();}} className="flex flex-wrap items-end gap-3 rounded-xl border border-ui-border bg-ui-surface p-3">
-   <label>{text('من','From')}<input aria-label={text('من','From')} type="date" value={query.from} onChange={event=>edit({from:event.target.value})} className="block rounded border border-ui-border bg-ui-surface p-2" /></label>
-   <label>{text('إلى','To')}<input aria-label={text('إلى','To')} type="date" value={query.to} onChange={event=>edit({to:event.target.value})} className="block rounded border border-ui-border bg-ui-surface p-2" /></label>
-   <label hidden={!!fixedGroup}>{text('العرض حسب','Group by')}<select aria-label={text('العرض حسب','Group by')} value={query.group} onChange={event=>edit({group:event.target.value as Query['group']})} className="block rounded border border-ui-border bg-ui-surface p-2"><option value="material">{text('الخامة','Material')}</option><option value="product">{text('المنتج والخامة','Product and material')}</option></select></label>
-   <label className="flex-1">{text('بحث بالخامة أو المنتج أو الكود','Material, product or code')}<input type="search" value={query.search} onChange={event=>edit({search:event.target.value})} className="block w-full min-w-40 rounded border border-ui-border bg-ui-surface p-2" /></label>
-
-  </form></details>
-  <Button size="sm" disabled={busy} onClick={()=>void run()}>{busy?text('جارٍ التحميل…','Loading…'):text('عرض التقرير','Run report')}</Button>
+  <form onSubmit={event=>{event.preventDefault();if(!busy)void run();}}>
+   <CompactReportToolbar
+    lang={lang}
+    activeCount={Number(!!query.search.trim()) + Number(query.group === 'product')}
+    summary={<bdi className="font-semibold text-ui-text">{query.from} – {query.to}</bdi>}
+    actions={<Button type="submit" size="sm" disabled={busy}>{busy?text('جارٍ التحميل…','Loading…'):text('عرض التقرير','Run report')}</Button>}
+   >
+    <div className="grid grid-cols-1 items-end gap-2 min-[360px]:grid-cols-2 lg:grid-cols-4">
+     <label className="min-w-0 text-xs">{text('من','From')}<input aria-label={text('من','From')} type="date" value={query.from} onChange={event=>edit({from:event.target.value})} className="mt-1 block h-9 w-full min-w-0 rounded border border-ui-border bg-ui-surface px-2" /></label>
+     <label className="min-w-0 text-xs">{text('إلى','To')}<input aria-label={text('إلى','To')} type="date" value={query.to} onChange={event=>edit({to:event.target.value})} className="mt-1 block h-9 w-full min-w-0 rounded border border-ui-border bg-ui-surface px-2" /></label>
+     {!fixedGroup && <label className="min-w-0 text-xs">{text('العرض حسب','Group by')}<select aria-label={text('العرض حسب','Group by')} value={query.group} onChange={event=>edit({group:event.target.value as Query['group']})} className="mt-1 block h-9 w-full rounded border border-ui-border bg-ui-surface px-2"><option value="material">{text('الخامة','Material')}</option><option value="product">{text('المنتج والخامة','Product and material')}</option></select></label>}
+     <label className="min-w-0 text-xs">{text('بحث بالخامة أو المنتج أو الكود','Material, product or code')}<input type="search" value={query.search} onChange={event=>edit({search:event.target.value})} className="mt-1 block h-9 w-full rounded border border-ui-border bg-ui-surface px-2" /></label>
+    </div>
+   </CompactReportToolbar>
+  </form>
   {dirty && <p role="status">{text('تغيّرت الفلاتر؛ اضغط عرض التقرير لتطبيقها. النتيجة أدناه للفترة السابقة.','Filters changed. Run the report to apply them; results below use the previous selection.')}</p>}
   {!!error && <p role="alert" className="text-ui-danger">{userFacingErrorMessage(error, lang, { operation: 'read' })}</p>}
   {result && <>

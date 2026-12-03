@@ -1,3 +1,4 @@
+import { CompactReportToolbar } from '@/features/reporting/CompactReportToolbar';
 import { clearReportRequestCache } from '@/lib/reportRequestCache';
 import { useReportPermissionVersion } from '@/hooks/useReportPermissionVersion';
 import { requireReportData } from '@/features/reporting/services/reportResult';
@@ -554,8 +555,21 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
         </div>
       )}
 
-      <details open className="mb-2"><summary className="cursor-pointer text-sm font-semibold">{isAr ? 'الفترة والفلاتر' : 'Period & filters'}{periodView ? ` · ${from} — ${to}` : ` · ${t('asOf')}: ${to}`}</summary><DesignPanel testId="financial-reports-filters" className="ui-accent-finance">
-        <div className="flex flex-col gap-4">
+      <div className="mb-2">
+        <CompactReportToolbar
+          lang={lang}
+          summary={<>
+            <span className="font-semibold text-ui-text">{periodView ? <bdi>{from} – {to}</bdi> : <>{t('asOf')}: <bdi>{to}</bdi></>}</span>
+            {(view === 'treasury_statement' && !treasuryId || view === 'inventory_movement' && !inventoryItemId || view === 'party_statement' && !partyId) &&
+              <span>{isAr ? 'اختَر تفاصيل التقرير من الفلاتر' : 'Choose report details in Filters'}</span>}
+          </>}
+          actions={<>
+            <Button size="sm" data-testid="financial-run-report" disabled={loading || !effectiveBranchFilter || (['ledger', 'treasury_statement', 'inventory_movement', 'party_statement'].includes(view) && loadedSelectorContextKey !== selectorContextKey)} onClick={() => void load()}>{isAr ? 'عرض التقرير' : 'Run report'}</Button>
+            <Button size="sm" variant="outline" disabled={loading || loadedReportScope !== reportScope} onClick={() => { clearReportRequestCache(); void load(); }}>{isAr ? 'تحديث التقرير' : 'Refresh report'}</Button>
+          </>}
+        >
+        <DesignPanel testId="financial-reports-filters" className="ui-accent-finance">
+        <div className="flex flex-col gap-2">
           {!hideViewPicker && (
             <div className="flex flex-wrap gap-2">
               {views.map((v) => (
@@ -566,7 +580,7 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
               ))}
             </div>
           )}
-          <div className="flex flex-wrap items-end gap-4">
+          <div className="grid min-w-0 grid-cols-1 items-end gap-2 min-[360px]:grid-cols-2 sm:grid-cols-3 xl:grid-cols-6">
             {periodView && <Input label={t('from')} type="date" value={from} min={history.minDate} onChange={(e) => setFrom(history.clampRange(e.target.value, to).from)} />}
             <Input label={periodView ? t('to') : t('asOf')} type="date" value={to} onChange={(e) => { const allowed = history.clampRange(from, e.target.value); setFrom(allowed.from); setTo(allowed.to); }} />
             {view === 'ledger' && accounts.length > 0 && (
@@ -611,11 +625,8 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
             )}
           </div>
         </div>
-      </DesignPanel></details>
-
-      <div className="flex gap-2 mb-2">
-        <Button data-testid="financial-run-report" disabled={loading || !effectiveBranchFilter || (['ledger', 'treasury_statement', 'inventory_movement', 'party_statement'].includes(view) && loadedSelectorContextKey !== selectorContextKey)} onClick={() => void load()}>{isAr ? 'عرض التقرير' : 'Run report'}</Button>
-        <Button variant="outline" disabled={loading || loadedReportScope !== reportScope} onClick={() => { clearReportRequestCache(); void load(); }}>{isAr ? 'تحديث التقرير' : 'Refresh report'}</Button>
+        </DesignPanel>
+        </CompactReportToolbar>
       </div>
       <p className="mb-3 text-xs text-ui-muted">{isAr ? 'تتشارك الصفحات النتائج المتطابقة لمدة دقيقة. اضغط تحديث التقرير لطلب أحدث البيانات.' : 'Identical results are shared for up to one minute. Refresh report requests the latest data.'}</p>
       {!!selectorError && <div role="alert" className="rounded border border-ui-border p-3">{isAr ? 'تعذر تحميل خيارات التقرير؛ القائمة الفارغة لا تعني عدم وجود بيانات.' : 'Report options could not load; an empty list does not mean there are no records.'} {userFacingErrorMessage(selectorError, lang)} <Button size="sm" onClick={() => setSelectorRetry(value => value + 1)}>{isAr ? 'إعادة المحاولة' : 'Retry'}</Button></div>}

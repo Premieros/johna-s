@@ -150,6 +150,48 @@ test.describe('dashboard and navigation actions', () => {
     }
   });
 
+  test('running a selected report keeps its screen and sends the selected report type', async ({ page }) => {
+    const calls: Array<{ p_report_type: string; p_from_date: string; p_to_date: string }> = [];
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_operational_report_page`, async route => {
+      calls.push(route.request().postDataJSON());
+      await route.fulfill({ json: { rows: [], summary: { total: 0, count: 0 } } });
+    });
+
+    const reports = page.getByTestId('nav-group-entry-reports');
+    await reports.click();
+    for (const type of ['purchases', 'expenses']) {
+      await page.getByTestId(`sidebar-nav-item-report-${type}`).click();
+      await expect(page).toHaveURL(new RegExp(`#/reports/${type}$`));
+      const workspace = page.getByTestId('unified-reports-center');
+      const heading = type === 'purchases' ? /^(فواتير المشتريات|Purchase invoices)$/ : /^(تفاصيل المصروفات|Expense details)$/;
+      const workspaceHeading = workspace.locator(':scope > div').first().getByRole('heading', { level: 1, name: heading });
+      await expect(workspaceHeading).toBeVisible();
+      await workspace.getByTestId('run-report-button').click();
+      await expect(page).toHaveURL(new RegExp(`#/reports/${type}\\?from=\\d{4}-\\d{2}-\\d{2}&to=\\d{4}-\\d{2}-\\d{2}$`));
+      await expect(workspaceHeading).toBeVisible();
+      await expect.poll(() => calls.map(call => call.p_report_type)).toEqual(type === 'purchases' ? ['purchases'] : ['purchases', 'expenses']);
+      const params = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
+      expect(calls[calls.length - 1]).toMatchObject({ p_from_date: params.get('from'), p_to_date: params.get('to') });
+    }
+  });
+
+  test('report filters stay compact on a phone and expose the same options on demand', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/#/reports/purchases');
+    const toolbar = page.getByTestId('compact-report-toolbar');
+    const filters = toolbar.getByRole('button', { name: /^(الفلاتر|Filters)$/ });
+    await expect(filters).toHaveAttribute('aria-expanded', 'false');
+    await expect(toolbar.getByTestId('run-report-button')).toBeVisible();
+    await expect(toolbar.locator('input[type="date"]').first()).toBeHidden();
+    await expect.poll(async () => (await toolbar.boundingBox())?.height ?? 999).toBeLessThan(112);
+    await filters.click();
+    await expect(toolbar.locator('input[type="date"]').first()).toBeVisible();
+    await expect(toolbar.getByLabel(/عرض المشتريات حسب|Purchase view/)).toBeVisible();
+    await filters.click();
+    await expect(toolbar.locator('input[type="date"]').first()).toBeHidden();
+    await expect(page).toHaveURL(/#\/reports\/purchases$/);
+  });
+
   test('fresh deep links keep all groups closed and keyboard disclosures never navigate', async ({ page }) => {
     await page.goto('/#/payments/suppliers');
     await page.reload();

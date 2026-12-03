@@ -20,6 +20,7 @@ describe('recorded consumption workspace',()=>{
   open();expect(state.load).not.toHaveBeenCalled();fireEvent.click(screen.getByRole('button',{name:'Run report'}));
   await screen.findByText('Flour');expect(state.load.mock.calls[0][0]).toMatchObject({p_branch_id:'branch-a',p_from_date:'2026-10-01',p_to_date:'2026-10-31',p_page:0});
   expect(screen.getByText('4.5')).toBeTruthy();expect(screen.getByText(/Total consumption value/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Filters'}));
   fireEvent.change(screen.getByLabelText('From'),{target:{value:'2026-09-01'}});expect(state.load).toHaveBeenCalledTimes(1);expect(screen.getByText(/Filters changed/)).toBeTruthy();
  });
  it('displays missing prices and values as numeric zeros and exports summable cells',async()=>{
@@ -59,7 +60,7 @@ describe('recorded consumption workspace',()=>{
  });
  it('keeps unattributed historical rows visible without estimating product quantities',async()=>{
   state.load.mockResolvedValue({data:{...data,rows:[{...row,product_name:null}],summary:{...data.summary,complete:false,unattributed_count:1}},error:null});
-  open();fireEvent.change(screen.getByLabelText('Group by'),{target:{value:'product'}});fireEvent.click(screen.getByRole('button',{name:'Run report'}));
+  open();fireEvent.click(screen.getByRole('button',{name:'Filters'}));fireEvent.change(screen.getByLabelText('Group by'),{target:{value:'product'}});fireEvent.click(screen.getByRole('button',{name:'Run report'}));
   await screen.findByText(/Rows without a confirmed historical product link/);
   expect(screen.getByText('Unattributed')).toBeTruthy();
   expect(screen.queryByText('Net sold in base product unit')).toBeNull();

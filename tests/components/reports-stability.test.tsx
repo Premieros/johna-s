@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps, ReactNode } from 'react';
 
@@ -59,6 +59,29 @@ afterEach(cleanup);
 beforeEach(() => { vi.clearAllMocks(); mocks.visibleColumns = null; mocks.columnOrder = undefined; vi.spyOn(window, 'open').mockReturnValue({ close: vi.fn() } as unknown as Window); mocks.fullSales.mockReset().mockResolvedValue([]); mocks.branch = 'a'; mocks.userId = 'reader'; mocks.loadOptions.mockReset().mockResolvedValue({ warehouses: [], cashiers: [], customers: [], suppliers: [], products: [], categories: [], tables: [] }); });
 
 describe('report read stability', () => {
+  it.each(['purchases', 'expenses'] as const)('runs the routed %s report without navigating to the default sales report', async reportType => {
+    mocks.loadSales.mockResolvedValue([]);
+    function ReportLocation() {
+      const { pathname, search } = useLocation();
+      return <output data-testid="active-report-location">{pathname}{search}</output>;
+    }
+
+    const path = `/reports/${reportType}`;
+    render(<MemoryRouter initialEntries={[`${path}?from=2026-10-01&to=2026-10-05`]}>
+      <Routes>
+        <Route path={path} element={<ReportsPage controlledReportType={reportType} />} />
+        <Route path="/reports" element={<ReportsPage controlledReportType="sales" />} />
+      </Routes>
+      <ReportLocation />
+    </MemoryRouter>);
+
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-10-03' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run report' }));
+    expect(screen.getByTestId('active-report-location')).toHaveTextContent(`${path}?from=2026-10-03&to=2026-10-05`);
+    await waitFor(() => expect(mocks.loadSales).toHaveBeenCalledOnce());
+    expect(mocks.loadSales.mock.calls[0][0]).toMatchObject({ reportType, from: '2026-10-03', to: '2026-10-05' });
+  });
+
   it('uses the costing center price and stock value for valuation and Excel totals', async () => {
     mocks.latestValuation.mockResolvedValue({ data: [
       { raw_material_name: 'Priced material', stock_quantity: 3, latest_cost: 61, estimated_net_stock_value: 183, price_source: 'pricing', price_missing: false },
