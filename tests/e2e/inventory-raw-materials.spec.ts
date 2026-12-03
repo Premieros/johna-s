@@ -232,3 +232,34 @@ for (const { path, view, table, field, alias } of LIST_SCOPE_CASES) {
     }
   });
 }
+
+test('batch expiry queue sends a branch-scoped, sorted query before paging', async ({ page }) => {
+  await mockInventoryBackend(page);
+  const observed: { method: string; query: URLSearchParams }[] = [];
+  await page.route(`${SUPABASE_ORIGIN}/rest/v1/raw_material_batches**`, async route => {
+    const query = new URL(route.request().url()).searchParams;
+    observed.push({ method: route.request().method(), query });
+    const shouldShow = query.getAll('or').some(value => value.startsWith('(and(quantity.gt.0,expiry_date.lte.'));
+    return route.fulfill({ json: shouldShow ? [{
+      id: 'raw-test-batch', branch_id: BRANCH_ID, warehouse_id: WAREHOUSE_ID,
+      batch_number: 'LOT-205', quantity: 4, unit_cost: 0, expiry_date: '2026-01-01',
+      raw_material: { name: 'Archived flour', code: 'FL-205' },
+    }] : [] });
+  });
+  await login(page);
+  await page.goto('/#/inventory-batches');
+  const surface = page.getByTestId('inventory-batches-page');
+  await surface.getByRole('combobox', { name: /الحالة|Status/ }).selectOption('expiry_attention');
+  await expect(surface.getByRole('cell', { name: 'LOT-205' })).toBeVisible();
+  await surface.getByRole('searchbox').fill('LOT-205');
+  await expect.poll(() => observed.filter(({ query }) => query.getAll('or').some(value => value.includes('batch_number.ilike.*LOT-205*'))).length).toBe(1);
+  const searchRequest = observed.find(({ query }) => query.getAll('or').some(value => value.includes('batch_number.ilike.*LOT-205*')));
+  expect(searchRequest?.method).toBe('GET');
+  expect(searchRequest?.query.get('branch_id')).toBe(`eq.${BRANCH_ID}`);
+  expect(searchRequest?.query.get('order')).toBe('expiry_date.asc,id.asc');
+  expect(searchRequest?.query.get('limit')).toBe('101');
+  expect(searchRequest?.query.getAll('or')).toEqual([
+    expect.stringMatching(/^\(and\(quantity\.gt\.0,expiry_date\.lte\.\d{4}-\d{2}-\d{2}\)\)$/),
+    '(batch_number.ilike.*LOT-205*,search_material.not.is.null,search_warehouse.not.is.null)',
+  ]);
+});
