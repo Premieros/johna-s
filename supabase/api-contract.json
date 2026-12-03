@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-02T20:18:02.976Z",
+  "generated_at": "2026-12-03T10:40:10.972Z",
   "source": "scripts/db/gen-contract.js (extracted from src/api/domains + src)",
   "rpcs": [
     {
@@ -858,6 +858,14 @@
       "params": [
         "branch_id",
         "limit",
+        "offset"
+      ]
+    },
+    {
+      "name": "get_raw_stock_health",
+      "params": [
+        "branch_id",
+        "mode",
         "offset"
       ]
     },

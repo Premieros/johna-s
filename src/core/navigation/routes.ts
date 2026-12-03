@@ -46,6 +46,7 @@ export const APP_ROUTES = {
   inventoryBatches: '/inventory-batches',
   stockValuation: '/stock-valuation',
   lowStockAlerts: '/low-stock-alerts',
+  rawStockHealth: '/raw-stock-health',
   inventoryUnits: '/inventory-units',
   kitchenStations: '/kitchen-stations',
   wasteCenter: '/waste-center',
