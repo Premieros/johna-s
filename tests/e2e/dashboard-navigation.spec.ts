@@ -559,3 +559,32 @@ test.describe('dashboard and navigation actions', () => {
   });
 
 });
+
+test('stock health opens from inventory and fetches only the selected branch on request', async ({ page }) => {
+  await mockAuthenticatedApp(page);
+  const branch = '00000000-0000-0000-0000-000000000004';
+  await page.route(`${SUPABASE_ORIGIN}/rest/v1/branches**`, route => route.fulfill({ json: [
+    { id: branch, name: 'فرع اختبار المخزون', name_en: 'Stock Test Branch', is_active: true },
+  ] }));
+  const calls: unknown[] = [];
+  await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_raw_stock_health**`, async route => {
+    const params = route.request().postDataJSON();
+    calls.push(params);
+    return route.fulfill({ json: { branch_id: branch, from: '2026-11-03', to: '2026-12-02', rows: [
+      { id: 'synthetic-flour', name: 'Synthetic flour', code: 'FL', unit: 'kg', on_hand: 6, net_issued: 3, cover_days: 60 },
+    ] } });
+  });
+  await loginAsE2EAdmin(page);
+  await page.getByTestId('nav-group-entry-inventory').click();
+  await page.getByTestId('sidebar-nav-item-raw-stock-health').click();
+  await expect(page).toHaveURL(/#\/raw-stock-health$/);
+  const screen = page.getByTestId('raw-stock-health-page');
+  await expect(screen).toBeVisible();
+  expect(calls).toHaveLength(0);
+  await screen.getByRole('button', { name: /عرض التقرير|Run report/ }).click();
+  await expect(screen.getByRole('cell', { name: /Synthetic flour/ }).first()).toBeVisible();
+  expect(calls).toEqual([{ p_branch_id: branch, p_mode: 'cover', p_offset: 0 }]);
+  await screen.getByRole('combobox', { name: /نوع العرض|View/ }).selectOption('idle');
+  expect(calls).toHaveLength(1);
+  await expect(screen.getByRole('cell', { name: /Synthetic flour/ })).toHaveCount(0);
+});
