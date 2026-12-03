@@ -568,7 +568,8 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
             <Button size="sm" variant="outline" disabled={loading || loadedReportScope !== reportScope} onClick={() => { clearReportRequestCache(); void load(); }}>{isAr ? 'تحديث التقرير' : 'Refresh report'}</Button>
           </>}
         >
-        <div data-testid="financial-reports-filters" className="flex flex-col gap-2">
+        <DesignPanel testId="financial-reports-filters" className="ui-accent-finance">
+        <div className="flex flex-col gap-2">
           {!hideViewPicker && (
             <div className="flex flex-wrap gap-2">
               {views.map((v) => (
@@ -624,6 +625,7 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
             )}
           </div>
         </div>
+        </DesignPanel>
         </CompactReportToolbar>
       </div>
       <p className="mb-3 text-xs text-ui-muted">{isAr ? 'تتشارك الصفحات النتائج المتطابقة لمدة دقيقة. اضغط تحديث التقرير لطلب أحدث البيانات.' : 'Identical results are shared for up to one minute. Refresh report requests the latest data.'}</p>

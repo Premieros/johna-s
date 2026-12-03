@@ -163,10 +163,12 @@ test.describe('dashboard and navigation actions', () => {
       await page.getByTestId(`sidebar-nav-item-report-${type}`).click();
       await expect(page).toHaveURL(new RegExp(`#/reports/${type}$`));
       const workspace = page.getByTestId('unified-reports-center');
-      const heading = await workspace.locator('h1').innerText();
+      const heading = type === 'purchases' ? /^(فواتير المشتريات|Purchase invoices)$/ : /^(تفاصيل المصروفات|Expense details)$/;
+      const workspaceHeading = workspace.locator(':scope > div').first().getByRole('heading', { level: 1, name: heading });
+      await expect(workspaceHeading).toBeVisible();
       await workspace.getByTestId('run-report-button').click();
       await expect(page).toHaveURL(new RegExp(`#/reports/${type}\\?from=\\d{4}-\\d{2}-\\d{2}&to=\\d{4}-\\d{2}-\\d{2}$`));
-      await expect(workspace.locator('h1')).toHaveText(heading);
+      await expect(workspaceHeading).toBeVisible();
       await expect.poll(() => calls.map(call => call.p_report_type)).toEqual(type === 'purchases' ? ['purchases'] : ['purchases', 'expenses']);
       const params = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
       expect(calls[calls.length - 1]).toMatchObject({ p_from_date: params.get('from'), p_to_date: params.get('to') });

@@ -92,8 +92,14 @@ for (const width of [320, 1366]) {
     await page.goto('/#/reports');
     const workspace = page.getByTestId('unified-reports-center');
     await expect(workspace).toBeVisible();
-    const more = workspace.locator('details').filter({ has: page.locator('summary', { hasText: /فلاتر إضافية|More filters/ }) });
-    await expect(more).not.toHaveAttribute('open');
+    const toolbar = workspace.getByTestId('compact-report-toolbar');
+    const filters = toolbar.getByRole('button', { name: /^(الفلاتر|Filters)$/ });
+    await expect(filters).toHaveAttribute('aria-expanded', 'false');
+    await expect(toolbar.locator('input[type="date"]').first()).toBeHidden();
+    await filters.click();
+    await expect(toolbar.locator('input[type="date"]').first()).toBeVisible();
+    await filters.click();
+    await expect(toolbar.locator('input[type="date"]').first()).toBeHidden();
     await expect(page.getByTestId('run-report-button')).toBeInViewport();
     await workspace.getByRole('button', { name: /^(ملء الشاشة|Full screen)$/ }).click();
     await expect(workspace).toHaveAttribute('data-expanded', 'true');
