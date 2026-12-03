@@ -16,6 +16,7 @@ import { formatNumber, formatDateTime } from '@/lib/format';
 import { logAudit } from '@/lib/audit';
 import { exportToExcelAdvanced, importFromExcel } from '@/lib/excel';
 import { usePaginatedRows } from '@/hooks/usePaginatedRows';
+import { useDebouncedSearch } from '@/hooks/useDebouncedSearch';
 import type { StockCount, StockCountItem, Branch, Warehouse, Product, RawMaterial } from '@/lib/types';
 import { loadRawMaterialWarehouseSnapshot, loadStockCountMetadata, loadStockCountReviewPrices } from '../services/stockCountData';
 import { buildStockCountExcelRows, parseStockCountExcelRows, stockCountExcelColumns } from '../utils/stockCountExcel';
@@ -36,11 +37,17 @@ export function StockCountsPage() {
   const branchFilter = useBranchFilter();
   const history = useHistoryAccess();
 
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [branchId, setBranchId] = useState(branchFilter || '');
+  const { search, setSearch, searchTerm, applyingSearch } = useDebouncedSearch();
   const { rows: counts, loading, error, total, hasMore, loadMore, loadingMore, refresh: reloadCounts } = usePaginatedRows<StockCount>({
     table: 'stock_counts',
-    select: '*, branch:branches(*), warehouse:warehouses(*), items:stock_count_items(*, product:products(*), raw_material:raw_materials(*)), created_user:users!stock_counts_created_by_fkey(id, full_name, email)',
+    select: '*, branch:branches(*), warehouse:warehouses(*), items:stock_count_items(*, product:products(*), raw_material:raw_materials(*)), created_user:users!stock_counts_created_by_fkey(id, full_name, email)' + (searchTerm ? ', search_branch:branches(), search_warehouse:warehouses!stock_counts_warehouse_id_fkey()' : ''),
     order: { column: 'created_at', ascending: false },
     or: history.minIso ? `created_at.gte.${history.minIso},status.in.(draft,submitted,approved)` : undefined,
+    search: { term: searchTerm, columns: ['count_number'], relations: { search_branch: ['name', 'name_en'], search_warehouse: ['name'] } },
+    branch_id: branchId || null,
+    filters: statusFilter === 'all' ? undefined : [{ column: 'status', value: statusFilter }],
     pageSize: 100,
   });
 
@@ -48,9 +55,6 @@ export function StockCountsPage() {
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [rawMaterials, setRawMaterials] = useState<RawMaterial[]>([]);
-  const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [branchId, setBranchId] = useState(branchFilter || '');
 
   const [createOpen, setCreateOpen] = useState(false);
   const [form, setForm] = useState({ branch_id: '', warehouse_id: '', count_type: 'full', notes: '' });
@@ -126,16 +130,6 @@ export function StockCountsPage() {
       return { ...current, branch_id: nextBranchId, warehouse_id: nextWarehouseId };
     });
   }, [createOpen, branchFilter, branches, warehouses]);
-
-  const filtered = counts.filter((c) => {
-    if (statusFilter !== 'all' && c.status !== statusFilter) return false;
-    if (branchId && c.branch_id !== branchId) return false;
-    if (!search) return true;
-    const q = search.toLowerCase();
-    return (c.count_number || '').toLowerCase().includes(q)
-      || (c.branch?.name || '').toLowerCase().includes(q)
-      || (c.warehouse?.name || '').toLowerCase().includes(q);
-  });
 
   const resetCreateLines = () => setFormItems([{ item_id: '', counted_quantity: '', reason: '' }]);
 
@@ -416,7 +410,7 @@ export function StockCountsPage() {
     <DesignSurface testId="stock-counts-page">
       <DesignPageHeader title={t('stockCounts')} subtitle={isAr ? 'جرد الخامات بالمخزن مع الاعتماد وتطبيق الرصيد' : 'Raw-material warehouse counts with approval and stock adjustment'} actions={can('inventory.count.create') ? <Button size="sm" onClick={openCreate}><ClipboardCheck className="w-4 h-4" /> {t('newStockCount')}</Button> : undefined} />
       <DesignPanel testId="stock-counts-search-panel"><div className="flex flex-col sm:flex-row gap-3"><DesignSearch value={search} onChange={setSearch} className="flex-1" label={t('search')} placeholder={t('search')} testId="stock-counts-search" /><Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="sm:w-44"><option value="all">{t('all')}</option>{statusOptions.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}</Select><Select value={branchId} onChange={(e) => setBranchId(e.target.value)} className="sm:w-48"><option value="">{t('allBranches')}</option>{visibleBranches.map((br) => <option key={br.id} value={br.id}>{br.name}</option>)}</Select></div></DesignPanel>
-      <DesignPanel testId="stock-counts-table-panel"><DataTable columns={columns} data={filtered} loading={loading} error={error} emptyMessage={t('noData')} /><DesignPagination loaded={counts.length} total={total} hasMore={hasMore} loadingMore={loadingMore} onLoadMore={loadMore} /></DesignPanel>
+      <DesignPanel testId="stock-counts-table-panel"><DataTable columns={columns} data={counts} loading={loading || applyingSearch} error={error} emptyMessage={t('noData')} />{!applyingSearch && <DesignPagination loaded={counts.length} total={total} hasMore={hasMore} loadingMore={loadingMore} onLoadMore={loadMore} />}</DesignPanel>
 
       <Modal open={createOpen} onClose={() => setCreateOpen(false)} title={t('newStockCount')} size="lg"><div className="space-y-4">
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3"><Select label={t('branch')} value={form.branch_id} onChange={(e) => { const nextBranchId = e.target.value; const branchWarehouses = warehouses.filter((w) => w.branch_id === nextBranchId); setForm({ ...form, branch_id: nextBranchId, warehouse_id: branchWarehouses.length === 1 ? branchWarehouses[0].id : '' }); resetCreateLines(); }}><option value="">{t('branch')}</option>{visibleBranches.map((br) => <option key={br.id} value={br.id}>{br.name}</option>)}</Select><Select label={t('warehouse')} value={form.warehouse_id} onChange={(e) => { setForm({ ...form, warehouse_id: e.target.value }); resetCreateLines(); }}><option value="">{t('warehouse')}</option>{warehouses.filter((w) => !form.branch_id || w.branch_id === form.branch_id).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</Select><Select label={t('countType')} value={form.count_type} onChange={(e) => setForm({ ...form, count_type: e.target.value })}>{typeOptions.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}</Select></div>

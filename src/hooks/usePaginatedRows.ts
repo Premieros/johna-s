@@ -21,8 +21,8 @@ export interface PaginatedQueryOptions {
   or?: string;
   /** Additional equality filters: [{ column: 'status', value: 'open' }]. */
   filters?: { column: string; value: unknown }[];
-  /** Optional server-side text search over one or more plain columns. */
-  search?: { term: string; columns: string[] };
+  /** Server-side text search over plain columns and optional filter-only embedded aliases. */
+  search?: { term: string; columns: string[]; relations?: Record<string, readonly string[]> };
   /** Optional lower-bound filter, used by centralized historical-data access. */
   min?: { column: string; value: string };
   /** Rows exposed per page. The hook fetches one extra row to detect hasMore. Default 50. */
@@ -92,7 +92,7 @@ export function usePaginatedRows<T>(opts: PaginatedQueryOptions): UsePaginatedRo
   const { user } = useAuth();
   const { table, select = '*', order, branch_id, or, filters, search, min, pageSize = 50, cursorPagination = false, enabled = true } = opts;
   const filterKey = JSON.stringify(filters ?? []);
-  const searchKey = JSON.stringify({ term: search?.term ?? '', columns: search?.columns ?? [] });
+  const searchKey = JSON.stringify({ term: search?.term ?? '', columns: search?.columns ?? [], relations: search?.relations ?? {} });
   const orderKey = order?.column ?? '';
   const orderAsc = order?.ascending !== false;
   const userId = user?.id ?? 'anonymous';
@@ -149,9 +149,20 @@ export function usePaginatedRows<T>(opts: PaginatedQueryOptions): UsePaginatedRo
       if (min?.column && min.value) bq = bq.gte(min.column, min.value);
       const term = safeSearchTerm(search?.term ?? '');
       const columns = (search?.columns ?? []).filter((column) => /^[a-zA-Z0-9_]+$/.test(column));
-      if (term && columns.length > 0) {
+      if (term) {
         const filter = columns.map((column) => `${column}.ilike.*${term}*`).join(',');
-        bq = bq.or(filter);
+        const relatedClauses: string[] = [];
+        // Empty embeds keep the displayed relation intact when a direct
+        // field matches; PostgREST applies RLS to the same existing relations.
+        for (const [alias, fields] of Object.entries(search?.relations ?? {})) {
+          if (!/^[a-zA-Z0-9_]+$/.test(alias)) continue;
+          const matchingFields = fields.filter((field) => /^[a-zA-Z0-9_]+$/.test(field));
+          if (!matchingFields.length) continue;
+          bq = bq.or(matchingFields.map((field) => `${field}.ilike.*${term}*`).join(','), { referencedTable: alias });
+          relatedClauses.push(`${alias}.not.is.null`);
+        }
+        if (relatedClauses.length) bq = bq.or([filter, ...relatedClauses].filter(Boolean).join(','));
+        else if (filter) bq = bq.or(filter);
       }
       return bq;
     },

@@ -23,6 +23,7 @@ import { useCan } from '@/lib/permissions';
 import { useSettings } from '@/context/SettingsContext';
 import { useBranches } from '@/hooks/useBranches';
 import { usePaginatedRows } from '@/hooks/usePaginatedRows';
+import { useDebouncedSearch } from '@/hooks/useDebouncedSearch';
 import { purchasePaymentLabel, supplierOutstanding } from '@/lib/businessMetrics';
 import { useOperationalGuard, PrerequisiteAlertBanner, PREREQUISITE_STEPS } from '@/core/guard';
 import type { Purchase, Supplier, Product, Warehouse, RpcResult, RawMaterial } from '@/lib/types';
@@ -57,12 +58,14 @@ export function PurchasesPage() {
   const { show } = useToast();
   const can = useCan();
   const navigate = useNavigate();
+  const { search, setSearch, searchTerm, applyingSearch } = useDebouncedSearch();
   const { rows: items, loading, error, total, hasMore, loadMore, loadingMore, refresh: reloadPurchases, fetchAll: fetchAllPurchases } = usePaginatedRows<Purchase>({
     table: 'purchases',
-    select: '*, supplier:suppliers(*)',
+    select: '*, supplier:suppliers(*)' + (searchTerm ? ', search_supplier:suppliers()' : ''),
     order: { column: 'created_at', ascending: false },
     branch_id: branchFilter,
     or: history.minIso ? `created_at.gte.${history.minIso},status.in.(draft,submitted,approved,partial)` : undefined,
+    search: { term: searchTerm, columns: ['invoice_number'], relations: { search_supplier: ['name'] } },
     pageSize: 100,
   });
   const { effectiveSettings } = useSettings();
@@ -79,7 +82,6 @@ export function PurchasesPage() {
   const [rawMaterials, setRawMaterials] = useState<RawMaterial[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [rawUnits, setRawUnits] = useState<PurchaseRawUnit[]>([]);
-  const [search, setSearch] = useState('');
   const [showCorrectionRevisions, setShowCorrectionRevisions] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingPurchase, setEditingPurchase] = useState<Purchase | null>(null);
@@ -120,10 +122,7 @@ export function PurchasesPage() {
     }
   }, [location.state]);
 
-  const filtered = items.filter((p) =>
-    (showCorrectionRevisions || !isCorrectionRevision(p)) &&
-    (!search || p.invoice_number.toLowerCase().includes(search.toLowerCase()) || (p as Purchase & { supplier?: Supplier }).supplier?.name.toLowerCase().includes(search.toLowerCase()))
-  );
+  const filtered = items.filter((p) => showCorrectionRevisions || !isCorrectionRevision(p));
   const formWarehouses = useMemo(
     () => warehouses.filter((warehouse) => !form.branch_id || warehouse.branch_id === form.branch_id),
     [warehouses, form.branch_id],
@@ -633,7 +632,7 @@ export function PurchasesPage() {
     <DesignSurface testId="purchases-page">
       <DesignPageHeader title={t('purchases')} actions={
         <>
-          <Button variant="outline" size="sm" onClick={handleExport}><Download className="w-4 h-4" /> {t('exportExcel')}</Button>
+          <Button variant="outline" size="sm" onClick={handleExport} disabled={applyingSearch || loading}><Download className="w-4 h-4" /> {t('exportExcel')}</Button>
           {can('purchases.manage') && (
             <Button size="sm" onClick={openAdd}><Plus className="w-4 h-4" /> {t('add')}</Button>
           )}
@@ -688,8 +687,8 @@ export function PurchasesPage() {
         </label>
       </DesignPanel>
       <DesignPanel testId="purchases-table-panel" className="ui-accent-purchase">
-        <DataTable columns={columns} data={filtered} loading={loading} error={error} emptyMessage={t('noData')} onRowClick={viewPurchase} />
-        <DesignPagination loaded={items.length} total={total} hasMore={hasMore} loadingMore={loadingMore} onLoadMore={loadMore} />
+        <DataTable columns={columns} data={filtered} loading={loading || applyingSearch} error={error} emptyMessage={t('noData')} onRowClick={viewPurchase} />
+        {!applyingSearch && <DesignPagination loaded={items.length} total={total} hasMore={hasMore} loadingMore={loadingMore} onLoadMore={loadMore} />}
       </DesignPanel>
 
       {/* Add / Edit Purchase Modal */}
