@@ -240,7 +240,7 @@ export function Layout({ children }: { children: ReactNode }) {
   );
 
   return (
-    <div dir={ar ? 'rtl' : 'ltr'} className="min-h-screen bg-ui-page text-ui-text overflow-x-hidden" data-testid="app-shell">
+    <div dir={ar ? 'rtl' : 'ltr'} className="min-h-screen bg-ui-page text-ui-text overflow-x-hidden" data-testid="app-shell" data-mobile-sidebar-open={mobileOpen ? true : undefined}>
       <header data-testid="app-header" className={`fixed top-0 start-0 end-0 z-[60] flex h-[64px] items-center justify-between gap-3 liquid-glass-header px-4 shadow-ui-sm transition-all duration-200 sm:px-6 ${desktopSidebarHidden ? 'lg:start-0' : 'lg:start-[260px]'}`}>
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <button data-testid="sidebar-open" type="button" onClick={() => setMobileOpen(true)} className="rounded-lg p-2 text-ui-muted hover:bg-ui-page-alt lg:hidden" aria-label={ar ? 'فتح القائمة' : 'Open sidebar'}>
@@ -341,8 +341,8 @@ export function Layout({ children }: { children: ReactNode }) {
         </div>
       </header>
 
-      <aside data-testid="app-sidebar" className={`fixed top-0 bottom-0 start-0 z-50 w-[260px] liquid-glass border-e border-ui-border shadow-ui-md transition-transform duration-200 ease-[var(--ui-ease)] ${mobileOpen ? 'translate-x-0' : ar ? 'translate-x-full' : '-translate-x-full'} ${desktopSidebarHidden ? (ar ? 'lg:translate-x-full' : 'lg:-translate-x-full') : 'lg:translate-x-0'} ${mobileOpen ? 'pointer-events-auto' : 'pointer-events-none'} ${desktopSidebarHidden ? 'lg:pointer-events-none' : 'lg:pointer-events-auto'}`}>
-        <div className="flex h-14 items-center justify-between border-b border-ui-border px-5">
+      <aside data-testid="app-sidebar" className={`fixed top-0 bottom-0 start-0 z-50 flex w-[260px] flex-col overflow-hidden liquid-glass border-e border-ui-border shadow-ui-md transition-transform duration-200 ease-[var(--ui-ease)] ${mobileOpen ? 'translate-x-0' : ar ? 'translate-x-full' : '-translate-x-full'} ${desktopSidebarHidden ? (ar ? 'lg:translate-x-full' : 'lg:-translate-x-full') : 'lg:translate-x-0'} ${mobileOpen ? 'pointer-events-auto' : 'pointer-events-none'} ${desktopSidebarHidden ? 'lg:pointer-events-none' : 'lg:pointer-events-auto'}`}>
+        <div className="flex h-14 shrink-0 items-center justify-between border-b border-ui-border px-5">
           <Logo variant="horizontal" size={28} tone="auto" showTagline={false} />
           <button data-testid="sidebar-close" type="button" onClick={() => setMobileOpen(false)} className="rounded-lg p-2 text-ui-muted hover:bg-ui-page-alt lg:hidden" aria-label={ar ? 'إغلاق القائمة' : 'Close sidebar'}><X className="h-5 w-5" /></button>
           <button
@@ -356,7 +356,7 @@ export function Layout({ children }: { children: ReactNode }) {
             <X className="h-4 w-4" />
           </button>
         </div>
-        <nav data-testid="app-navigation" className="h-[calc(100%-56px)] overflow-y-auto px-3 py-4">
+        <nav data-testid="app-navigation" className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-y-contain px-3 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
           <button
             data-testid="sidebar-open-customer-support"
             type="button"
@@ -536,7 +536,7 @@ export function Layout({ children }: { children: ReactNode }) {
         </nav>
       </aside>
 
-      {mobileOpen && <button data-testid="mobile-sidebar-backdrop" type="button" className="fixed inset-0 z-40 bg-ui-text/20 backdrop-blur-sm lg:hidden" onClick={() => setMobileOpen(false)} aria-label={ar ? 'إغلاق' : 'Close'} />}
+      {mobileOpen && <button data-testid="mobile-sidebar-backdrop" type="button" className="fixed inset-0 z-40 touch-none bg-ui-text/20 backdrop-blur-sm lg:hidden" onClick={() => setMobileOpen(false)} aria-label={ar ? 'إغلاق' : 'Close'} />}
 
       <div data-testid="app-content-shell" className={`min-h-screen pt-[64px] transition-all duration-200 ${desktopSidebarHidden ? 'lg:ms-0' : 'lg:ms-[260px]'}`}>
         <ReturnContextBanner />

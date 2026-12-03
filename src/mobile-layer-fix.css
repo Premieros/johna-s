@@ -204,6 +204,11 @@
 }
 
 @media (max-width: 1023px) {
+  /* The drawer owns scrolling while open; desktop and fullscreen POS stay independent. */
+  html:has([data-mobile-sidebar-open]) {
+    overflow-y: hidden;
+  }
+
   [data-testid="app-sidebar"] {
     z-index: 70 !important;
   }
