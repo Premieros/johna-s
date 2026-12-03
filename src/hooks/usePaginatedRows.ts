@@ -150,7 +150,8 @@ export function usePaginatedRows<T>(opts: PaginatedQueryOptions): UsePaginatedRo
       const term = safeSearchTerm(search?.term ?? '');
       const columns = (search?.columns ?? []).filter((column) => /^[a-zA-Z0-9_]+$/.test(column));
       if (term) {
-        const clauses = columns.map((column) => `${column}.ilike.*${term}*`);
+        const filter = columns.map((column) => `${column}.ilike.*${term}*`).join(',');
+        const relatedClauses: string[] = [];
         // Empty embeds keep the displayed relation intact when a direct
         // field matches; PostgREST applies RLS to the same existing relations.
         for (const [alias, fields] of Object.entries(search?.relations ?? {})) {
@@ -158,9 +159,10 @@ export function usePaginatedRows<T>(opts: PaginatedQueryOptions): UsePaginatedRo
           const matchingFields = fields.filter((field) => /^[a-zA-Z0-9_]+$/.test(field));
           if (!matchingFields.length) continue;
           bq = bq.or(matchingFields.map((field) => `${field}.ilike.*${term}*`).join(','), { referencedTable: alias });
-          clauses.push(`${alias}.not.is.null`);
+          relatedClauses.push(`${alias}.not.is.null`);
         }
-        if (clauses.length) bq = bq.or(clauses.join(','));
+        if (relatedClauses.length) bq = bq.or([filter, ...relatedClauses].filter(Boolean).join(','));
+        else if (filter) bq = bq.or(filter);
       }
       return bq;
     },
