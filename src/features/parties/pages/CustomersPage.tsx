@@ -31,14 +31,21 @@ export function CustomersPage() {
   const { show } = useToast();
   const can = useCan();
   const branchFilter = useBranchFilter();
-  const { rows: items, loading, total, hasMore, loadMore, loadingMore, refresh: reloadCustomers, fetchAll: fetchAllCustomers } = usePaginatedRows<Customer>({
+  const [search, setSearch] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
+  const applyingSearch = search.trim() !== searchTerm;
+  useEffect(() => {
+    const timeout = setTimeout(() => setSearchTerm(search.trim()), 250);
+    return () => clearTimeout(timeout);
+  }, [search]);
+  const { rows: items, loading, error, total, hasMore, loadMore, loadingMore, refresh: reloadCustomers, fetchAll: fetchAllCustomers } = usePaginatedRows<Customer>({
     table: 'customers',
     select: '*',
     order: { column: 'created_at', ascending: false },
     branch_id: branchFilter,
+    search: { term: searchTerm, columns: ['name', 'name_en', 'phone'] },
     pageSize: 100,
   });
-  const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Customer | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
@@ -70,7 +77,6 @@ export function CustomersPage() {
   }, [branchFilter, branches]);
 
   const balanceFor = (customer: Customer) => Number(openBalances[customer.id] || 0);
-  const filtered = items.filter((c) => !search || c.name.toLowerCase().includes(search.toLowerCase()) || c.phone?.includes(search));
   const openAdd = () => { setEditing(null); setForm({ name: '', name_en: '', phone: '', email: '', address: '', tax_number: '', balance: 0, notes: '', branch_id: branchFilter || '' }); setModalOpen(true); };
   const openEdit = (c: Customer) => { setEditing(c); setForm({ name: c.name, name_en: c.name_en || '', phone: c.phone || '', email: c.email || '', address: c.address || '', tax_number: c.tax_number || '', balance: c.balance, notes: c.notes || '', branch_id: c.branch_id || branchFilter || '' }); setModalOpen(true); };
 
@@ -152,24 +158,19 @@ export function CustomersPage() {
         <DataTable
           tableId="customers"
           columns={columns}
-          data={filtered}
-          loading={loading}
+          data={items}
+          loading={loading || applyingSearch}
+          error={error}
           emptyMessage={t('noData')}
           onRowClick={can('customers.manage') ? openEdit : undefined}
           enableExport={can('customers.export')}
           enableTemplate={can('customers.manage')}
           onImportFile={can('customers.manage') ? handleImport : undefined}
           exportFilename="customers"
-          exportDataProvider={async () => {
-            const all = await fetchAllCustomers();
-            const term = search.trim().toLowerCase();
-            return term
-              ? all.filter((customer) => customer.name.toLowerCase().includes(term) || customer.phone?.includes(search))
-              : all;
-          }}
+          exportDataProvider={fetchAllCustomers}
           templateFilename="customers-template"
         />
-        <DesignPagination loaded={items.length} total={total} hasMore={hasMore} loadingMore={loadingMore} onLoadMore={loadMore} />
+        {!applyingSearch && <DesignPagination loaded={items.length} total={total} hasMore={hasMore} loadingMore={loadingMore} onLoadMore={loadMore} />}
       </DesignPanel>
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? t('edit') : t('add')}>
         <div className="space-y-4">

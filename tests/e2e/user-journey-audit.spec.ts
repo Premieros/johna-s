@@ -224,3 +224,53 @@ test('user journey: redirect aliases resolve without blank pages', async ({ page
     await openRoute(page, alias);
   }
 });
+const DIRECTORY_BRANCH_ID = '00000000-0000-0000-0000-000000000281';
+const DIRECTORY_OLD_PHONE = '01234567000';
+
+for (const directory of ['customers', 'suppliers'] as const) {
+  test(`${directory} searches older authorized rows before pagination`, async ({ page }) => {
+    await mockAuthenticatedApp(page);
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/branches**`, route => route.fulfill({
+      json: [{ id: DIRECTORY_BRANCH_ID, name: 'Directory Branch', is_active: true }],
+    }));
+
+    const makeRow = (index: number) => ({
+      id: `directory-${index}`,
+      branch_id: DIRECTORY_BRANCH_ID,
+      name: `Immediate Directory Row ${index}`,
+      phone: '01000000000',
+      balance: 0,
+    });
+    const firstPage = Array.from({ length: 101 }, (_, index) => makeRow(index));
+    const oldRow = { ...makeRow(140), name: 'Older matching directory row', phone: DIRECTORY_OLD_PHONE };
+    const searched: URL[] = [];
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/${directory}**`, async route => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.has('or')) searched.push(url);
+      const filter = url.searchParams.get('or');
+      return route.fulfill({
+        json: filter ? (filter.includes(DIRECTORY_OLD_PHONE) ? [oldRow] : []) : firstPage,
+      });
+    });
+
+    await login(page);
+    await expect(page.getByTestId('branch-indicator')).toContainText('Directory Branch');
+    await page.goto(`/#/${directory}`);
+    const scope = page.getByTestId(`${directory}-table-panel`).locator("tbody");
+    await expect(scope.getByText(firstPage[0].name, { exact: true })).toBeVisible();
+    await expect(scope.getByText(oldRow.name, { exact: true })).toHaveCount(0);
+
+    const search = page.getByTestId(`${directory}-search`);
+    await search.fill(DIRECTORY_OLD_PHONE);
+    await expect(scope.getByText(oldRow.name, { exact: true })).toBeVisible();
+    await expect(scope.getByText(firstPage[0].name, { exact: true })).toHaveCount(0);
+    expect(searched).toHaveLength(1);
+    expect(searched[0].searchParams.get('or')).toContain(`phone.ilike.*${DIRECTORY_OLD_PHONE}*`);
+    expect(searched[0].searchParams.get('branch_id')).toBe(`eq.${DIRECTORY_BRANCH_ID}`);
+    expect(searched[0].searchParams.get('limit')).toBe('101');
+
+    await search.clear();
+    await expect(scope.getByText(firstPage[0].name, { exact: true })).toBeVisible();
+    await expect(scope.getByText(oldRow.name, { exact: true })).toHaveCount(0);
+  });
+}

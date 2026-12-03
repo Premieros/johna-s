@@ -32,14 +32,21 @@ export function SuppliersPage() {
   const can = useCan();
   const branchFilter = useBranchFilter();
   const { guidedContext, completePrerequisiteAndReturn } = useGuidedWorkflow();
-  const { rows: items, loading, total, hasMore, loadMore, loadingMore, refresh: reloadSuppliers, fetchAll: fetchAllSuppliers } = usePaginatedRows<Supplier>({
+  const [search, setSearch] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
+  const applyingSearch = search.trim() !== searchTerm;
+  useEffect(() => {
+    const timeout = setTimeout(() => setSearchTerm(search.trim()), 250);
+    return () => clearTimeout(timeout);
+  }, [search]);
+  const { rows: items, loading, error, total, hasMore, loadMore, loadingMore, refresh: reloadSuppliers, fetchAll: fetchAllSuppliers } = usePaginatedRows<Supplier>({
     table: 'suppliers',
     select: '*',
     order: { column: 'created_at', ascending: false },
     branch_id: branchFilter,
+    search: { term: searchTerm, columns: ['name', 'name_en', 'phone'] },
     pageSize: 100,
   });
-  const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Supplier | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
@@ -80,7 +87,6 @@ export function SuppliersPage() {
   }, [branchFilter, branches]);
 
   const balanceFor = (supplier: Supplier) => Number(openBalances[supplier.id] || 0);
-  const filtered = items.filter((s) => !search || s.name.toLowerCase().includes(search.toLowerCase()) || s.phone?.includes(search));
   const openAdd = () => {
     setEditing(null);
     setExistingOpening(null);
@@ -247,23 +253,18 @@ export function SuppliersPage() {
             <DataTable
               tableId="suppliers"
               columns={columns}
-              data={filtered}
-              loading={loading}
+              data={items}
+              loading={loading || applyingSearch}
+              error={error}
               emptyMessage={t('noData')}
               onRowClick={can('suppliers.manage') ? openEdit : undefined}
               enableExport={can('suppliers.manage')}
               enableTemplate={can('suppliers.manage')}
               exportFilename="suppliers"
-              exportDataProvider={async () => {
-                const all = await fetchAllSuppliers();
-                const term = search.trim().toLowerCase();
-                return term
-                  ? all.filter((supplier) => supplier.name.toLowerCase().includes(term) || supplier.phone?.includes(search))
-                  : all;
-              }}
+              exportDataProvider={fetchAllSuppliers}
               templateFilename="suppliers-template"
             />
-            <DesignPagination loaded={items.length} total={total} hasMore={hasMore} loadingMore={loadingMore} onLoadMore={loadMore} />
+            {!applyingSearch && <DesignPagination loaded={items.length} total={total} hasMore={hasMore} loadingMore={loadingMore} onLoadMore={loadMore} />}
           </DesignPanel>
         </>
       )}
