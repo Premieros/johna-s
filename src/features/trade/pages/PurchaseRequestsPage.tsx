@@ -7,7 +7,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useBranchFilter } from '@/lib/useBranchFilter';
 import { useHistoryAccess } from '@/lib/useHistoryAccess';
 import { useToast } from '@/components/Toast';
-import { DesignSurface, DesignPageHeader, DesignSearch, DesignPanel } from '@/components/design';
+import { DesignSurface, DesignPageHeader, DesignSearch, DesignPanel, DesignPagination } from '@/components/design';
 import { DataTable, type Column } from '@/components/DataTable';
 import { Button } from '@/components/Button';
 import { Select } from '@/components/Input';
@@ -17,6 +17,7 @@ import { formatDate } from '@/lib/format';
 import { useCan } from '@/lib/permissions';
 import { useBranches } from '@/hooks/useBranches';
 import { usePaginatedRows } from '@/hooks/usePaginatedRows';
+import { useDebouncedSearch } from '@/hooks/useDebouncedSearch';
 import type { Supplier, Product, RawMaterial, RpcResult, PurchaseRequestRow, ProcurementLineInput } from '@/lib/types';
 import { loadPurchaseRequestItems, loadPurchaseRequestMeta } from '../services/purchaseRequestPageData';
 
@@ -50,18 +51,19 @@ export function PurchaseRequestsPage() {
   const can = useCan();
   const navigate = useNavigate();
   const { branches } = useBranches();
-  const { rows: items, loading, error, refresh } = usePaginatedRows<PurchaseRequestRow & { supplier?: Supplier }>({
+  const { search, setSearch, searchTerm, applyingSearch } = useDebouncedSearch();
+  const { rows: items, loading, error, total, hasMore, loadMore, loadingMore, refresh } = usePaginatedRows<PurchaseRequestRow & { supplier?: Supplier }>({
     table: 'purchase_requests',
-    select: '*, supplier:suppliers(name)',
+    select: '*, supplier:suppliers(name)' + (searchTerm ? ', search_supplier:suppliers()' : ''),
     order: { column: 'created_at', ascending: false },
     branch_id: branchFilter,
     or: history.minIso ? `created_at.gte.${history.minIso},status.in.(draft,submitted,approved)` : undefined,
+    search: { term: searchTerm, columns: ['request_number'], relations: { search_supplier: ['name'] } },
     pageSize: 100,
   });
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [rawMaterials, setRawMaterials] = useState<RawMaterial[]>([]);
-  const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [viewModal, setViewModal] = useState<PurchaseRequestRow | null>(null);
   const [viewItems, setViewItems] = useState<{ name: string; quantity: number; estimated_cost: number | null }[]>([]);
@@ -84,7 +86,6 @@ export function PurchaseRequestsPage() {
   }
   useEffect(() => { loadMeta(); }, []);
 
-  const filtered = items.filter((r) => !search || r.request_number.toLowerCase().includes(search.toLowerCase()) || (r.supplier?.name || '').toLowerCase().includes(search.toLowerCase()));
 
   const openAdd = () => {
     setForm({ branch_id: user?.branch_id || '', supplier_id: '', priority: 'normal', expected_date: '', notes: '' });
@@ -187,7 +188,8 @@ export function PurchaseRequestsPage() {
         <DesignSearch value={search} onChange={setSearch} label={t('search')} placeholder={t('search')} testId="purchase-requests-search" />
       </DesignPanel>
       <DesignPanel testId="purchase-requests-table-panel">
-        <DataTable columns={columns} data={filtered} loading={loading} error={error} emptyMessage={t('noData')} onRowClick={viewRequest} />
+        <DataTable columns={columns} data={items} loading={loading || applyingSearch} error={error} emptyMessage={t('noData')} onRowClick={viewRequest} />
+        {!applyingSearch && <DesignPagination loaded={items.length} total={total} hasMore={hasMore} loadingMore={loadingMore} onLoadMore={loadMore} />}
       </DesignPanel>
 
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={t('createRequest')} size="xl">

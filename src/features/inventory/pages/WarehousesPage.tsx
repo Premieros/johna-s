@@ -4,6 +4,7 @@ import { useLanguage } from '@/context/LanguageContext';
 import { useToast } from '@/components/Toast';
 import { DesignSurface, DesignPageHeader } from '@/components/design/DesignSurface';
 import { DesignPanel } from '@/components/design/DesignPanel';
+import { DesignSearch } from '@/components/design';
 import { DesignPagination } from '@/components/design/DesignPagination';
 import { DataTable, type Column } from '@/components/DataTable';
 import { Button } from '@/components/Button';
@@ -16,6 +17,7 @@ import { useBranchFilter } from '@/lib/useBranchFilter';
 import { useCan } from '@/lib/permissions';
 import { useBranches } from '@/hooks/useBranches';
 import { usePaginatedRows } from '@/hooks/usePaginatedRows';
+import { useDebouncedSearch } from '@/hooks/useDebouncedSearch';
 import { useGuidedWorkflow } from '@/core/guard';
 import type { Warehouse, Branch } from '@/lib/types';
 import { deleteWarehouse, saveWarehouse } from '../services/warehouseCrud';
@@ -26,11 +28,13 @@ export function WarehousesPage() {
   const can = useCan();
   const branchFilter = useBranchFilter();
   const { guidedContext, completePrerequisiteAndReturn } = useGuidedWorkflow();
-  const { rows: items, loading, total, hasMore, loadMore, loadingMore, refresh: reloadWarehouses } = usePaginatedRows<Warehouse>({
+  const { search, setSearch, searchTerm, applyingSearch } = useDebouncedSearch();
+  const { rows: items, loading, error, total, hasMore, loadMore, loadingMore, refresh: reloadWarehouses } = usePaginatedRows<Warehouse>({
     table: 'warehouses',
-    select: '*, branch:branches(*)',
+    select: '*, branch:branches(*)' + (searchTerm ? ', search_branch:branches()' : ''),
     order: { column: 'created_at', ascending: false },
     branch_id: branchFilter,
+    search: { term: searchTerm, columns: ['name', 'address'], relations: { search_branch: ['name', 'name_en'] } },
     pageSize: 100,
   });
   const { branches } = useBranches();
@@ -103,9 +107,12 @@ export function WarehousesPage() {
       <DesignPageHeader title={t('warehouses')} actions={
         can('warehouses.manage') && <Button size="sm" onClick={openAdd} data-testid="warehouses-add"><Plus className="w-4 h-4" /> {t('add')}</Button>
       } />
+      <DesignPanel testId="warehouses-search-panel">
+        <DesignSearch value={search} onChange={setSearch} label={t('search')} placeholder={t('search')} testId="warehouses-search" />
+      </DesignPanel>
       <DesignPanel testId="warehouses-table-panel">
-        <DataTable columns={columns} data={items} loading={loading} emptyMessage={t('noData')} onRowClick={can('warehouses.manage') ? openEdit : undefined} />
-        <DesignPagination loaded={items.length} total={total} hasMore={hasMore} loadingMore={loadingMore} onLoadMore={loadMore} />
+        <DataTable columns={columns} data={items} loading={loading || applyingSearch} error={error} emptyMessage={t('noData')} onRowClick={can('warehouses.manage') ? openEdit : undefined} />
+        {!applyingSearch && <DesignPagination loaded={items.length} total={total} hasMore={hasMore} loadingMore={loadingMore} onLoadMore={loadMore} />}
       </DesignPanel>
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? t('edit') : t('add')}>
         <div className="space-y-4">
