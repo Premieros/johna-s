@@ -1,3 +1,53 @@
+CREATE OR REPLACE FUNCTION private.current_fixed_business_date(p_branch_id uuid, p_at timestamp with time zone DEFAULT now())
+ RETURNS date
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_start time := '00:00';
+  v_local timestamp;
+  v_business_date date;
+BEGIN
+  SELECT COALESCE(bs.business_day_start,'00:00'::time)
+  INTO v_start
+  FROM public.branch_settings bs
+  WHERE bs.branch_id=p_branch_id;
+
+  v_local:=p_at AT TIME ZONE 'Africa/Cairo';
+  v_business_date:=v_local::date;
+  IF v_local::time < v_start THEN
+    v_business_date:=v_business_date-1;
+  END IF;
+  RETURN v_business_date;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION private.max_reachable_business_state_date(p_branch_id uuid, p_at timestamp with time zone DEFAULT now())
+ RETURNS date
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_business_date date;
+  v_cutoff timestamptz;
+BEGIN
+  v_business_date:=private.current_fixed_business_date(p_branch_id,p_at);
+  v_cutoff:=private.business_day_fixed_cutoff(p_branch_id,v_business_date);
+  IF v_cutoff IS NOT NULL AND p_at>=v_cutoff THEN
+    RETURN v_business_date+1;
+  END IF;
+
+  RETURN v_business_date;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION private.current_fixed_business_date(uuid,timestamptz) FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION private.max_reachable_business_state_date(uuid,timestamptz) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION private.current_fixed_business_date(uuid,timestamptz) TO service_role,postgres;
+GRANT EXECUTE ON FUNCTION private.max_reachable_business_state_date(uuid,timestamptz) TO service_role,postgres;
+
 -- Fixed-time day close: prevent premature snapshots, preserve configured cutoff,
 -- and decouple fixed-time accounting windows from shift starts.
 -- Existing function signatures, grants and authorization checks are unchanged.
