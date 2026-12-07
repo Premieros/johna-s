@@ -11,7 +11,7 @@ describe.skipIf(!dbUrl)('current shift live business-day scope', () => {
   let ids: RlsIds;
   let businessDate = '';
   let activeShiftId = '';
-  let activeOpenedAt = '';
+  let configuredStart = '';
 
   beforeAll(async () => {
     client = openDb(dbUrl!);
@@ -52,7 +52,10 @@ describe.skipIf(!dbUrl)('current shift live business-day scope', () => {
       [ids.branchA, ids.users.cashier],
     );
     activeShiftId = active.rows[0].id;
-    activeOpenedAt = active.rows[0].opened_at;
+    configuredStart = (await client.query<{ start_at: string }>(
+      `SELECT (($2::date + bs.business_day_start) AT TIME ZONE 'Africa/Cairo')::text AS start_at
+       FROM public.branch_settings bs WHERE bs.branch_id=$1`, [ids.branchA,businessDate]
+    )).rows[0].start_at;
 
     await client.query(
       `INSERT INTO public.expenses
@@ -69,7 +72,7 @@ describe.skipIf(!dbUrl)('current shift live business-day scope', () => {
     await client.end().catch(() => {});
   });
 
-  it('starts the live day report at the currently open shift even in fixed-time mode', async () => {
+  it('starts the live fixed-time day at the configured opening regardless of the active shift', async () => {
     const { rows } = await client.query<{ r: Record<string, unknown> }>(
       `SELECT public._build_day_closing_report($1,$2::date) AS r`,
       [ids.branchA, businessDate],
@@ -78,22 +81,22 @@ describe.skipIf(!dbUrl)('current shift live business-day scope', () => {
     expect(String(r.business_day_mode)).toBe('fixed_time');
 
     const resolvedStart = Date.parse(String(r.window_start));
-    const expectedStart = Date.parse(activeOpenedAt);
+    const expectedStart = Date.parse(configuredStart);
     expect(Math.abs(resolvedStart - expectedStart)).toBeLessThan(1000);
     expect(Date.parse(String(r.window_end))).toBeGreaterThanOrEqual(expectedStart);
   });
 
-  it('keeps previous-shift expenses out of the live current-day report', async () => {
+  it('includes previous-shift and current-shift expenses within the same fixed-time business day', async () => {
     const { rows } = await client.query<{ r: Record<string, unknown> }>(
       `SELECT public._build_day_closing_report($1,$2::date) AS r`,
       [ids.branchA, businessDate],
     );
     const details = (rows[0].r.expense_details || []) as Array<{ description: string; amount: number }>;
-    expect(details.some((x) => x.description === 'previous shift expense')).toBe(false);
+    expect(details.some((x) => x.description === 'previous shift expense')).toBe(true);
     expect(details.some((x) => x.description === 'current shift expense' && Number(x.amount) === 22)).toBe(true);
   });
 
-  it('returns to the configured historical window after the active shift is closed', async () => {
+  it('preserves the same configured window after the active shift is closed', async () => {
     await client.query(
       `UPDATE public.shifts SET status='closed', closed_at=now() WHERE id=$1`,
       [activeShiftId],
