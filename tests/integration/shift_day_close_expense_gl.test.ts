@@ -27,6 +27,9 @@ describe.skipIf(!dbUrl)('shift/day close and expense GL contract', () => {
     await client.connect();
     await client.query('BEGIN');
     ids = await seedRlsFixture(client);
+    // This suite exercises manual close after the last shift, not fixed-time cutoff.
+    // Use the supported shift-span mode; the fixed-time regression suite asserts the time guard.
+    await client.query("UPDATE public.branch_settings SET business_day_mode='shift_span' WHERE branch_id=$1", [ids.branchA]);
     impersonationAvailable = await canImpersonate(client);
     const account = await client.query<{ id: string }>(
       `SELECT id FROM public.chart_of_accounts WHERE branch_id = $1 AND account_type = 'expense' AND is_active LIMIT 1`,
