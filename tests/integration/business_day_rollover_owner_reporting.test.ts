@@ -18,22 +18,24 @@ describe.skipIf(!dbUrl)('business day rollover + owner-attributed shift reportin
     await client.query('BEGIN');
     ids = await seedRlsFixture(client);
 
+    // A fixed-time fixture with the previous cutoff exactly 30 minutes ago
+    // gives a deterministic open accounting day, independent of CI clock/date.
+    await client.query(`UPDATE public.branch_settings SET business_day_mode='fixed_time',
+      business_day_start=((now()-interval '30 minutes') AT TIME ZONE 'Africa/Cairo')::time,
+      business_day_end=((now()-interval '30 minutes') AT TIME ZONE 'Africa/Cairo')::time
+      WHERE branch_id IN ($1,$2)`,[ids.branchA,ids.branchB]);
     const dateRow = await client.query<{ d: string }>(
-      `SELECT ((now() AT TIME ZONE 'Africa/Cairo')::date)::text AS d`,
+      `SELECT (private.current_fixed_business_date($1,now())-1)::text AS d`,[ids.branchA],
     );
     oldBusinessDate = dateRow.rows[0].d;
-
     await client.query(
-      `UPDATE public.shifts
-       SET opened_at=now()-interval '1 hour', closed_at=NULL, status='open'
-       WHERE id=$1`,
-      [ids.shiftA],
+      `UPDATE public.shifts SET opened_at=now()-interval '1 hour', closed_at=NULL,status='open' WHERE id=$1`,[ids.shiftA],
     );
-
     await client.query(
       `INSERT INTO public.daily_closes(branch_id,business_date,status,closed_at,closed_by,report_snapshot)
-       VALUES($1,$2::date,'closed',now()-interval '2 hours',$3,'{"sentinel":"previous-day"}'::jsonb)`,
-      [ids.branchA, oldBusinessDate, ids.users.super_admin],
+       SELECT $1,$2::date,'closed',cutoff,$3,jsonb_build_object('sentinel','previous-day','window_end',cutoff)
+       FROM (SELECT private.business_day_fixed_cutoff($1,$2::date) AS cutoff) q`,
+      [ids.branchA,oldBusinessDate,ids.users.super_admin],
     );
 
     await client.query(`DELETE FROM public.business_day_state WHERE branch_id=$1`, [ids.branchA]);
@@ -50,7 +52,7 @@ describe.skipIf(!dbUrl)('business day rollover + owner-attributed shift reportin
     await client.end().catch(() => {});
   });
 
-  it('moves a newer open shift onto the next unused business date after an existing close', async () => {
+  it('uses the configured next business date independent of the spanning shift', async () => {
     expect(activeBusinessDate).not.toBe(oldBusinessDate);
 
     const state = await client.query<{ business_date: string; shift_id: string }>(
@@ -77,7 +79,7 @@ describe.skipIf(!dbUrl)('business day rollover + owner-attributed shift reportin
         (invoice_number,supplier_id,branch_id,warehouse_id,buyer_id,subtotal,discount_amount,tax_amount,total,paid_amount,payment_method,status,created_at)
        VALUES
         ($1,$3,$4,$5,$6,33,0,0,33,33,'cash','completed',now()-interval '90 minutes'),
-        ($2,$3,$4,$5,$6,44,0,0,44,44,'cash','completed',now()-interval '30 minutes')`,
+        ($2,$3,$4,$5,$6,44,0,0,44,44,'cash','completed',now()-interval '10 minutes')`,
       [preInvoice, currentInvoice, ids.suppA, ids.branchA, ids.whA, ids.users.super_admin],
     );
 
@@ -131,61 +133,41 @@ describe.skipIf(!dbUrl)('business day rollover + owner-attributed shift reportin
     expect(audit.rows[0].created_by).toBe(ids.users.super_admin);
   });
 
-  it('closes the business day without closing the shift, then starts a clean next day', async () => {
-    const before = await client.query<{ d: string }>(
-      `SELECT business_date::text AS d FROM public.business_day_state WHERE branch_id=$1`,
-      [ids.branchA],
-    );
-    const closedDate = before.rows[0].d;
-
-    const result = await runAsPersist(
-      client,
-      ids.users.super_admin,
-      `SELECT public.day_close($1,$2::date) AS r`,
-      [ids.branchA, oldBusinessDate],
-    );
+  it('rejects early manual rollover while leaving the current shift open', async () => {
+    const result = await runAsPersist(client,ids.users.super_admin,
+      'SELECT public.day_close($1,$2::date) AS r',[ids.branchA,activeBusinessDate]);
     expect(result.error).toBeUndefined();
-
-    const payload = result.rows[0].r as Record<string, unknown>;
-    expect(payload.success).toBe(true);
-    expect(payload.rolled_over).toBe(true);
-    expect(payload.shift_preserved).toBe(true);
-    expect(String(payload.closed_business_date)).toBe(closedDate);
-
-    const shift = await client.query<{ status: string }>(
-      `SELECT status FROM public.shifts WHERE id=$1`,
-      [ids.shiftA],
-    );
+    expect(result.rows[0].r).toMatchObject({success:false,error:'BUSINESS_DAY_NOT_FINISHED'});
+    const shift = await client.query<{status:string}>('SELECT status FROM public.shifts WHERE id=$1',[ids.shiftA]);
     expect(shift.rows[0].status).toBe('open');
+  });
 
-    const next = await client.query<{ d: string; started_at: string }>(
-      `SELECT business_date::text AS d,started_at::text
-       FROM public.business_day_state WHERE branch_id=$1`,
-      [ids.branchA],
-    );
-    expect(next.rows[0].d).not.toBe(closedDate);
-
-    const newInvoice = `NEXT-${randomUUID()}`;
-    await client.query(
-      `INSERT INTO public.purchases
-        (invoice_number,supplier_id,branch_id,warehouse_id,buyer_id,subtotal,discount_amount,tax_amount,total,paid_amount,payment_method,status,created_at)
-       VALUES($1,$2,$3,$4,$5,55,0,0,55,55,'cash','completed',now())`,
-      [newInvoice, ids.suppA, ids.branchA, ids.whA, ids.users.super_admin],
-    );
-
-    const live = await client.query<{ r: Record<string, unknown> }>(
-      `SELECT public._build_day_closing_report($1,$2::date) AS r`,
-      [ids.branchA, next.rows[0].d],
-    );
-    const details = live.rows[0].r.cash_purchase_details as Array<{ invoice_number: string }>;
-    expect(details.some((x) => x.invoice_number === newInvoice)).toBe(true);
-    expect(Number(live.rows[0].r.cash_purchases)).toBe(55);
-
-    const snapshot = await client.query<{ snap: Record<string, unknown> }>(
-      `SELECT report_snapshot AS snap FROM public.daily_closes
-       WHERE branch_id=$1 AND business_date=$2::date`,
-      [ids.branchA, closedDate],
-    );
+  it('closes a due day without closing the spanning shift and keeps post-cutoff purchases in the next day', async () => {
+    await client.query(`UPDATE public.shifts SET opened_at=now()-interval '1 hour',closed_at=NULL,status='open' WHERE id=$1`,[ids.shiftB]);
+    await client.query(`INSERT INTO public.business_day_state(branch_id,business_date,started_at,updated_at)
+      VALUES($1,$2::date,private.business_day_fixed_cutoff($1,$2::date-1),now())
+      ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at`,[ids.branchB,oldBusinessDate]);
+    const invoice = `NEXT-${randomUUID()}`;
+    await client.query(`INSERT INTO public.purchases
+      (invoice_number,supplier_id,branch_id,warehouse_id,buyer_id,subtotal,discount_amount,tax_amount,total,paid_amount,payment_method,status,created_at)
+      VALUES($1,$2,$3,$4,$5,55,0,0,55,55,'cash','completed',now())`,
+      [invoice,ids.suppB,ids.branchB,ids.whB,ids.users.super_admin]);
+    const result=await runAsPersist(client,ids.users.super_admin,
+      'SELECT public.day_close($1,$2::date) AS r',[ids.branchB,oldBusinessDate]);
+    expect(result.error).toBeUndefined();
+    const payload=result.rows[0].r as Record<string,unknown>;
+    expect(payload).toMatchObject({success:true,rolled_over:true,shift_preserved:true,closed_business_date:oldBusinessDate});
+    const shift=await client.query<{status:string}>('SELECT status FROM public.shifts WHERE id=$1',[ids.shiftB]);
+    expect(shift.rows[0].status).toBe('open');
+    const snapshot=await client.query<{snap:Record<string,unknown>}>(`
+      SELECT report_snapshot AS snap FROM public.daily_closes WHERE branch_id=$1 AND business_date=$2::date`,[ids.branchB,oldBusinessDate]);
     expect(snapshot.rowCount).toBe(1);
+    const oldDetails=snapshot.rows[0].snap.cash_purchase_details as Array<{invoice_number:string}>;
+    expect(oldDetails.some(x=>x.invoice_number===invoice)).toBe(false);
+    const next=await client.query<{d:string}>('SELECT business_date::text AS d FROM public.business_day_state WHERE branch_id=$1',[ids.branchB]);
+    expect(next.rows[0].d).toBe(activeBusinessDate);
+    const live=await client.query<{r:Record<string,unknown>}>('SELECT public._build_day_closing_report($1,$2::date) AS r',[ids.branchB,next.rows[0].d]);
+    const details=live.rows[0].r.cash_purchase_details as Array<{invoice_number:string}>;
+    expect(details.some(x=>x.invoice_number===invoice)).toBe(true);
   });
 });
