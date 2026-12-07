@@ -36,6 +36,7 @@ interface ShiftCloseResult extends RpcResult {
   next_shift_opening_amount?: number | null;
 }
 interface BusinessDayCloseResult extends RpcResult {
+  cutoff_at?: string;
   daily_close_id?: string;
   already_closed?: boolean;
   rolled_over?: boolean;
@@ -380,7 +381,13 @@ export function ShiftsPage() {
           return;
         }
         if (res?.error === 'BUSINESS_DAY_NOT_FINISHED') {
-          show(isAr ? 'وقت نهاية اليوم المالي المحدد لم يأتِ بعد.' : 'The configured business-day end time has not been reached yet.', 'error');
+          const cutoff = res.cutoff_at ? new Date(res.cutoff_at) : null;
+          const cutoffLabel = cutoff && Number.isFinite(cutoff.getTime())
+            ? new Intl.DateTimeFormat(isAr ? 'ar-EG' : 'en-GB', { timeZone: 'Africa/Cairo', dateStyle: 'medium', timeStyle: 'short' }).format(cutoff)
+            : '';
+          show(isAr
+            ? (cutoffLabel ? `لا يمكن إغلاق يوم العمل قبل ${cutoffLabel} بتوقيت القاهرة. يمكنك متابعة العمل حتى الموعد المحدد في إعدادات الفرع.` : 'لا يمكن إغلاق يوم العمل قبل موعد النهاية المحدد في إعدادات الفرع.')
+            : (cutoffLabel ? `The business day cannot close before ${cutoffLabel} Cairo time. Continue working until the branch cutoff.` : 'The business day cannot close before the end time configured for this branch.'), 'error', { action: 'day_close_before_cutoff', branchId: targetBranchId });
           return;
         }
         show(res?.detail || res?.error || t('error'), 'error');
