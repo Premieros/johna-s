@@ -80,14 +80,15 @@ describe.skipIf(skip)('business day boundaries and single shared branch shift', 
     expect(def).toContain("'window_end'");
   });
 
-  it('blocks manual day close while a shift is open but does not require waiting for configured auto-close time', async () => {
+  it('blocks final fixed-time day close before the configured cutoff', async () => {
     const { rows } = await client.query<{ def: string }>(`
       SELECT pg_get_functiondef('public._finalize_day_close(uuid,date,uuid)'::regprocedure) def
     `);
     const def = rows[0].def;
     expect(def).toContain("'OPEN_SHIFTS_REMAIN'");
     expect(def).toContain("'NO_SHIFTS_FOR_DAY'");
-    expect(def).not.toContain("'BUSINESS_DAY_NOT_FINISHED'");
+    expect(def).toContain("'BUSINESS_DAY_NOT_FINISHED'");
+    expect(def).toContain('private.business_day_fixed_cutoff');
   });
 
   it('auto-close uses the configured cutoff instead of the live report end', async () => {
