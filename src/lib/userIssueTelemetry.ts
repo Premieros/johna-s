@@ -110,7 +110,7 @@ export function deriveUserIssueCode(input: unknown): string {
 
 export function classifyUserIssue(input: unknown): UserIssueKind {
   const code = deriveUserIssueCode(input);
-  if (code === 'TRANSACTION_FAILED' || (code === 'CLIENT_ERROR' && !/[\u0600-\u06FF]/.test(extractRawText(input))) || code === 'KITCHEN_STATION_NOT_CONFIGURED') return 'technical';
+  if (code === 'DAY_REPORT_RAW_COST_LOAD_FAILED' || code === 'TRANSACTION_FAILED' || (code === 'CLIENT_ERROR' && !/[\u0600-\u06FF]/.test(extractRawText(input))) || code === 'KITCHEN_STATION_NOT_CONFIGURED') return 'technical';
   if (TECHNICAL_MARKERS.some((marker) => code.includes(marker))) return 'technical';
   if (EXPECTED_CODE_MARKERS.some((marker) => code.includes(marker))) return 'expected';
 
