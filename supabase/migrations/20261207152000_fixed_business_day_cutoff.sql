@@ -1,3 +1,41 @@
+CREATE OR REPLACE FUNCTION private.business_day_fixed_cutoff(
+  p_branch_id uuid,
+  p_business_date date
+)
+RETURNS timestamptz
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path TO 'public','private','pg_temp'
+AS $function$
+DECLARE
+  v_start time := '00:00';
+  v_end time := '00:00';
+BEGIN
+  SELECT
+    COALESCE(bs.business_day_start,'00:00'::time),
+    COALESCE(bs.business_day_end,'00:00'::time)
+  INTO v_start,v_end
+  FROM public.branch_settings bs
+  WHERE bs.branch_id=p_branch_id;
+
+  -- SELECT INTO clears initialized variables when the settings row is absent.
+  v_start:=COALESCE(v_start,'00:00'::time);
+  v_end:=COALESCE(v_end,'00:00'::time);
+
+  RETURN (
+    (
+      p_business_date
+      + CASE WHEN v_end<=v_start THEN 1 ELSE 0 END
+    )::timestamp
+    + v_end
+  ) AT TIME ZONE 'Africa/Cairo';
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION private.business_day_fixed_cutoff(uuid,date) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION private.business_day_fixed_cutoff(uuid,date) TO service_role,postgres;
+
 CREATE OR REPLACE FUNCTION private.current_fixed_business_date(p_branch_id uuid, p_at timestamp with time zone DEFAULT now())
  RETURNS date
  LANGUAGE plpgsql
@@ -13,6 +51,7 @@ BEGIN
   INTO v_start
   FROM public.branch_settings bs
   WHERE bs.branch_id=p_branch_id;
+  v_start:=COALESCE(v_start,'00:00'::time);
 
   v_local:=p_at AT TIME ZONE 'Africa/Cairo';
   v_business_date:=v_local::date;
@@ -77,6 +116,8 @@ BEGIN
   INTO v_start_time,v_mode
   FROM public.branch_settings bs
   WHERE bs.branch_id=p_branch_id;
+  v_mode:=COALESCE(v_mode,'fixed_time');
+  v_start_time:=COALESCE(v_start_time,'00:00'::time);
 
   v_max_date:=private.max_reachable_business_state_date(p_branch_id,now());
 
@@ -236,6 +277,9 @@ BEGIN
   INTO v_mode,v_start_time,v_end_time
   FROM public.branch_settings bs
   WHERE bs.branch_id=p_branch_id;
+  v_mode:=COALESCE(v_mode,'fixed_time');
+  v_start_time:=COALESCE(v_start_time,'00:00'::time);
+  v_end_time:=COALESCE(v_end_time,'00:00'::time);
 
   v_nominal_start := ((p_business_date::timestamp + v_start_time) AT TIME ZONE 'Africa/Cairo');
   v_nominal_next := (((p_business_date+1)::timestamp + v_start_time) AT TIME ZONE 'Africa/Cairo');
