@@ -345,14 +345,14 @@ export function ShiftsPage() {
 
   const printDayReport = async (reportDateOverride?: string) => {
     if (!targetBranchId) { show(t('selectBranchFirst'), 'error'); return; }
-    const reportDate = reportDateOverride || await resolveCurrentBusinessDate();
     try {
+      const reportDate = reportDateOverride || await resolveCurrentBusinessDate();
       const report = await fetchDayClosingReportServer(targetBranchId, reportDate);
       const html = buildA4DayClosingReportHtml(report, currency, lang);
       const w = window.open('', '_blank', 'width=1000,height=850');
       if (w) { w.document.write(html); w.document.close(); }
     } catch (err: unknown) {
-      show(err instanceof Error ? err.message : (isAr ? 'تعذر تحميل تقرير اليوم' : 'Could not load day report'), 'error');
+      show(err instanceof Error ? err.message : (isAr ? 'تعذر تحميل تقرير اليوم' : 'Could not load day report'), 'error', { source: err, operation: 'read', action: 'day_report_read', branchId: targetBranchId });
     }
   };
 
