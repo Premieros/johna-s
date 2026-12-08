@@ -100,7 +100,7 @@ export const PERMISSION_LABELS: Record<Permission, { ar: string; en: string }> =
   'pos.order.drive_thru': { ar: 'طلبات السيارة — إنشاء وإرسال', en: 'Car orders — create and send' },
   'pos.order.delivery': { ar: 'طلبات التوصيل — إنشاء وإرسال', en: 'Delivery orders — create and send' },
   'pos.order.online': { ar: 'طلبات الأونلاين — إنشاء وإرسال', en: 'Online orders — create and send' },
-  'pos.order.staff': { ar: 'طلبات الاستاف — إنشاء وإرسال', en: 'Staff orders — create and send' },
+  'pos.order.staff': { ar: 'طلبات الالموظفين — إنشاء وإرسال', en: 'Staff orders — create and send' },
   'pos.order.edit': { ar: 'تعديل طلب من نقطة البيع', en: 'Edit POS Orders' },
   'pos.payment.take': { ar: 'تحصيل مدفوعات نقطة البيع', en: 'Take POS Payments' },
   'pos.order.split': { ar: 'فصل الطلب', en: 'Split POS Orders' },
