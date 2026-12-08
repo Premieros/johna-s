@@ -1,3 +1,7 @@
+## Employee-only products — 2026-12-08
+
+- Active candidate: `feat/employee-only-products-20261208`; mandatory log `docs/STAFF_ONLY_PRODUCTS_20261208.md`. Owner requests Arabic employee label and products exclusive to employee POS orders. Default regular, no automatic permission grants, no production changes before verification and approval.
+
 # CURRENT WORK PLAN — johna-s — SOURCE OF TRUTH
 
 ## Current active branch — 2026-12-08 — Staff POS order type
