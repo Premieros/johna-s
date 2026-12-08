@@ -380,6 +380,10 @@ const messages: Record<string, { ar: string; en: string }> = {
     ar: 'تعذر العثور على الطاولة. حدّث شاشة الطاولات ثم حاول مرة أخرى.',
     en: 'The table could not be found. Refresh the tables screen and retry.',
   },
+  STAFF_ORDER_TABLE_FORBIDDEN: {
+    ar: 'طلبات الاستاف لا ترتبط بطاولة. اختر الاستاف كطلب مباشر دون تحديد طاولة.',
+    en: 'Staff orders cannot be linked to a table. Start Staff as a direct order without selecting a table.',
+  },
   BRANCH_REQUIRED: {
     ar: 'اختر الفرع أولًا ثم أعد المحاولة.',
     en: 'Select a branch first, then retry.',
