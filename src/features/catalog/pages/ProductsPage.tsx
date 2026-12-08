@@ -69,7 +69,7 @@ export function ProductsPage() {
 
   const [form, setForm] = useState({
     name: '', name_en: '', barcode: '', sku: '', category_id: '', description: '',
-    cost_price: 0, sale_price: 0, wholesale_price: 0, image_url: '', image_position_x: 0, image_position_y: 0, image_zoom: 1, is_active: true, low_stock_threshold: 5, min_stock: 0, max_stock: 0, reorder_point: 0, product_type: 'ready' as 'ready' | 'manufactured',
+    cost_price: 0, sale_price: 0, wholesale_price: 0, image_url: '', image_position_x: 0, image_position_y: 0, image_zoom: 1, is_active: true, staff_only: false, low_stock_threshold: 5, min_stock: 0, max_stock: 0, reorder_point: 0, product_type: 'ready' as 'ready' | 'manufactured',
     branch_id: '',
   });
   const [units, setUnits] = useState<ProductUnit[]>([]);
@@ -118,7 +118,7 @@ export function ProductsPage() {
   const openEdit = async (p: Product) => {
     const stockComponentsPromise = loadStockComponents();
     setEditing(p);
-    setForm({ name: p.name, name_en: p.name_en || '', barcode: p.barcode || '', sku: p.sku || '', category_id: p.category_id || '', description: p.description || '', cost_price: p.cost_price, sale_price: p.sale_price, wholesale_price: p.wholesale_price, image_url: p.image_url || '', image_position_x: Number(p.image_position_x) || 0, image_position_y: Number(p.image_position_y) || 0, image_zoom: Number(p.image_zoom) || 1, is_active: p.is_active, low_stock_threshold: p.low_stock_threshold, min_stock: p.min_stock ?? 0, max_stock: p.max_stock ?? 0, reorder_point: p.reorder_point ?? 0, product_type: p.product_type || 'ready', branch_id: p.branch_id || branchFilter || '' });
+    setForm({ name: p.name, name_en: p.name_en || '', barcode: p.barcode || '', sku: p.sku || '', category_id: p.category_id || '', description: p.description || '', cost_price: p.cost_price, sale_price: p.sale_price, wholesale_price: p.wholesale_price, image_url: p.image_url || '', image_position_x: Number(p.image_position_x) || 0, image_position_y: Number(p.image_position_y) || 0, image_zoom: Number(p.image_zoom) || 1, is_active: p.is_active, staff_only: Boolean(p.staff_only), low_stock_threshold: p.low_stock_threshold, min_stock: p.min_stock ?? 0, max_stock: p.max_stock ?? 0, reorder_point: p.reorder_point ?? 0, product_type: p.product_type || 'ready', branch_id: p.branch_id || branchFilter || '' });
     const effectiveProductBranch = p.branch_id || branchFilter || '';
     const editorData = await loadProductEditorData({ productId: p.id, branchId: effectiveProductBranch });
     setUnits(editorData.units.length ? editorData.units : [{ id: '', product_id: p.id, unit_name: 'piece', unit_name_en: 'piece', conversion_factor: 1, sale_price: p.sale_price, cost_price: p.cost_price, barcode: p.barcode || '', is_base: true, created_at: '' }]);
@@ -206,6 +206,7 @@ export function ProductsPage() {
         p_reorder_point: payload.reorder_point,
         p_product_type: payload.product_type,
         p_is_active: payload.is_active,
+        p_staff_only: payload.staff_only,
         p_units: unitPayload.length > 0 ? unitPayload : null,
       });
       if (error || !data || data.success === false) { show(error?.message || data?.error || 'error', 'error'); return; }
@@ -346,6 +347,7 @@ export function ProductsPage() {
 
   const columns: Column<Product>[] = [
     { key: 'name', header: t('productName'), render: (p) => <div className="flex items-center gap-2"><div className="w-9 h-9 rounded-lg bg-ui-page-alt flex items-center justify-center flex-shrink-0">{p.image_url ? <ProductImage src={p.image_url} name={p.name} category={productCategoryName(p)} className="h-full w-full rounded-lg bg-white" imgClassName="h-full w-full rounded-lg bg-white object-contain p-0.5" positionX={p.image_position_x} positionY={p.image_position_y} zoom={p.image_zoom} /> : <BarcodeIcon className="w-4 h-4 text-ui-subtle" />}</div><div><p className="font-medium text-ui-text">{p.name}</p><p className="text-xs text-ui-subtle">{p.barcode || '-'}</p></div>{p.product_type === 'manufactured' && <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400">{t('manufactured')}</span>}</div> },
+    { key: 'staff_only', header: lang === 'ar' ? 'الإتاحة' : 'Availability', render: (p) => p.staff_only ? (lang === 'ar' ? 'للموظفين فقط' : 'Employees only') : (lang === 'ar' ? 'عادي' : 'Regular') },
     { key: 'category', header: t('category'), render: (p) => productCategoryName(p) || '-' },
     { key: 'branch', header: t('branch'), render: (p) => <BranchBadge name={branchLabel(p.branch_id)} /> },
     { key: 'cost_price', header: lang === 'ar' ? 'تكلفة الوحدة الحالية' : 'Current unit cost', render: (p) => currentCosts[p.id] === undefined ? '—' : currentCosts[p.id] === null ? (lang === 'ar' ? 'غير مكتملة' : 'Incomplete') : formatFinancialCurrency(currentCosts[p.id]!, currency, lang) },
@@ -398,6 +400,7 @@ export function ProductsPage() {
               )}
             </div>
             <Input label={lang === 'ar' ? 'تكلفة مرجعية يدوية' : 'Manual reference cost'} type="number" step="0.01" value={form.cost_price || ''} onChange={(e) => setForm({ ...form, cost_price: parseFloat(e.target.value) || 0 })} />
+            <Select label={lang === 'ar' ? 'إتاحة الصنف في نقطة البيع' : 'POS product availability'} value={form.staff_only ? 'staff' : 'regular'} onChange={(e) => setForm({ ...form, staff_only: e.target.value === 'staff' })}><option value="regular">{lang === 'ar' ? 'صنف عادي' : 'Regular product'}</option><option value="staff">{lang === 'ar' ? 'للموظفين فقط' : 'Employees only'}</option></Select>
             <Input label={t('salePrice')} type="number" step="0.01" value={form.sale_price || ''} onChange={(e) => setForm({ ...form, sale_price: parseFloat(e.target.value) || 0 })} />
             <Input label={t('wholesalePrice')} type="number" step="0.01" value={form.wholesale_price || ''} onChange={(e) => setForm({ ...form, wholesale_price: parseFloat(e.target.value) || 0 })} />
             <Input label={t('lowStockThreshold')} type="number" value={form.low_stock_threshold || ''} onChange={(e) => setForm({ ...form, low_stock_threshold: parseInt(e.target.value) || 0 })} />
