@@ -47,6 +47,7 @@ export function ProductSetupWizardPage() {
     sale_price: 0,
     wholesale_price: 0,
     is_active: true,
+    staff_only: false,
   });
   const [manufacturedComponents, setManufacturedComponents] = useState<ManufacturedComponent[]>([]);
   const [rawComponents, setRawComponents] = useState<RawComponent[]>([]);
@@ -174,6 +175,7 @@ export function ProductSetupWizardPage() {
         p_sale_price: Number(form.sale_price) || 0,
         p_wholesale_price: Number(form.wholesale_price) || 0,
         p_is_active: form.is_active,
+        p_staff_only: form.staff_only,
         p_product_type: derivedProductType,
         p_unit_links: manufacturedComponents.length > 0
           ? manufacturedComponents.map((row) => ({ unit_id: row.unit_id, quantity: Number(row.quantity) }))
