@@ -492,6 +492,15 @@ test.describe('POS action-level', () => {
     await expect(page.getByTestId('pos-action-send-kitchen')).toBeVisible();
   });
 
+  test('staff shortcut creates and sends a distinct no-table order', async ({ page }) => {
+    await expect(page.getByTestId('pos-tables-start-staff')).toBeVisible();
+    await page.getByTestId('pos-tables-start-staff').click();
+    await addProduct(page);
+    await page.getByTestId('pos-action-send-kitchen').click();
+    await expect.poll(() => rpcCalls.includes('send_to_kitchen'), { timeout: 10000 }).toBe(true);
+    expect(rpcPayloads.create_order?.[0]).toMatchObject({ p_order_type: 'staff', p_table_id: null });
+  });
+
   test('complete sale executes kitchen send, payment confirmation, and idempotent sale RPC', async ({ page }) => {
     await page.getByTestId('pos-start-quick-order').click();
     await addProduct(page);
@@ -536,7 +545,7 @@ test.describe('POS action-level', () => {
         const table = document.querySelector('[data-testid="pos-table-grid"]')!.firstElementChild!.getBoundingClientRect();
         const actions = [...document.querySelectorAll('[data-testid="pos-tables-landing-actions"] button')].map(el => el.getBoundingClientRect());
         return { offset: grid.top - header.top, tableWidth: table.width, tableHeight: table.height,
-          actionHeights: actions.map(r => r.height), actionTops: actions.map(r => r.top),
+          actionHeights: actions.map(r => r.height), actionWidths: actions.map(r => r.width), actionTops: actions.map(r => r.top),
           viewport: window.innerWidth, scroll: document.documentElement.scrollWidth };
       });
       console.info('PHONE_TABLE_GEOMETRY', width, JSON.stringify(geometry));
@@ -544,7 +553,9 @@ test.describe('POS action-level', () => {
       expect(geometry.tableWidth).toBeGreaterThanOrEqual(130);
       expect(geometry.tableHeight).toBeGreaterThanOrEqual(132);
       expect(new Set(geometry.actionTops).size).toBe(1);
+      expect(geometry.actionHeights).toHaveLength(6);
       expect(geometry.actionHeights.every(h => h >= 44)).toBe(true);
+      expect(geometry.actionWidths.every(w => w >= 44)).toBe(true);
       expect(geometry.scroll).toBeLessThanOrEqual(geometry.viewport + 1);
       await expect(page.getByTestId('pos-table-picker-search')).toHaveCSS('height', '40px');
     }
