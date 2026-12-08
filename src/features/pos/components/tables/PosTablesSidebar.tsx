@@ -265,7 +265,10 @@ export function PosTablesSidebar(props: PosTablesSidebarProps) {
               <button
                 type="button"
                 data-testid="pos-tables-start-staff"
-                onClick={onStartStaff}
+                onClick={() => {
+                  onStartStaff();
+                  setFlowStarted(true);
+                }}
                 className="flex h-11 flex-col items-center justify-center gap-0.5 rounded-xl border border-ui-border bg-ui-page px-1 text-[10px] leading-tight font-black text-ui-text transition hover:border-ui-primary hover:text-ui-primary active:scale-[0.98] sm:flex-row sm:gap-2 sm:px-3 sm:text-xs sm:leading-4"
               >
                 <ShoppingBag className="h-4 w-4" />
