@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 const read = (path: string) => readFileSync(resolve(process.cwd(), path), 'utf8');
 
 const migration = read('supabase/migrations/20260912140000_catalog_create_contract.sql');
+const staffMigration = read('supabase/migrations/20261208103000_staff_only_products.sql');
 const rawMaterialsPage = read('src/features/manufacturing/pages/RawMaterialsPage.tsx');
 const wizard = read('src/features/catalog/pages/ProductSetupWizardPage.tsx');
 const productsPage = read('src/features/catalog/pages/ProductsPage.tsx');
@@ -97,6 +98,7 @@ describe('catalog create contract (PR3 6A)', () => {
       'reorder_point',
       'sale_price',
       'sku',
+      'staff_only',
       'unit_links',
       'units',
       'wholesale_price',
@@ -112,6 +114,16 @@ describe('catalog create contract (PR3 6A)', () => {
       'name',
       'unit_id',
     ]);
+  });
+
+  it('preserves the employee-only flag in the actual create RPC and both product editors', () => {
+    expect(staffMigration).toContain('p_staff_only boolean DEFAULT false');
+    expect(staffMigration).toContain('COALESCE(p_staff_only,false)');
+    expect(staffMigration).toContain("public.can_permission('products.create')");
+    expect(staffMigration).toContain('user_may_access_branch(p_branch_id)');
+    expect(staffMigration).toMatch(/REVOKE ALL ON FUNCTION public\.create_product\([^\n]+\) FROM PUBLIC,anon;/);
+    expect(wizard).toContain('p_staff_only: form.staff_only');
+    expect(productsPage).toContain('p_staff_only: payload.staff_only');
   });
 
   it('keeps the permission names authoritative in permissionDefs', () => {
