@@ -50,7 +50,7 @@ const permissionLabels: Record<string, { ar: string; en: string }> = {
   'pos.order.type': { ar: 'إنشاء وإرسال نوع الطلب المحدد', en: 'Create and send this order type' },
   'pos.order.dine_in': { ar: 'طلبات الطاولات', en: 'Table orders' },
   'pos.order.takeaway': { ar: 'الطلبات السريعة', en: 'Quick orders' },
-  'pos.order.staff': { ar: 'إنشاء وإرسال طلبات الاستاف', en: 'Create and send staff orders' },
+  'pos.order.staff': { ar: 'إنشاء وإرسال طلبات الالموظفين', en: 'Create and send staff orders' },
   'pos.order.drive_thru': { ar: 'طلبات السيارة', en: 'Car orders' },
   'pos.order.delivery': { ar: 'طلبات التوصيل', en: 'Delivery orders' },
   'pos.order.edit': { ar: 'تعديل الطلبات', en: 'Edit orders' },
@@ -381,7 +381,7 @@ const messages: Record<string, { ar: string; en: string }> = {
     en: 'The table could not be found. Refresh the tables screen and retry.',
   },
   STAFF_ORDER_TABLE_FORBIDDEN: {
-    ar: 'طلبات الاستاف لا ترتبط بطاولة. اختر الاستاف كطلب مباشر دون تحديد طاولة.',
+    ar: 'طلبات الالموظفين لا ترتبط بطاولة. اختر الالموظفين كطلب مباشر دون تحديد طاولة.',
     en: 'Staff orders cannot be linked to a table. Start Staff as a direct order without selecting a table.',
   },
   BRANCH_REQUIRED: {
