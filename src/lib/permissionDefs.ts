@@ -12,7 +12,7 @@ export type { Role };
  */
 export type Permission =
   | 'dashboard.view' | 'history.unlimited'
-  | 'pos.view' | 'pos.order.dine_in' | 'pos.order.takeaway' | 'pos.order.drive_thru' | 'pos.order.delivery' | 'pos.order.online' | 'pos.order.edit' | 'pos.payment.take'
+  | 'pos.view' | 'pos.order.dine_in' | 'pos.order.takeaway' | 'pos.order.drive_thru' | 'pos.order.delivery' | 'pos.order.online' | 'pos.order.staff' | 'pos.order.edit' | 'pos.payment.take'
   | 'pos.order.split' | 'pos.order.transfer' | 'pos.receipt.print'
   | 'pos.print_recovery' | 'pos.discount' | 'pos.change_price' | 'pos.reprint'
   | 'pos.hold' | 'pos.kds_view' | 'pos.kds_update' | 'pos.print_kitchen'
@@ -58,7 +58,7 @@ export type Permission =
 
 export const ALL_PERMISSIONS: Permission[] = [
   'dashboard.view', 'history.unlimited',
-  'pos.view', 'pos.order.dine_in', 'pos.order.takeaway', 'pos.order.drive_thru', 'pos.order.delivery', 'pos.order.online', 'pos.order.edit', 'pos.payment.take',
+  'pos.view', 'pos.order.dine_in', 'pos.order.takeaway', 'pos.order.drive_thru', 'pos.order.delivery', 'pos.order.online', 'pos.order.staff', 'pos.order.edit', 'pos.payment.take',
   'pos.order.split', 'pos.order.transfer', 'pos.receipt.print',
   'pos.print_recovery', 'pos.discount', 'pos.change_price', 'pos.reprint', 'pos.hold',
   'pos.kds_view', 'pos.kds_update', 'pos.print_kitchen', 'pos.void', 'pos.cancel_order', 'pos.change_branch',
@@ -100,6 +100,7 @@ export const PERMISSION_LABELS: Record<Permission, { ar: string; en: string }> =
   'pos.order.drive_thru': { ar: 'طلبات السيارة — إنشاء وإرسال', en: 'Car orders — create and send' },
   'pos.order.delivery': { ar: 'طلبات التوصيل — إنشاء وإرسال', en: 'Delivery orders — create and send' },
   'pos.order.online': { ar: 'طلبات الأونلاين — إنشاء وإرسال', en: 'Online orders — create and send' },
+  'pos.order.staff': { ar: 'طلبات الاستاف — إنشاء وإرسال', en: 'Staff orders — create and send' },
   'pos.order.edit': { ar: 'تعديل طلب من نقطة البيع', en: 'Edit POS Orders' },
   'pos.payment.take': { ar: 'تحصيل مدفوعات نقطة البيع', en: 'Take POS Payments' },
   'pos.order.split': { ar: 'فصل الطلب', en: 'Split POS Orders' },
@@ -228,7 +229,7 @@ export interface PermissionGroup {
 export const PERMISSION_GROUPS: PermissionGroup[] = [
   { key: 'dashboard', ar: 'لوحة التحكم', en: 'Dashboard', permissions: ['dashboard.view'] },
   { key: 'data_access', ar: 'نطاق البيانات التاريخية', en: 'Historical Data Access', permissions: ['history.unlimited'] },
-  { key: 'pos', ar: 'نقطة البيع', en: 'POS', permissions: ['pos.view', 'pos.order.dine_in', 'pos.order.takeaway', 'pos.order.drive_thru', 'pos.order.delivery', 'pos.order.online', 'pos.order.edit', 'pos.payment.take', 'pos.order.split', 'pos.order.transfer', 'pos.receipt.print', 'pos.print_recovery', 'pos.discount', 'pos.change_price', 'pos.reprint', 'pos.hold', 'pos.kds_view', 'pos.kds_update', 'pos.print_kitchen', 'pos.void', 'pos.cancel_order', 'pos.change_branch', 'floor_plan.view', 'floor_plan.manage'] },
+  { key: 'pos', ar: 'نقطة البيع', en: 'POS', permissions: ['pos.view', 'pos.order.dine_in', 'pos.order.takeaway', 'pos.order.drive_thru', 'pos.order.delivery', 'pos.order.online', 'pos.order.staff', 'pos.order.edit', 'pos.payment.take', 'pos.order.split', 'pos.order.transfer', 'pos.receipt.print', 'pos.print_recovery', 'pos.discount', 'pos.change_price', 'pos.reprint', 'pos.hold', 'pos.kds_view', 'pos.kds_update', 'pos.print_kitchen', 'pos.void', 'pos.cancel_order', 'pos.change_branch', 'floor_plan.view', 'floor_plan.manage'] },
   { key: 'products', ar: 'المنتجات', en: 'Products', permissions: ['products.view', 'products.create', 'products.edit', 'products.delete', 'products.modifiers.manage', 'products.print', 'products.export', 'products.import'] },
   { key: 'categories', ar: 'الأصناف', en: 'Categories', permissions: ['categories.view', 'categories.manage'] },
   { key: 'components', ar: 'المكونات', en: 'Components', permissions: ['components.view', 'components.manage'] },
