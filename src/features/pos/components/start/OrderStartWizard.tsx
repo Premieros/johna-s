@@ -104,7 +104,7 @@ export function OrderStartWizard({
         </div>
 
         {step === 'type' && (
-          <div data-testid="pos-landing-actions" className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <div data-testid="pos-landing-actions" className={`mt-3 grid grid-cols-2 gap-2 ${can('pos.order.staff') ? 'sm:grid-cols-6' : 'sm:grid-cols-5'}`}>
             <button
               type="button"
               data-testid="pos-start-quick"
@@ -115,6 +115,17 @@ export function OrderStartWizard({
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-ui-primary-soft text-ui-accent"><Zap className="h-5 w-5" /></span>
               <span><span className="block text-sm font-black text-ui-text">{isAr ? 'طلب سريع' : 'Quick order'}</span><span className="text-[10px] font-bold text-ui-subtle">{isAr ? 'تيك أواي مباشر' : 'Takeaway'}</span></span>
             </button>
+            {can('pos.order.staff') && (
+              <button
+                type="button"
+                data-testid="pos-start-staff"
+                onClick={() => startOrder({ orderType: 'staff' })}
+                className="flex min-h-16 items-center gap-3 rounded-2xl border border-ui-border bg-ui-surface-raised px-4 text-start shadow-ui-xs transition hover:border-ui-primary hover:bg-ui-primary-soft active:scale-[.98]"
+              >
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-ui-info/10 text-ui-info"><Zap className="h-5 w-5" /></span>
+                <span><span className="block text-sm font-black text-ui-text">{t('staffOrder')}</span><span className="text-[10px] font-bold text-ui-subtle">{isAr ? 'طلب موظفين مباشر' : 'Direct staff order'}</span></span>
+              </button>
+            )}
             <button
               type="button"
               data-testid="pos-start-delivery"

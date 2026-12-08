@@ -282,6 +282,7 @@ export async function fetchShiftClosingDetails(shiftId: string, branchId?: strin
   const orderTypeLabelMap: Record<string, string> = {
     dine_in: 'صالة (Dine-in)',
     takeaway: 'سفري / تيك أواي (Takeaway)',
+    staff: 'استاف (Staff)',
     delivery: 'توصيل (Delivery)',
     drive_thru: 'خدمة السيارات (Drive-thru)',
   };

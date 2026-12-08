@@ -76,6 +76,7 @@ export const V2_MODULES: V2ModuleDefinition[] = [
     backend: ['orders', 'order_items', 'order_kitchen_sends', 'sales', 'sale_items', 'shifts'],
     actions: [
       { key: 'dine_in_orders', labelAr: 'طلبات الطاولات', labelEn: 'Table orders', permission: 'pos.order.dine_in', backend: ['create_order', 'send_to_kitchen'] },
+      { key: 'staff_orders', labelAr: 'طلبات الاستاف', labelEn: 'Staff orders', permission: 'pos.order.staff', backend: ['create_order', 'send_to_kitchen'] },
       { key: 'takeaway_orders', labelAr: 'الطلبات السريعة', labelEn: 'Quick orders', permission: 'pos.order.takeaway', backend: ['create_order', 'send_to_kitchen'] },
       { key: 'drive_thru_orders', labelAr: 'طلبات السيارة', labelEn: 'Car orders', permission: 'pos.order.drive_thru', backend: ['create_order', 'send_to_kitchen'] },
       { key: 'delivery_orders', labelAr: 'طلبات التوصيل', labelEn: 'Delivery orders', permission: 'pos.order.delivery', backend: ['create_order', 'send_to_kitchen'] },

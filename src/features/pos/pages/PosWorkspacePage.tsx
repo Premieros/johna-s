@@ -869,6 +869,7 @@ export function PosWorkspacePage() {
               setPanel(null);
               setMobileOrderOpen(false);
             } : undefined}
+            onStartStaff={perms.canOperateType('staff', null) ? () => handleStartOrder({ orderType: 'staff' }) : undefined}
             onStartOnline={perms.canOperateType('online', null) ? () => {
               window.dispatchEvent(new Event('pos:order-flow-started'));
               handleStartOrder({ orderType: 'online' });

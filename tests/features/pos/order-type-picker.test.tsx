@@ -1,6 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { OrderTypePicker } from '@/features/pos/components/start/OrderTypePicker';
+
+const grants = vi.hoisted(() => new Set<string>());
+vi.mock('@/lib/permissions', () => ({useCan: () => (permission: string) => grants.has(permission)}));
+beforeEach(() => grants.clear());
 
 vi.mock('@/context/LanguageContext', () => ({
   useLanguage: () => ({
@@ -26,6 +30,18 @@ describe('POS OrderTypePicker action contract', () => {
       fireEvent.click(button);
       expect(onSelect).toHaveBeenLastCalledWith(type);
     }
+  });
+
+  it('hides Staff unless the explicit capability is granted', () => {
+    const onSelect = vi.fn();
+    const onActiveOrders = vi.fn();
+    grants.add('pos.order.takeaway');
+    const view = render(<OrderTypePicker onSelect={onSelect} onActiveOrders={onActiveOrders} />);
+    expect(screen.queryByTestId('pos-order-type-staff')).not.toBeInTheDocument();
+    grants.add('pos.order.staff');
+    view.rerender(<OrderTypePicker onSelect={onSelect} onActiveOrders={onActiveOrders} />);
+    fireEvent.click(screen.getByTestId('pos-order-type-staff'));
+    expect(onSelect).toHaveBeenCalledWith('staff');
   });
 
   it('keeps Active Orders as a distinct action', () => {

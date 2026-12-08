@@ -1290,7 +1290,7 @@ export function ReportsPage({ controlledReportType, onReportTypeChange, workspac
   const reportMobilePrimaryColumns = columns.slice(0, 4);
   const reportMobileSecondaryColumns = columns.slice(4);
   const allDefault = lang === 'ar' ? 'الكل' : 'All';
-  const orderTypeLabels: Record<string, string> = { dine_in: t('dineIn'), takeaway: t('takeaway'), delivery: t('delivery'), drive_thru: t('driveThru') };
+  const orderTypeLabels: Record<string, string> = { dine_in: t('dineIn'), takeaway: t('takeaway'), staff: t('staffOrder'), delivery: t('delivery'), drive_thru: t('driveThru') };
   const paymentMethodLabels: Record<string, string> = { cash: t('cash'), card: t('card'), transfer: t('transfer'), credit: t('credit'), split: lang === 'ar' ? 'دفع مقسم' : 'Split payment' };
   const statusLabels: Record<string, string> = {
     completed: t('statusCompleted'), returned: lang === 'ar' ? 'مرتجع' : 'Returned', refunded: t('refunded'),

@@ -126,7 +126,7 @@ export const DATE_DRIVEN_REPORTS = new Set<ReportType>([
   'cashier_performance', 'returns', 'production_waste', 'raw_material_consumption', 'raw_material_financial', 'sales_component_reconciliation', 'daily_closing_range', 'financial_reconciliation',
 ]);
 
-export const ORDER_TYPE_OPTIONS: readonly string[] = ['dine_in', 'takeaway', 'delivery', 'drive_thru'];
+export const ORDER_TYPE_OPTIONS: readonly string[] = ['dine_in', 'takeaway', 'delivery', 'drive_thru', 'staff'];
 export const PAYMENT_METHOD_OPTIONS: readonly string[] = ['cash', 'card', 'transfer', 'credit'];
 
 // `returned` is the persisted state used by the current return workflow.

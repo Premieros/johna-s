@@ -231,7 +231,7 @@ export function CurrentOrderPanel({
             <OrderTypePill type={orderType} />
           ) : (
             <div className="flex items-center gap-1 rounded-xl bg-ui-page-alt p-1">
-              {ORDER_TYPES.map((type) => (
+              {ORDER_TYPES.filter(type => type !== 'staff' || perms.canOperateType('staff', null)).map((type) => (
                 <button
                   key={type}
                   type="button"
