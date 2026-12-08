@@ -11,6 +11,7 @@ export interface Category {
 }
 
 export interface Product {
+  staff_only?: boolean;
   id: string;
   name: string;
   name_en: string | null;

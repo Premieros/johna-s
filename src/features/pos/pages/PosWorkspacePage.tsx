@@ -174,6 +174,7 @@ export function PosWorkspacePage() {
     stockMap: EMPTY_POS_STOCK_MAP,
     onlineMarkupPercent,
   });
+  const visibleProducts = useMemo(() => products.filter((product) => !product.staff_only || (pos.orderType === 'staff' && perms.canOperateType('staff', null))), [products, pos.orderType, perms]);
   const canModifyCurrentOrder = pos.activeOrderId ? perms.canEditOrder : perms.canOperateType(pos.orderType, pos.tableId);
 
   useEffect(() => {
@@ -941,7 +942,7 @@ export function PosWorkspacePage() {
             <ProductBrowser
               branchId={effectiveBranch || null}
               userId={user?.id || null}
-              products={products}
+              products={visibleProducts}
               categories={categories}
               search={search}
               selectedCategory={selectedCategory}

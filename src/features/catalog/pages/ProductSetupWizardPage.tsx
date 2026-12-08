@@ -47,6 +47,7 @@ export function ProductSetupWizardPage() {
     sale_price: 0,
     wholesale_price: 0,
     is_active: true,
+    staff_only: false,
   });
   const [manufacturedComponents, setManufacturedComponents] = useState<ManufacturedComponent[]>([]);
   const [rawComponents, setRawComponents] = useState<RawComponent[]>([]);
@@ -174,6 +175,7 @@ export function ProductSetupWizardPage() {
         p_sale_price: Number(form.sale_price) || 0,
         p_wholesale_price: Number(form.wholesale_price) || 0,
         p_is_active: form.is_active,
+        p_staff_only: form.staff_only,
         p_product_type: derivedProductType,
         p_unit_links: manufacturedComponents.length > 0
           ? manufacturedComponents.map((row) => ({ unit_id: row.unit_id, quantity: Number(row.quantity) }))
@@ -258,6 +260,7 @@ export function ProductSetupWizardPage() {
               </Select>
             )}
             <Input label={t('costPrice')} type="number" step="0.01" value={form.cost_price || ''} onChange={(event) => setForm({ ...form, cost_price: Number(event.target.value) || 0 })} />
+            <Select label={isAr ? 'إتاحة الصنف في نقطة البيع' : 'POS product availability'} value={form.staff_only ? 'staff' : 'regular'} onChange={(event) => setForm({ ...form, staff_only: event.target.value === 'staff' })}><option value="regular">{isAr ? 'صنف عادي' : 'Regular product'}</option><option value="staff">{isAr ? 'للموظفين فقط' : 'Employees only'}</option></Select>
             <Input label={t('salePrice')} type="number" step="0.01" value={form.sale_price || ''} onChange={(event) => setForm({ ...form, sale_price: Number(event.target.value) || 0 })} />
             <Input label={t('wholesalePrice')} type="number" step="0.01" value={form.wholesale_price || ''} onChange={(event) => setForm({ ...form, wholesale_price: Number(event.target.value) || 0 })} />
           </div>

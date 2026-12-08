@@ -139,7 +139,7 @@ export const translations = {
     takeaway: 'طلبات خارجية',
     delivery: 'توصيل',
     onlineOrder: 'أونلاين',
-    staffOrder: 'استاف',
+    staffOrder: 'الموظفين',
     driveThru: 'الطلب من السيارة',
     holdOrder: 'تعليق الطلب',
     openOrder: 'فتح طلب',

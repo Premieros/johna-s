@@ -199,6 +199,7 @@
         "reorder_point",
         "sale_price",
         "sku",
+        "staff_only",
         "unit_links",
         "units",
         "wholesale_price"

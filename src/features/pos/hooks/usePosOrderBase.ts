@@ -241,6 +241,10 @@ export function usePosOrder(input: UsePosOrderInput) {
     unitPrice?: number,
     itemNote?: string,
   ) => {
+    if (product.staff_only && (orderType !== 'staff' || !perms.canOperateType('staff', null))) {
+      show(isAr ? 'هذا الصنف مخصص لطلبات الموظفين فقط.' : 'This product is reserved for employee orders.', 'error');
+      return;
+    }
     // POS does not preflight stock; the server kitchen/sale RPC owns deduction.
     const incoming: CartItem = {
       product,
@@ -267,7 +271,7 @@ export function usePosOrder(input: UsePosOrderInput) {
       }
       return [...prev, incoming];
     });
-  }, [setCart, priceForOrder]);
+  }, [setCart, priceForOrder, orderType, perms, show, isAr]);
 
   const updateQty = useCallback((lineKey: string, delta: number) => {
     const target = cart.find((i) => cartLineKey(i) === lineKey);
@@ -328,6 +332,10 @@ export function usePosOrder(input: UsePosOrderInput) {
 
   const switchOrderType = useCallback(async (ot: OrderType) => {
     if (ot === orderType) return;
+    if (ot !== 'staff' && cart.some((item) => item.product.staff_only)) {
+      show(isAr ? 'أزل أصناف الموظفين قبل تغيير نوع الطلب.' : 'Remove employee-only products before changing order type.', 'error');
+      return;
+    }
     if (!perms.canOperateType(ot, ot === 'dine_in' ? tableId : null)) {
       show(isAr ? 'لا تملك صلاحية هذا النوع من الطلبات.' : 'You do not have permission for this order type.', 'error');
       return;
@@ -359,7 +367,7 @@ export function usePosOrder(input: UsePosOrderInput) {
       setActiveTable(null);
     }
     setOrderType(ot);
-  }, [perms, orderType, activeOrderNumber, tableId, activeTable, cart.length, show, t, isAr]);
+  }, [perms, orderType, activeOrderNumber, tableId, activeTable, cart, show, t, isAr]);
 
   const performDetach = useCallback(async () => {
     if (activeOrderId) {

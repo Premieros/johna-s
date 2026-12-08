@@ -388,7 +388,7 @@ function kitchenOrderTypeLabel(value: unknown, isAr: boolean): string {
   const labels: Record<string, [string, string]> = {
     dine_in: ['داخل الصالة', 'Dine In'],
     takeaway: ['تيك أواي', 'Take Away'],
-    staff: ['استاف', 'Staff'],
+    staff: ['الموظفين', 'Staff'],
     take_away: ['تيك أواي', 'Take Away'],
     drive_thru: ['درايف ثرو', 'Drive Thru'],
     delivery: ['توصيل', 'Delivery'],

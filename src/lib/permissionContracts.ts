@@ -228,7 +228,7 @@ const EFFECTS: Partial<Record<Permission, { ar: string; en: string; notesAr?: st
     notesEn: 'No other order types, editing, payment, discount or receipt permission. Kitchen and bar tickets are part of dispatch.',
   },
   'pos.order.staff': {
-    ar: 'عرض زر الاستاف وإنشاء وإرسال طلبات الاستاف دون طاولة.',
+    ar: 'عرض زر الالموظفين وإنشاء وإرسال طلبات الالموظفين دون طاولة.',
     en: 'Show Staff and create and send staff orders without a table.',
     notesAr: 'لا تمنح خصمًا أو دفعًا أو تعديلًا أو نوع طلب آخر تلقائيًا.',
     notesEn: 'Does not grant discounts, payment, editing, or other order types.',
