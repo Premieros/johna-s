@@ -52,7 +52,9 @@ BEGIN
 END;
 $fn$;
 REVOKE ALL ON FUNCTION private.guard_staff_order_creation() FROM PUBLIC,anon,authenticated;
-CREATE TRIGGER trg_staff_order_creation
+-- PostgreSQL fires same-kind triggers in name order. Run the specific Staff
+-- rejection before the generic POS permission trigger so its code is actionable.
+CREATE TRIGGER a00_staff_order_creation
   BEFORE INSERT OR UPDATE OF order_type,table_id ON public.orders
   FOR EACH ROW EXECUTE FUNCTION private.guard_staff_order_creation();
 
