@@ -50,6 +50,7 @@ const permissionLabels: Record<string, { ar: string; en: string }> = {
   'pos.order.type': { ar: 'إنشاء وإرسال نوع الطلب المحدد', en: 'Create and send this order type' },
   'pos.order.dine_in': { ar: 'طلبات الطاولات', en: 'Table orders' },
   'pos.order.takeaway': { ar: 'الطلبات السريعة', en: 'Quick orders' },
+  'pos.order.staff': { ar: 'إنشاء وإرسال طلبات الاستاف', en: 'Create and send staff orders' },
   'pos.order.drive_thru': { ar: 'طلبات السيارة', en: 'Car orders' },
   'pos.order.delivery': { ar: 'طلبات التوصيل', en: 'Delivery orders' },
   'pos.order.edit': { ar: 'تعديل الطلبات', en: 'Edit orders' },
