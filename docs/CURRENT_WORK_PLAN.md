@@ -1,7 +1,7 @@
 # CURRENT WORK PLAN — johna-s — SOURCE OF TRUTH
 
 ## Current active branch — 2026-12-08 — Staff POS order type
-- Active candidate: `feat/pos-staff-orders-20261208`; mandatory log `docs/STAFF_POS_ORDERS_20261208.md`. Add distinct staff type and permission; no automatic role grants, pricing changes or production writes. Prior day-close PR #683 is separate and not merged by this feature. Exact-head Full Verify required before release.
+- Active candidate: `fix/day-report-error-clarity-20261207`; mandatory log `docs/STAFF_POS_ORDERS_20261208.md`. Add distinct staff type and permission; no automatic role grants, pricing changes or production writes. Staff is consolidated into PR #683 with the business-day repair; PR #684 merged into this candidate branch only. Exact-head Full Verify required before release.
 
 
 ## Current active branch — 2026-11-17 — organization module security coverage phase 2
