@@ -736,9 +736,18 @@
   }
 
   [data-testid="pos-tables-landing-actions"] {
-    /* Five direct order shortcuts, including Online, stay on one phone row. */
+    /* Keep all authorized direct order shortcuts on one phone row. */
     grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
     gap: 0.25rem !important;
+  }
+
+  [data-testid="pos-tables-landing-actions"][data-staff-enabled="true"] {
+    grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+  }
+
+  [data-testid="pos-tables-landing-actions"][data-staff-enabled="true"] > button {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   [data-testid="pos-tables-landing-actions"] > button {
