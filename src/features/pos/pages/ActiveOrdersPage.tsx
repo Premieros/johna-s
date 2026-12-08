@@ -407,7 +407,7 @@ export function ActiveOrdersPage() {
                 </span>
               </div>
               <div className="flex flex-wrap gap-1.5 mb-3">
-                {(['', 'dine_in', 'takeaway', 'delivery', 'drive_thru'] as const).map((ot) => (
+                {(['', 'dine_in', 'takeaway', 'delivery', 'drive_thru', 'staff'] as const).filter(ot => ot !== 'staff' || can('pos.order.staff')).map((ot) => (
                   <button key={ot} onClick={() => setOrderTypeFilter(ot)} className={`px-2.5 py-1 rounded-full text-xs font-medium transition-all ${orderTypeFilter === ot ? 'bg-ui-primary text-ui-primary-fg' : 'bg-ui-page-alt text-ui-muted'}`}>
                     {ot === '' ? (isAr ? 'الكل' : 'All') : orderTypeLabel(t, ot)}
                   </button>

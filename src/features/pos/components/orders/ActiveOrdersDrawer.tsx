@@ -27,7 +27,7 @@ interface ActiveOrdersDrawerProps {
   onCancel: (order: Order) => void;
 }
 
-type ActiveCategory = 'all' | 'tables' | 'cars' | 'delivery' | 'quick' | 'kitchen' | 'held' | 'ready';
+type ActiveCategory = 'all' | 'tables' | 'cars' | 'delivery' | 'quick' | 'staff' | 'kitchen' | 'held' | 'ready';
 export type { ActiveCategory };
 
 export function ActiveOrdersDrawer({
@@ -59,6 +59,7 @@ export function ActiveOrdersDrawer({
         case 'cars': if (o.order_type !== 'drive_thru') return false; break;
         case 'delivery': if (o.order_type !== 'delivery') return false; break;
         case 'quick': if (o.order_type !== 'takeaway') return false; break;
+        case 'staff': if (o.order_type !== 'staff') return false; break;
         case 'kitchen': if (stage !== 'kitchen') return false; break;
         case 'held': if (o.status !== 'held') return false; break;
         case 'ready': if (stage !== 'ready') return false; break;
@@ -77,18 +78,20 @@ export function ActiveOrdersDrawer({
     { id: 'cars', label: t('cars'), icon: <Car className="w-3 h-3" /> },
     { id: 'delivery', label: t('delivery'), icon: <Bike className="w-3 h-3" /> },
     { id: 'quick', label: t('quick') },
+    ...(perms.canOperateType('staff', null) ? [{ id: 'staff' as const, label: t('staffOrder') }] : []),
     { id: 'kitchen', label: t('kitchen') },
     { id: 'held', label: t('heldOrders') },
     { id: 'ready', label: t('ready') },
   ];
 
   const counts = useMemo(() => {
-    const c: Record<ActiveCategory, number> = { all: orders.length, tables: 0, cars: 0, delivery: 0, quick: 0, kitchen: 0, held: 0, ready: 0 };
+    const c: Record<ActiveCategory, number> = { all: orders.length, tables: 0, cars: 0, delivery: 0, quick: 0, staff: 0, kitchen: 0, held: 0, ready: 0 };
     for (const o of orders) {
       const stage = stageMap[o.id] || 'open';
       if (o.order_type === 'dine_in') c.tables += 1;
       else if (o.order_type === 'drive_thru') c.cars += 1;
       else if (o.order_type === 'delivery') c.delivery += 1;
+      else if (o.order_type === 'staff') c.staff += 1;
       else c.quick += 1;
       if (stage === 'kitchen') c.kitchen += 1;
       if (o.status === 'held') c.held += 1;

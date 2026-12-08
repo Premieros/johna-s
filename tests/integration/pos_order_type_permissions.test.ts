@@ -7,7 +7,7 @@ import { attachRawComponentToUnit } from './componentTestFixtures';
 
 const url = getDbUrl();
 const local = !!url && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname);
-const types = ['dine_in', 'takeaway', 'drive_thru', 'delivery'] as const;
+const types = ['dine_in', 'takeaway', 'drive_thru', 'delivery', 'staff'] as const;
 describe.skipIf(!local)('one create-and-send capability per order type — owned localhost', () => {
   let db: pg.Client; let ids: RlsIds;
   const table = randomUUID(); const unit = randomUUID();
@@ -64,6 +64,14 @@ describe.skipIf(!local)('one create-and-send capability per order type — owned
     expect(completed.error).toContain('PERMISSION_DENIED');
     const held = await runAs(db, ids.users.cashier, `INSERT INTO public.orders(order_number,branch_id,cashier_id,order_type,status) VALUES($1,$2,$3,'takeaway','held')`, [randomUUID(), ids.branchA, ids.users.cashier]);
     expect(held.error).toContain('PERMISSION_DENIED');
+  });
+  it('rejects direct Staff creation even for a user with payment permission', async () => {
+    await db.query(`UPDATE public.roles SET permissions='["pos.view","pos.order.takeaway","pos.payment.take"]'::jsonb WHERE role='cashier'`);
+    const direct = await runAs(db, ids.users.cashier, `INSERT INTO public.orders(order_number,branch_id,cashier_id,order_type) VALUES($1,$2,$3,'staff')`, [randomUUID(), ids.branchA, ids.users.cashier]);
+    expect(direct.error).toContain('PERMISSION_DENIED:pos.order.staff');
+    await grant('staff');
+    const bound = await runAs(db, ids.users.cashier, `SELECT public.create_order($1,'staff',$2,p_items:=$3::jsonb) r`, [ids.branchA, table, JSON.stringify([{product_id: ids.prodA, quantity: 1, unit_price: 20, total: 20}])]);
+    expect(bound.rows[0].r).toMatchObject({success:false,error:'PERMISSION_DENIED'});
   });
   it('cannot use type changes, foreign branch, or forged print payload type to bypass authorization', async () => {
     await grant('takeaway');

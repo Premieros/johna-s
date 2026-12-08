@@ -7,6 +7,7 @@ export const ORDER_TYPE_PERMISSION: Record<OrderType, Permission> = {
   drive_thru: 'pos.order.drive_thru',
   delivery: 'pos.order.delivery',
   online: 'pos.order.online',
+  staff: 'pos.order.staff',
 };
 
 /** Unknown types and non-table orders carrying a table binding fail closed. */

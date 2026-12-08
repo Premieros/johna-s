@@ -28,6 +28,11 @@ export const ORDER_TYPE_META: Record<OrderType, OrderTypeMeta> = {
     icon: 'globe',
     pill: 'bg-ui-primary-soft text-ui-accent border-ui-primary/30',
   },
+  staff: {
+    label: 'staffOrder',
+    icon: 'zap',
+    pill: 'bg-ui-info/15 text-ui-info border-ui-info/30',
+  },
   takeaway: {
     label: 'takeaway',
     icon: 'zap',

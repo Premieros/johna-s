@@ -1,4 +1,5 @@
 import { Table2, Car, Bike, Zap, Globe, ListOrdered } from 'lucide-react';
+import { useCan } from '@/lib/permissions';
 import { useLanguage } from '@/context/LanguageContext';
 import type { OrderType } from '@/lib/types';
 import { ORDER_TYPE_META } from '../../utils/orderLabels';
@@ -15,12 +16,14 @@ const CARDS: Array<{ type: OrderType; icon: keyof typeof ICONS; emoji: string; d
   { type: 'drive_thru', icon: 'car', emoji: '🚗', descAr: 'الطلب من السيارة', descEn: 'Drive thru' },
   { type: 'delivery', icon: 'bike', emoji: '🛵', descAr: 'توصيل للعميل', descEn: 'Delivery' },
   { type: 'online', icon: 'globe', emoji: '🌐', descAr: 'طلبات المنيو والتطبيقات الخارجية', descEn: 'External menus and apps' },
+  { type: 'staff', icon: 'zap', emoji: '👥', descAr: 'طلبات الموظفين', descEn: 'Staff orders' },
   { type: 'takeaway', icon: 'zap', emoji: '⚡', descAr: 'استلام سريع', descEn: 'Quick pickup' },
 ];
 
 export function OrderTypePicker({ onSelect, onActiveOrders }: OrderTypePickerProps) {
   const { t, lang } = useLanguage();
   const isAr = lang === 'ar';
+  const can = useCan();
 
   return (
     <div data-testid="pos-order-type-picker" className="flex-1 overflow-y-auto p-4 sm:p-8">
@@ -33,7 +36,7 @@ export function OrderTypePicker({ onSelect, onActiveOrders }: OrderTypePickerPro
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {CARDS.map((c) => {
+          {CARDS.filter((c) => c.type !== 'staff' || can('pos.order.staff')).map((c) => {
             const meta = ORDER_TYPE_META[c.type];
             const Icon = ICONS[c.icon];
             return (

@@ -181,3 +181,21 @@ describe('read failures and distinct error categories', () => {
     expect(userFacingErrorMessage('Failed to fetch', 'en', { operation: 'read' })).toContain('Data could not be loaded');
   });
 });
+
+
+describe('daily report errors', () => {
+  it('explains the invalid business-day period without blaming the cashier', () => {
+    const error = 'DAY_REPORT_RAW_COST_LOAD_FAILED: INVALID_RANGE';
+    const ar = userFacingErrorMessage(error, 'ar', { operation: 'read' });
+    expect(ar).toContain('بداية فترة يوم العمل بعد نهايتها');
+    expect(ar).toContain('لا تعدّل مبالغ الوردية');
+    expect(ar).not.toContain('INVALID_RANGE');
+    expect(userFacingErrorMessage(error, 'en')).toContain('starts after it ends');
+    expect(userFacingErrorCategory(error, 'ar')).toBe('تقرير اليومية');
+  });
+  it('identifies a raw cost read failure and gives report-specific next steps', () => {
+    const error = 'DAY_REPORT_RAW_COST_LOAD_FAILED: unrecognized cause';
+    expect(userFacingErrorMessage(error, 'ar')).toContain('تكلفة الخامات');
+    expect(userFacingErrorMessage(error, 'ar')).not.toContain('راجع حالة العملية');
+  });
+});

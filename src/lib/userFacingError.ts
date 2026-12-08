@@ -50,6 +50,7 @@ const permissionLabels: Record<string, { ar: string; en: string }> = {
   'pos.order.type': { ar: 'إنشاء وإرسال نوع الطلب المحدد', en: 'Create and send this order type' },
   'pos.order.dine_in': { ar: 'طلبات الطاولات', en: 'Table orders' },
   'pos.order.takeaway': { ar: 'الطلبات السريعة', en: 'Quick orders' },
+  'pos.order.staff': { ar: 'إنشاء وإرسال طلبات الاستاف', en: 'Create and send staff orders' },
   'pos.order.drive_thru': { ar: 'طلبات السيارة', en: 'Car orders' },
   'pos.order.delivery': { ar: 'طلبات التوصيل', en: 'Delivery orders' },
   'pos.order.edit': { ar: 'تعديل الطلبات', en: 'Edit orders' },
@@ -379,6 +380,10 @@ const messages: Record<string, { ar: string; en: string }> = {
     ar: 'تعذر العثور على الطاولة. حدّث شاشة الطاولات ثم حاول مرة أخرى.',
     en: 'The table could not be found. Refresh the tables screen and retry.',
   },
+  STAFF_ORDER_TABLE_FORBIDDEN: {
+    ar: 'طلبات الاستاف لا ترتبط بطاولة. اختر الاستاف كطلب مباشر دون تحديد طاولة.',
+    en: 'Staff orders cannot be linked to a table. Start Staff as a direct order without selecting a table.',
+  },
   BRANCH_REQUIRED: {
     ar: 'اختر الفرع أولًا ثم أعد المحاولة.',
     en: 'Select a branch first, then retry.',
@@ -546,6 +551,17 @@ export function userFacingErrorMessage(input: unknown, lang: ErrorLanguage = cur
       : `You do not have the required permission: ${permissionLabel(permission, lang)}.`;
   }
 
+  if (/\bDAY_REPORT_RAW_COST_LOAD_FAILED\b/i.test(text)) {
+    if (/\bINVALID_RANGE\b/i.test(text)) {
+      return lang === 'ar'
+        ? 'تعذر عرض تقرير اليومية: بداية فترة يوم العمل بعد نهايتها. لا تعدّل مبالغ الوردية؛ اطلب من مسؤول النظام مراجعة توقيت يوم العمل والإغلاق السابق.'
+        : 'The daily report cannot be displayed: the business-day period starts after it ends. Do not change shift amounts; ask an administrator to review the business-day timing and previous close.';
+    }
+    return lang === 'ar'
+      ? 'تعذر تحميل تكلفة الخامات في تقرير اليومية. أعد فتح التقرير؛ إذا تكرر الخطأ أبلغ المسؤول باسم الفرع وتاريخ اليومية والرقم المرجعي.'
+      : 'Raw material costs could not be loaded for the daily report. Reopen the report; if the error persists, give the administrator the branch, business date and reference number.';
+  }
+
   const code = mappedCode(text);
   if (code) return messages[code][lang];
 
@@ -621,7 +637,8 @@ export function userFacingErrorMessage(input: unknown, lang: ErrorLanguage = cur
 export function userFacingErrorCategory(input: unknown, lang: ErrorLanguage = currentLanguage()): string {
   const text = extractMessage(input);
   let category: [string, string];
-  if (/KITCHEN_STATION_NOT_CONFIGURED|WAREHOUSE.*MISMATCH|إعدادات|محطة تجهيز/i.test(text)) category = ['إعدادات التشغيل', 'Operation setup'];
+  if (/\bDAY_REPORT_RAW_COST_LOAD_FAILED\b/i.test(text)) category = ['تقرير اليومية', 'Daily report'];
+  else if (/KITCHEN_STATION_NOT_CONFIGURED|WAREHOUSE.*MISMATCH|إعدادات|محطة تجهيز/i.test(text)) category = ['إعدادات التشغيل', 'Operation setup'];
   else if (/PERMISSION|AUTH_REQUIRED|DENIED|صلاحية|صلاحيات/i.test(text)) category = ['الصلاحيات', 'Permissions'];
   else if (/55P03|40P01|40001|deadlock|lock timeout/i.test(text)) category = ['البيانات مشغولة', 'Data busy'];
   else if (/timeout|timed out|57014|مهلة|تأخر رد|استغرق تحميل/i.test(text)) category = ['تأخر استجابة الخادم', 'Server response delayed'];

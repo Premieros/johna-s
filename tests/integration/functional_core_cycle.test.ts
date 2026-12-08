@@ -47,6 +47,9 @@ describe.skipIf(skip)('functional core cycle: shift → order → hold/resume �
     await client.connect();
     await client.query('BEGIN');
     ids = await seedRlsFixture(client);
+    // This suite exercises manual close after the last shift, not fixed-time cutoff.
+    // Use the supported shift-span mode; the fixed-time regression suite asserts the time guard.
+    await client.query("UPDATE public.branch_settings SET business_day_mode='shift_span' WHERE branch_id=$1", [ids.branchA]);
     impersonationAvailable = await canImpersonate(client);
 
     // The shared RLS fixture intentionally carries an open order only for policy probes.

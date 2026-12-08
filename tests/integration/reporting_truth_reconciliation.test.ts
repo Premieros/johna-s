@@ -49,6 +49,8 @@ describe.skipIf(skip)('reporting truth and financial reconciliation', () => {
     await client.query(`ALTER TABLE public.users DISABLE TRIGGER trg_users_role_guard`);
 
     await q(`INSERT INTO public.branches (id,name) VALUES ($1,'Reporting Truth Branch')`, [branchId]);
+    // Exercise the supported default accounting calendar when no settings row exists.
+    await q(`DELETE FROM public.branch_settings WHERE branch_id=$1`, [branchId]);
     await q(
       `INSERT INTO auth.users (id,email,role,aud,instance_id,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
        VALUES ($1,$2,'authenticated','authenticated',gen_random_uuid(),'{}'::jsonb,'{}'::jsonb,now(),now())`,
@@ -256,6 +258,13 @@ describe.skipIf(skip)('reporting truth and financial reconciliation', () => {
          WHERE s.id = $1`,
         [shiftId],
       );
+      const bounds = await q<{ valid: boolean; covers_sale: boolean }>(`
+        WITH w AS (SELECT public._resolve_business_day_window($1,$2::date) AS j)
+        SELECT (j->>'start_at')::timestamptz <= (j->>'end_at')::timestamptz AS valid,
+          EXISTS (SELECT 1 FROM public.sales s WHERE s.id=$3
+            AND s.created_at BETWEEN (j->>'start_at')::timestamptz AND (j->>'end_at')::timestamptz) AS covers_sale
+        FROM w`,[branchId,date[0].d,sales.cash]);
+      expect(bounds[0]).toEqual({valid:true,covers_sale:true});
       const result = await q<{ r: Record<string, unknown> }>(
         `SELECT public._build_day_closing_report($1,$2::date) AS r`,
         [branchId, date[0].d],

@@ -31,6 +31,7 @@ interface PosTablesSidebarProps {
   onStartDelivery?: () => void;
   onStartDriveThru?: () => void;
   onStartOnline?: () => void;
+  onStartStaff?: () => void;
   onlineEnabled?: boolean;
   onOpenActiveOrders?: () => void;
   onSelectTakeaway?: () => void;
@@ -58,6 +59,7 @@ export function PosTablesSidebar(props: PosTablesSidebarProps) {
     onStartDelivery,
     onStartDriveThru,
     onStartOnline,
+    onStartStaff,
     onlineEnabled = false,
     onOpenActiveOrders,
     onSelectTakeaway,
@@ -225,7 +227,7 @@ export function PosTablesSidebar(props: PosTablesSidebarProps) {
             <p className="mt-0.5 text-[11px] font-bold text-ui-subtle">{isAr ? 'اختر طاولة أو ابدأ نوع طلب من الاختصارات' : 'Choose a table or start an order from the shortcuts'}</p>
           </div>
 
-          <div data-testid="pos-tables-landing-actions" className="grid w-full grid-cols-5 gap-1 sm:w-auto sm:gap-2">
+          <div data-testid="pos-tables-landing-actions" data-staff-enabled={Boolean(onStartStaff && can('pos.order.staff'))} className={`grid w-full ${onStartStaff && can('pos.order.staff') ? 'grid-cols-6' : 'grid-cols-5'} gap-1 sm:w-auto sm:gap-2`}>
             {(onStartQuick || onSelectTakeaway) && (
               <button
                 type="button"
@@ -257,6 +259,20 @@ export function PosTablesSidebar(props: PosTablesSidebarProps) {
               >
                 <Car className="h-4 w-4" />
                 {isAr ? 'درايف ثرو' : 'Drive thru'}
+              </button>
+            )}
+            {onStartStaff && can('pos.order.staff') && (
+              <button
+                type="button"
+                data-testid="pos-tables-start-staff"
+                onClick={() => {
+                  onStartStaff();
+                  setFlowStarted(true);
+                }}
+                className="flex h-11 flex-col items-center justify-center gap-0.5 rounded-xl border border-ui-border bg-ui-page px-1 text-[10px] leading-tight font-black text-ui-text transition hover:border-ui-primary hover:text-ui-primary active:scale-[0.98] sm:flex-row sm:gap-2 sm:px-3 sm:text-xs sm:leading-4"
+              >
+                <ShoppingBag className="h-4 w-4" />
+                {isAr ? 'استاف' : 'Staff'}
               </button>
             )}
             {onStartOnline && (

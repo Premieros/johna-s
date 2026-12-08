@@ -6,10 +6,11 @@ export const ORDER_TYPE_KEY: Record<OrderType, TranslationKey> = {
   takeaway: 'takeaway',
   delivery: 'delivery',
   online: 'onlineOrder',
+  staff: 'staffOrder',
   drive_thru: 'driveThru',
 } as const;
 
-export const ORDER_TYPES: readonly OrderType[] = ['dine_in', 'takeaway', 'delivery', 'drive_thru', 'online'] as const;
+export const ORDER_TYPES: readonly OrderType[] = ['dine_in', 'takeaway', 'delivery', 'drive_thru', 'online', 'staff'] as const;
 
 export interface TableStatusStyle {
   label: DiningTableStatus;
