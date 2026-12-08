@@ -1,6 +1,6 @@
 # Staff POS orders — 2026-12-08
 
-Active candidate branch: `feat/pos-staff-orders-20261208`. Prior business-day repair PR #683 remains separate. No production database writes, role grants, merge, or deployment in this workstream.
+Active candidate branch: `fix/day-report-error-clarity-20261207`. Consolidated into PR #683 alongside the business-day repair. PR #684 merged into the candidate branch only. No production database writes, role grants, merge, or deployment in this workstream.
 
 ## Requested behavior
 Add an independent Staff order type, like takeaway, with its own permission. Only users granted `pos.order.staff` see the Staff initiation controls and can create or send staff orders. Existing platform-super-admin authorization remains intact. The permission depends on pos.view and does not grant payment, edit, receipt, discount or any other order type.
