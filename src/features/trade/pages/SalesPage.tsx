@@ -148,7 +148,7 @@ export function SalesPage() {
     const labels: Record<string, [string, string]> = {
       dine_in: ['صالة', 'Dine-in'],
       takeaway: ['سفري', 'Takeaway'],
-      staff: ['استاف', 'Staff'],
+      staff: ['الموظفين', 'Staff'],
       delivery: ['توصيل', 'Delivery'],
       drive_thru: ['سيارات', 'Drive-thru'],
       quick: ['سريع', 'Quick'],
