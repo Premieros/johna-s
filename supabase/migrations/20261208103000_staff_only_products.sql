@@ -171,8 +171,7 @@ BEGIN
 
   RETURN jsonb_build_object('success', true, 'product_id', v_id, 'branch_id', v_effective_branch, 'units', v_units_count, 'unit_links', v_links_count);
 END;
-$function$
-
+$function$;
 REVOKE ALL ON FUNCTION public.create_product(text,uuid,text,text,text,uuid,text,text,numeric,numeric,numeric,integer,numeric,numeric,numeric,text,boolean,jsonb,jsonb,boolean) FROM PUBLIC,anon;
 GRANT EXECUTE ON FUNCTION public.create_product(text,uuid,text,text,text,uuid,text,text,numeric,numeric,numeric,integer,numeric,numeric,numeric,text,boolean,jsonb,jsonb,boolean) TO authenticated,service_role;
 
