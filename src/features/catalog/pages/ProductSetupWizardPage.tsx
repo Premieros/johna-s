@@ -260,6 +260,7 @@ export function ProductSetupWizardPage() {
               </Select>
             )}
             <Input label={t('costPrice')} type="number" step="0.01" value={form.cost_price || ''} onChange={(event) => setForm({ ...form, cost_price: Number(event.target.value) || 0 })} />
+            <Select label={isAr ? 'إتاحة الصنف في نقطة البيع' : 'POS product availability'} value={form.staff_only ? 'staff' : 'regular'} onChange={(event) => setForm({ ...form, staff_only: event.target.value === 'staff' })}><option value="regular">{isAr ? 'صنف عادي' : 'Regular product'}</option><option value="staff">{isAr ? 'للموظفين فقط' : 'Employees only'}</option></Select>
             <Input label={t('salePrice')} type="number" step="0.01" value={form.sale_price || ''} onChange={(event) => setForm({ ...form, sale_price: Number(event.target.value) || 0 })} />
             <Input label={t('wholesalePrice')} type="number" step="0.01" value={form.wholesale_price || ''} onChange={(event) => setForm({ ...form, wholesale_price: Number(event.target.value) || 0 })} />
           </div>
