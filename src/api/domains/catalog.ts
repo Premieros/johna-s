@@ -27,6 +27,7 @@ export type CreateProductInput = {
   p_image_url?: string | null;
   p_cost_price?: number;
   p_sale_price?: number;
+  p_staff_only?: boolean;
   p_wholesale_price?: number;
   p_low_stock_threshold?: number;
   p_min_stock?: number;
