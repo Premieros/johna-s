@@ -72,6 +72,54 @@ const permissionLabels: Record<string, { ar: string; en: string }> = {
 };
 
 const messages: Record<string, { ar: string; en: string }> = {
+  STAFF_ONLY_PRODUCT_ACTIVE_ORDER: {
+    ar: "الصنف موجود في طلب عادي مفتوح أو معلق. أكمل الطلب أو أزل الصنف منه قبل تخصيصه للموظفين.",
+    en: "This product is in an open or held regular order. Complete that order or remove the product before marking it employees-only.",
+  },
+  INVALID_PRODUCT_TYPE: {
+    ar: "نوع المنتج غير صالح. اختر منتجًا بمكونات أو بدون مكونات.",
+    en: "Invalid product type. Choose a product with or without ingredients.",
+  },
+  CATEGORY_NOT_FOUND: {
+    ar: "الفئة المحددة غير موجودة. حدّث قائمة الفئات واختر فئة متاحة.",
+    en: "The selected category no longer exists. Reload categories and choose an available category.",
+  },
+  INVALID_UNITS: {
+    ar: "وحدات المنتج غير صحيحة. راجع الوحدات ومعاملات التحويل قبل الحفظ.",
+    en: "Product units are invalid. Review units and conversion factors before saving.",
+  },
+  INVALID_UNIT_LINK: {
+    ar: "ربط وحدات المنتج غير صحيح. راجع الوحدة ومعامل التحويل.",
+    en: "The product unit link is invalid. Check the unit and conversion factor.",
+  },
+  NO_BASE_UNIT: {
+    ar: "لم تحدد وحدة أساسية للمنتج. اختر الوحدة الأساسية قبل الحفظ.",
+    en: "The product has no base unit. Select a base unit before saving.",
+  },
+  UNIT_NOT_FOUND: {
+    ar: "الوحدة المحددة غير موجودة. حدّث قائمة الوحدات واختر وحدة متاحة.",
+    en: "The selected unit no longer exists. Reload units and choose an available unit.",
+  },
+  DUPLICATE_UNIT_LINK: {
+    ar: "تم اختيار الوحدة أكثر من مرة. احذف الربط المكرر ثم احفظ.",
+    en: "A unit is selected more than once. Remove the duplicate unit link before saving.",
+  },
+  DUPLICATE_ROW: {
+    ar: "توجد بيانات مكررة. راجع اسم المنتج أو الكود أو الوحدات قبل الحفظ.",
+    en: "Duplicate data exists. Review the product name, code or units before saving.",
+  },
+  REFERENCED_ROW_MISSING: {
+    ar: "إحدى البيانات المرتبطة لم تعد موجودة. حدّث الصفحة وأعد اختيار الفئة والوحدات والفرع.",
+    en: "A linked record no longer exists. Reload the page and reselect the category, units and branch.",
+  },
+  USER_NOT_FOUND: {
+    ar: "حساب المستخدم غير موجود. سجّل الدخول مجددًا أو اطلب مراجعة حسابك من المسؤول.",
+    en: "The user account could not be found. Sign in again or ask an administrator to review your account.",
+  },
+  INVALID_INPUT: {
+    ar: "إحدى البيانات المدخلة غير صحيحة أو ناقصة. راجع الحقول المطلوبة قبل الحفظ.",
+    en: "An input is missing or invalid. Check required fields before saving.",
+  },
   USER_BRANCH_MISMATCH: {
     ar: "يوجد مستخدم غير نشط أو غير مسموح له بالفرع المحدد. أعد فتح تعيينات المحطة واختر المستخدمين المتاحين ثم احفظ.",
     en: "A user is inactive or no longer has branch access. Reopen station assignments, select available users, then save.",
