@@ -199,3 +199,29 @@ describe('daily report errors', () => {
     expect(userFacingErrorMessage(error, 'ar')).not.toContain('راجع حالة العملية');
   });
 });
+
+describe('actionable setup and business day errors', () => {
+  it.each([
+    ['USER_BRANCH_MISMATCH', 'غير نشط', 'inactive'],
+    ['CATEGORY_BRANCH_MISMATCH', 'الفئات', 'category'],
+    ['STATION_BRANCH_MISMATCH', 'المحطة', 'station'],
+    ['ASSIGNMENTS_LOAD_FAILED', 'تعيينات', 'assignments'],
+    ['EDITOR_CONTEXT_LOAD_FAILED', 'المستخدمين', 'users'],
+    ['ASSIGNMENT_SAVE_FAILED', 'قبل إعادة المحاولة', 'before retrying'],
+    ['BUSINESS_DAY_NOT_FINISHED', 'موعد إغلاق', 'cutoff'],
+    ['STAFF_ONLY_PRODUCT', 'للموظفين فقط', 'employees only'],
+    ['STAFF_ONLY_PRODUCT_ACTIVE_ORDER', 'طلب عادي مفتوح', 'open or held'],
+    ['NO_BASE_UNIT', 'وحدة أساسية', 'base unit'],
+    ['DUPLICATE_UNIT_LINK', 'المكرر', 'duplicate'],
+  ])('explains %s in both languages without exposing the raw code', (code, ar, en) => {
+    expect(userFacingErrorMessage({ error: code, detail: 'private database detail' }, 'ar')).toContain(ar);
+    expect(userFacingErrorMessage({ error: code, detail: 'private database detail' }, 'en')).toContain(en);
+    expect(userFacingErrorMessage(code, 'ar')).not.toContain(code);
+  });
+  it('classifies setup issues and admits unknown outcomes', () => {
+    expect(userFacingErrorCategory('USER_BRANCH_MISMATCH', 'ar')).toBe('تعيينات محطات المطبخ');
+    expect(userFacingErrorCategory('BUSINESS_DAY_NOT_FINISHED', 'en')).toBe('Business-day close');
+    expect(userFacingErrorMessage('UNKNOWN_INTERNAL_FAILURE', 'ar')).toContain('لم يحدد');
+    expect(userFacingErrorMessage('', 'ar')).toContain('راجع حالة العملية');
+  });
+});
