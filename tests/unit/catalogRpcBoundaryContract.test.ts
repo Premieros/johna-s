@@ -39,7 +39,12 @@ describe('catalog RPC boundary contract (PR3 6D)', () => {
     expect(kitchenSource).toContain('catalog.saveKitchenStationAssignments({');
     expect(kitchenSource).toContain("if (!res?.success) throw new Error(res?.error || 'ASSIGNMENTS_LOAD_FAILED')");
     expect(kitchenSource).toContain("if (!context?.success) throw new Error(context?.error || 'EDITOR_CONTEXT_LOAD_FAILED')");
-    expect(kitchenSource).toContain("if (!res?.success) throw new Error(res?.error || 'ASSIGNMENT_SAVE_FAILED')");
+    expect(kitchenSource).toContain('if (!res?.success) {');
+    expect(kitchenSource).toContain("res?.error === 'USER_BRANCH_MISMATCH'");
+    expect(kitchenSource).toContain("throw new Error(res?.error || 'ASSIGNMENT_SAVE_FAILED')");
+    const save = kitchenSource.slice(kitchenSource.indexOf('const saveAssignments ='), kitchenSource.indexOf('const columns'));
+    expect(save.indexOf('if (!res?.success) {')).toBeGreaterThan(save.indexOf('catalog.saveKitchenStationAssignments({'));
+    expect(save.indexOf("throw new Error(res?.error || 'ASSIGNMENT_SAVE_FAILED')")).toBeLessThan(save.indexOf('setAssignmentTarget(null)'));
   });
 
   it('does not recreate the two obsolete RecipesPage RPC call sites removed from the current source tree', () => {
