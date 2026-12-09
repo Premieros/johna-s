@@ -50,7 +50,7 @@ const permissionLabels: Record<string, { ar: string; en: string }> = {
   'pos.order.type': { ar: 'إنشاء وإرسال نوع الطلب المحدد', en: 'Create and send this order type' },
   'pos.order.dine_in': { ar: 'طلبات الطاولات', en: 'Table orders' },
   'pos.order.takeaway': { ar: 'الطلبات السريعة', en: 'Quick orders' },
-  'pos.order.staff': { ar: 'إنشاء وإرسال طلبات الالموظفين', en: 'Create and send staff orders' },
+  'pos.order.staff': { ar: 'إنشاء وإرسال طلبات الموظفين', en: 'Create and send staff orders' },
   'pos.order.drive_thru': { ar: 'طلبات السيارة', en: 'Car orders' },
   'pos.order.delivery': { ar: 'طلبات التوصيل', en: 'Delivery orders' },
   'pos.order.edit': { ar: 'تعديل الطلبات', en: 'Edit orders' },
@@ -72,6 +72,86 @@ const permissionLabels: Record<string, { ar: string; en: string }> = {
 };
 
 const messages: Record<string, { ar: string; en: string }> = {
+  STAFF_ONLY_PRODUCT_ACTIVE_ORDER: {
+    ar: "الصنف موجود في طلب عادي مفتوح أو معلق. أكمل الطلب أو أزل الصنف منه قبل تخصيصه للموظفين.",
+    en: "This product is in an open or held regular order. Complete that order or remove the product before marking it employees-only.",
+  },
+  INVALID_PRODUCT_TYPE: {
+    ar: "نوع المنتج غير صالح. اختر منتجًا بمكونات أو بدون مكونات.",
+    en: "Invalid product type. Choose a product with or without ingredients.",
+  },
+  CATEGORY_NOT_FOUND: {
+    ar: "الفئة المحددة غير موجودة. حدّث قائمة الفئات واختر فئة متاحة.",
+    en: "The selected category no longer exists. Reload categories and choose an available category.",
+  },
+  INVALID_UNITS: {
+    ar: "وحدات المنتج غير صحيحة. راجع الوحدات ومعاملات التحويل قبل الحفظ.",
+    en: "Product units are invalid. Review units and conversion factors before saving.",
+  },
+  INVALID_UNIT_LINK: {
+    ar: "ربط وحدات المنتج غير صحيح. راجع الوحدة ومعامل التحويل.",
+    en: "The product unit link is invalid. Check the unit and conversion factor.",
+  },
+  NO_BASE_UNIT: {
+    ar: "لم تحدد وحدة أساسية للمنتج. اختر الوحدة الأساسية قبل الحفظ.",
+    en: "The product has no base unit. Select a base unit before saving.",
+  },
+  UNIT_NOT_FOUND: {
+    ar: "الوحدة المحددة غير موجودة. حدّث قائمة الوحدات واختر وحدة متاحة.",
+    en: "The selected unit no longer exists. Reload units and choose an available unit.",
+  },
+  DUPLICATE_UNIT_LINK: {
+    ar: "تم اختيار الوحدة أكثر من مرة. احذف الربط المكرر ثم احفظ.",
+    en: "A unit is selected more than once. Remove the duplicate unit link before saving.",
+  },
+  DUPLICATE_ROW: {
+    ar: "توجد بيانات مكررة. راجع اسم المنتج أو الكود أو الوحدات قبل الحفظ.",
+    en: "Duplicate data exists. Review the product name, code or units before saving.",
+  },
+  REFERENCED_ROW_MISSING: {
+    ar: "إحدى البيانات المرتبطة لم تعد موجودة. حدّث الصفحة وأعد اختيار الفئة والوحدات والفرع.",
+    en: "A linked record no longer exists. Reload the page and reselect the category, units and branch.",
+  },
+  USER_NOT_FOUND: {
+    ar: "حساب المستخدم غير موجود. سجّل الدخول مجددًا أو اطلب مراجعة حسابك من المسؤول.",
+    en: "The user account could not be found. Sign in again or ask an administrator to review your account.",
+  },
+  INVALID_INPUT: {
+    ar: "إحدى البيانات المدخلة غير صحيحة أو ناقصة. راجع الحقول المطلوبة قبل الحفظ.",
+    en: "An input is missing or invalid. Check required fields before saving.",
+  },
+  USER_BRANCH_MISMATCH: {
+    ar: "يوجد مستخدم غير نشط أو غير مسموح له بالفرع المحدد. أعد فتح تعيينات المحطة واختر المستخدمين المتاحين ثم احفظ.",
+    en: "A user is inactive or no longer has branch access. Reopen station assignments, select available users, then save.",
+  },
+  CATEGORY_BRANCH_MISMATCH: {
+    ar: "إحدى الفئات لا تتبع الفرع المحدد. أعد فتح التعيينات واختر فئات الفرع نفسه.",
+    en: "A category does not belong to the selected branch. Reopen assignments and choose categories in this branch.",
+  },
+  STATION_BRANCH_MISMATCH: {
+    ar: "المحطة غير نشطة أو لا تتبع الفرع المحدد. راجع الفرع وحالة المحطة قبل الحفظ.",
+    en: "The station is inactive or outside the selected branch. Check the branch and station status before saving.",
+  },
+  ASSIGNMENTS_LOAD_FAILED: {
+    ar: "تعذر تحميل تعيينات محطات المطبخ. تأكد من اختيار الفرع وأعد فتح الصفحة؛ إذا تكرر الخطأ أبلغ المسؤول باسم الفرع.",
+    en: "Kitchen assignments could not be loaded. Check the branch and reopen the page; if it persists, report the branch to an administrator.",
+  },
+  EDITOR_CONTEXT_LOAD_FAILED: {
+    ar: "تعذر تحميل المستخدمين والفئات المتاحة للمحطة. أعد فتح نافذة التعيينات قبل تعديلها.",
+    en: "Available users and categories could not be loaded. Reopen the assignments dialog before editing.",
+  },
+  ASSIGNMENT_SAVE_FAILED: {
+    ar: "تعذر تأكيد حفظ تعيينات المحطة. أعد فتح التعيينات للتحقق مما تم حفظه قبل إعادة المحاولة.",
+    en: "Station assignment saving could not be confirmed. Reopen assignments to check what was saved before retrying.",
+  },
+  BUSINESS_DAY_NOT_FINISHED: {
+    ar: "لم يحن موعد إغلاق يوم العمل حسب إعدادات الفرع. راجع تاريخ اليومية وموعد الإغلاق التلقائي؛ لا تغلق الوردية لتقديم الموعد.",
+    en: "The configured business-day cutoff has not arrived. Check the business date and automatic closing time; do not close the shift to force it.",
+  },
+  STAFF_ONLY_PRODUCT: {
+    ar: "هذا الصنف مخصص للموظفين فقط. اختر طلب الموظفين أو استبدل الصنف بصنف عادي.",
+    en: "This product is for employees only. Select an employee order or replace it with a regular product.",
+  },
   MAIN_TREASURY_PAYMENT_PERMISSION_REQUIRED: {
     ar: 'لا تملك صلاحية «السداد من الخزنة الرئيسية». اختر مصدرًا مسموحًا أو راجع المسؤول.',
     en: 'You do not have Pay from Main Treasury permission. Choose an authorized source or contact an administrator.',
@@ -524,8 +604,8 @@ export function userFacingErrorMessage(input: unknown, lang: ErrorLanguage = cur
   const text = extractMessage(input);
   if (!text) {
     return lang === 'ar'
-      ? 'تعذر إكمال العملية. حاول مرة أخرى، وإذا استمرت المشكلة تواصل مع مسؤول النظام.'
-      : 'The action could not be completed. Retry, and contact the system administrator if the problem continues.';
+      ? 'لم يصل سبب الخطأ من النظام. راجع حالة العملية في الشاشة الحالية قبل تكرارها، وإذا لم تتضح النتيجة أبلغ المسؤول باسم الشاشة والإجراء.'
+      : 'The system did not provide a reason. Check the action status on the current screen before repeating it; if unclear, report the screen and action to an administrator.';
   }
 
   if (isDynamicImportError(text) || text === 'CHUNK_LOAD_ERROR') {
@@ -629,8 +709,8 @@ export function userFacingErrorMessage(input: unknown, lang: ErrorLanguage = cur
     : 'Data could not be loaded because of a system error. Retry; if it persists, report the screen name and selected dates to an administrator.';
 
   return lang === 'ar'
-    ? 'حدث خطأ في النظام ولم نتمكن من تأكيد النتيجة. راجع حالة العملية قبل تكرارها، وأرسل الرقم المرجعي إلى المسؤول.'
-    : 'A system error occurred and the result could not be confirmed. Check the operation before repeating it and give the reference number to an administrator.';
+    ? 'لم يحدد الخادم سبب الخطأ في النظام ولم نتمكن من تأكيد النتيجة. راجع حالة العملية قبل تكرارها، وأبلغ المسؤول باسم الشاشة والإجراء والرقم المرجعي.'
+    : 'The server did not identify the cause of the system error, and the result could not be confirmed. Check the operation before repeating it; report the screen, action and reference number to an administrator.';
 }
 
 /** User-visible classification only: no SQL, raw server detail or stack is rendered. */
@@ -638,6 +718,9 @@ export function userFacingErrorCategory(input: unknown, lang: ErrorLanguage = cu
   const text = extractMessage(input);
   let category: [string, string];
   if (/\bDAY_REPORT_RAW_COST_LOAD_FAILED\b/i.test(text)) category = ['تقرير اليومية', 'Daily report'];
+  else if (/USER_BRANCH_MISMATCH|CATEGORY_BRANCH_MISMATCH|STATION_BRANCH_MISMATCH|ASSIGNMENTS_LOAD_FAILED|EDITOR_CONTEXT_LOAD_FAILED|ASSIGNMENT_SAVE_FAILED/i.test(text)) category = ['تعيينات محطات المطبخ', 'Kitchen station assignments'];
+  else if (/BUSINESS_DAY_NOT_FINISHED/i.test(text)) category = ['إغلاق يوم العمل', 'Business-day close'];
+  else if (/STAFF_ONLY_PRODUCT/i.test(text)) category = ['إتاحة الصنف', 'Product availability'];
   else if (/KITCHEN_STATION_NOT_CONFIGURED|WAREHOUSE.*MISMATCH|إعدادات|محطة تجهيز/i.test(text)) category = ['إعدادات التشغيل', 'Operation setup'];
   else if (/PERMISSION|AUTH_REQUIRED|DENIED|صلاحية|صلاحيات/i.test(text)) category = ['الصلاحيات', 'Permissions'];
   else if (/55P03|40P01|40001|deadlock|lock timeout/i.test(text)) category = ['البيانات مشغولة', 'Data busy'];
