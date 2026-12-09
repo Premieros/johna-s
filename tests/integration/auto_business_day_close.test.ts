@@ -134,6 +134,56 @@ describe.skipIf(!dbUrl)('automatic fixed-time business-day close', () => {
     expect(Number(count.rows[0].c)).toBe(1);
   });
 
+  it('recovers an already-closed stale state, catches up the next due day, and preserves the shift', async () => {
+    await client.query('SAVEPOINT stale_state');
+    try {
+      // Reuse the previous test's closed due day as a legacy premature close.
+      await client.query(
+        `UPDATE public.daily_closes SET business_date=$2::date-1,
+           closed_at=private.business_day_fixed_cutoff($1,$2::date-1)-interval '1 hour'
+         WHERE branch_id=$1 AND business_date=$2::date`,
+        [ids.branchA, dueDate],
+      );
+      await client.query(
+        `UPDATE public.business_day_state SET business_date=$2::date-1,
+           started_at=private.business_day_fixed_cutoff($1,$2::date-1)
+         WHERE branch_id=$1`,
+        [ids.branchA, dueDate],
+      );
+      const before = await client.query(
+        `SELECT id,closed_at::text,report_snapshot FROM public.daily_closes
+         WHERE branch_id=$1 AND business_date=$2::date-1`, [ids.branchA, dueDate],
+      );
+      await client.query('SELECT private.run_due_business_day_closes()');
+      const result = await client.query(
+        `SELECT s.business_date::text AS current_date,
+           s.business_date=$2::date+1 AS advanced,
+           s.started_at=private.business_day_fixed_cutoff($1,$2::date) AS exact_cutoff,
+           (SELECT count(*)::int FROM public.daily_closes
+            WHERE branch_id=$1 AND business_date=$2::date AND status='closed'
+              AND closed_at=private.business_day_fixed_cutoff($1,$2::date)) AS closed_count,
+           (SELECT status FROM public.shifts WHERE id=$3) AS shift_status
+         FROM public.business_day_state s WHERE s.branch_id=$1`,
+        [ids.branchA, dueDate, ids.shiftA],
+      );
+      expect(result.rows[0]).toMatchObject({ advanced: true, exact_cutoff: true, closed_count: 1, shift_status: 'open' });
+      const after = await client.query(
+        `SELECT id,closed_at::text,report_snapshot FROM public.daily_closes
+         WHERE branch_id=$1 AND business_date=$2::date-1`, [ids.branchA, dueDate],
+      );
+      expect(after.rows).toEqual(before.rows);
+      await client.query('SELECT private.run_due_business_day_closes()');
+      const duplicate = await client.query(
+        `SELECT count(*)::int AS n FROM public.daily_closes WHERE branch_id=$1 AND business_date=$2::date`,
+        [ids.branchA, dueDate],
+      );
+      expect(duplicate.rows[0].n).toBe(1);
+    } finally {
+      await client.query('ROLLBACK TO SAVEPOINT stale_state');
+      await client.query('RELEASE SAVEPOINT stale_state');
+    }
+  });
+
   it('does not expose the worker to authenticated users', async () => {
     const privilege = await client.query<{ allowed: boolean }>(
       `SELECT has_function_privilege(
