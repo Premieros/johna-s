@@ -213,8 +213,8 @@ export function KitchenStationsPage() {
       setBranchUsers(context.users || []);
       setBranchCategories(context.categories || []);
       const current = assignments[station.id];
-      setSelectedUsers(current?.user_ids || []);
-      setSelectedCategories(current?.category_ids || []);
+      setSelectedUsers((current?.user_ids || []).filter((id) => (context.users || []).some((user) => user.id === id)));
+      setSelectedCategories((current?.category_ids || []).filter((id) => (context.categories || []).some((category) => category.id === id)));
       setAssignmentTarget(station);
     } catch (err) {
       show(String((err as Error).message ?? err), 'error');
@@ -230,12 +230,18 @@ export function KitchenStationsPage() {
       const { data, error } = await catalog.saveKitchenStationAssignments({
         p_branch_id: selectedBranchId,
         p_station_id: assignmentTarget.id,
-        p_user_ids: selectedUsers,
-        p_category_ids: selectedCategories,
+        p_user_ids: selectedUsers.filter((id) => branchUsers.some((user) => user.id === id)),
+        p_category_ids: selectedCategories.filter((id) => branchCategories.some((category) => category.id === id)),
       });
       if (error) throw error;
       const res = data as { success?: boolean; error?: string } | null;
-      if (!res?.success) throw new Error(res?.error || 'ASSIGNMENT_SAVE_FAILED');
+      if (!res?.success) {
+        if (res?.error === 'USER_BRANCH_MISMATCH' || res?.error === 'CATEGORY_BRANCH_MISMATCH' || res?.error === 'STATION_BRANCH_MISMATCH') {
+          show(ar ? 'تغيرت صلاحية أحد المستخدمين أو الفئات أو المحطة. أعد فتح التعيينات ثم حاول الحفظ.' : 'A user, category or station is no longer eligible. Reopen assignments and try again.', 'warning');
+          return;
+        }
+        throw new Error(res?.error || 'ASSIGNMENT_SAVE_FAILED');
+      }
       show(ar ? 'تم حفظ تعيينات المحطة للفرع المحدد' : 'Station assignments saved for the selected branch', 'success');
       setAssignmentTarget(null);
       await loadAssignments();
