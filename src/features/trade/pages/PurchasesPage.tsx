@@ -1,3 +1,4 @@
+import { useMovementActors } from '@/hooks/useMovementActors';
 import { loadRawMaterialDisplayPrices, rawCurrentPriceMap } from '@/features/costing/services/rawCurrentPriceData';
 import { convertPurchaseUnitPrice } from '../services/purchasePriceUnits';
 import { PurchaseRawQuickPicker } from '../components/PurchaseRawQuickPicker';
@@ -571,7 +572,10 @@ export function PurchasesPage() {
     return labels[status]?.[lang === 'ar' ? 'ar' : 'en'] || status;
   };
 
+  const movementActors = useMovementActors('purchases', items);
   const columns: Column<Purchase>[] = [
+    movementActors.column('buyer_id', lang === 'ar' ? 'منفذ الشراء' : 'Purchased by', lang === 'ar'),
+    movementActors.column('approved_by', lang === 'ar' ? 'اعتمد بواسطة' : 'Approved by', lang === 'ar'),
     { key: 'invoice_number', header: t('invoice'), render: (p) => <span className="font-medium text-ui-text">{p.invoice_number}</span> },
     { key: 'supplier', header: t('supplier'), render: (p) => (p as Purchase & { supplier?: Supplier }).supplier?.name || '-' },
     { key: 'branch', header: t('branch'), render: (p) => <BranchBadge name={branches.find((b) => b.id === p.branch_id)?.name || '-'} /> },
