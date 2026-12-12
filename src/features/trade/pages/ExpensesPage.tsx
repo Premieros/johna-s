@@ -1,4 +1,5 @@
-﻿import { useEffect, useRef, useState } from 'react';
+import { useMovementActors } from '@/hooks/useMovementActors';
+import { useEffect, useRef, useState } from 'react';
 import { Download, Pencil, Plus, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import * as api from '@/api';
 import { useLanguage } from '@/context/LanguageContext';
@@ -142,6 +143,7 @@ export function ExpensesPage() {
     return () => { cancelled = true; };
   }, [effectiveBranchId]);
 
+  const movementActors = useMovementActors('expenses', items);
   const filtered = items.filter((e) => {
     if (!search) return true;
     const term = search.toLowerCase();
@@ -150,7 +152,7 @@ export function ExpensesPage() {
     const branch = branches.find((item) => item.id === e.branch_id);
     return [
       e.description, e.category, e.payment_method, e.status, e.notes, e.void_reason,
-      e.shift_id, e.created_by, account?.code, account?.name, account?.name_en,
+      e.shift_id, movementActors.label(e, 'created_by', isAr), movementActors.label(e, 'voided_by', isAr), account?.code, account?.name, account?.name_en,
       treasury?.account_name, branch?.name,
     ].some((value) => String(value || '').toLowerCase().includes(term));
   });
@@ -468,7 +470,8 @@ export function ExpensesPage() {
     } },
     { key: 'branch_id', header: isAr ? 'الفرع' : 'Branch', render: (e) => branches.find((item) => item.id === e.branch_id)?.name || e.branch_id || '-' },
     { key: 'shift_id', header: isAr ? 'الوردية' : 'Shift', render: (e) => <span className="font-mono text-xs">{e.shift_id || '-'}</span> },
-    { key: 'created_by', header: isAr ? 'أنشأ بواسطة' : 'Created by', render: (e) => <span className="font-mono text-xs">{e.created_by || '-'}</span> },
+    movementActors.column('created_by', lang === 'ar' ? 'سجّل المصروف' : 'Recorded by', lang === 'ar'),
+    movementActors.column('voided_by', lang === 'ar' ? 'عكس المصروف' : 'Reversed by', lang === 'ar'),
     { key: 'created_at', header: isAr ? 'وقت الإنشاء' : 'Created at', render: (e) => e.created_at ? formatDateTime(e.created_at, lang) : '-' },
     { key: 'notes', header: t('notes'), render: (e) => e.notes || '-' },
     { key: 'void_reason', header: isAr ? 'سبب العكس/الإلغاء' : 'Void/reversal reason', render: (e) => e.void_reason || '-' },
