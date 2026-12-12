@@ -18,7 +18,7 @@ import { useSettings } from '@/context/SettingsContext';
 import { useBranches } from '@/hooks/useBranches';
 import { usePaginatedRows } from '@/hooks/usePaginatedRows';
 import type { Expense } from '@/lib/types';
-import { fetchExpensePostingOptions, type ExpenseAccountOption, type TreasuryOption } from '../services/expenseOptions';
+import { fetchExpensePostingOptions, verifyPostedExpense, type ExpenseAccountOption, type TreasuryOption } from '../services/expenseOptions';
 
 const EXPENSE_CATEGORIES = ['rent', 'utilities', 'salaries', 'supplies', 'maintenance', 'marketing', 'transport', 'other'];
 
@@ -348,9 +348,7 @@ export function ExpensesPage() {
     let verified = false;
     try {
       if (savedId) {
-        const { data: saved, error: readError } = await api.supabase.from('expenses')
-          .select('id, expense_date').eq('id', savedId).eq('branch_id', effectiveBranchId).maybeSingle();
-        verified = !readError && saved?.id === savedId;
+        verified = await verifyPostedExpense(savedId, effectiveBranchId);
       }
       await reloadExpenses();
     } catch {
