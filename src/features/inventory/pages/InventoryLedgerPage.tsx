@@ -1,4 +1,5 @@
-﻿import { useCallback, useEffect, useRef, useState } from 'react';
+import { useMovementActors } from '@/hooks/useMovementActors';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpenText } from 'lucide-react';
 import { rpc } from '@/api/rpc';
 import { useLanguage } from '@/context/LanguageContext';
@@ -219,7 +220,9 @@ export function InventoryLedgerPage() {
     </span>;
   };
 
+  const movementActors = useMovementActors('inventory_ledger', rows, row => row.ledger_id);
   const columns: Column<LedgerRow>[] = [
+    movementActors.column('created_by', lang === 'ar' ? 'منفذ حركة المخزون' : 'Performed by', lang === 'ar'),
     { key: 'created_at', header: t('from'), render: (r) => (
       <div className="text-sm">
         <p className="text-ui-text">{formatDateTime(r.created_at, lang)}</p>
