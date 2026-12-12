@@ -38,3 +38,10 @@ export async function fetchExpensePostingOptions(branchId: string): Promise<{
     ),
   };
 }
+
+/** Verify a posted expense through the caller's existing branch and RLS scope. */
+export async function verifyPostedExpense(expenseId: string, branchId: string): Promise<boolean> {
+  const { data, error } = await supabase.from('expenses')
+    .select('id').eq('id', expenseId).eq('branch_id', branchId).maybeSingle();
+  return !error && data?.id === expenseId;
+}
