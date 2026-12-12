@@ -1,6 +1,6 @@
+import { useMovementActors } from '@/hooks/useMovementActors';
 import { useEffect, useMemo, useState } from 'react';
 import { Timer, Play, Square, Printer, FileText, CalendarCheck, AlertTriangle } from 'lucide-react';
-import { supabase } from '@/api';
 import * as api from '@/api';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
@@ -26,7 +26,6 @@ import { buildA4DayClosingReportHtml, fetchDayClosingReportServer } from '../ser
 import { enqueueCloudReportPrint } from '../../pos/services/cloudPrint';
 import { enqueueAutomaticShiftZReport } from '../services/automaticShiftPrint';
 
-interface ShiftUserRow { id: string; full_name: string | null; email: string | null; }
 interface ActiveShiftPayload { open?: boolean; shift?: { id?: string; expected?: number }; }
 interface ShiftCloseResult extends RpcResult {
   open_order_count?: number;
@@ -92,7 +91,7 @@ export function ShiftsPage() {
   const currency = effectiveSettings(branchFilter)?.currency || 'EGP';
   const targetBranchId = branchFilter || user?.branch_id || '';
   const targetBusinessDaySettings = targetBranchId ? branchSettingsMap[targetBranchId] : null;
-  const [users, setUsers] = useState<ShiftUserRow[]>([]);
+  const movementActors = useMovementActors('shifts', items);
   const [liveExpectedByShift, setLiveExpectedByShift] = useState<Record<string, number>>({});
 
   const [openModal, setOpenModal] = useState(false);
@@ -106,11 +105,6 @@ export function ShiftsPage() {
   const [dayClosing, setDayClosing] = useState(false);
   const [dayDate, setDayDate] = useState(() => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' }));
 
-  async function loadMeta() {
-    const { data } = await supabase.from('users').select('id, full_name, email');
-    setUsers((data as ShiftUserRow[]) || []);
-  }
-  useEffect(() => { void loadMeta(); }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -137,13 +131,11 @@ export function ShiftsPage() {
   };
 
   const joinedItems = useMemo(() => {
-    const cashierById = new Map(users.map((u) => [u.id, u]));
     return items.map((s) => ({
       ...s,
       branch: branches.find((b) => b.id === s.branch_id),
-      cashier: cashierById.get(s.cashier_id) as unknown as Shift['cashier'],
     }));
-  }, [items, users, branches]);
+  }, [items, branches]);
 
   const openShift = async () => {
     if (!can('shifts.open')) return;
@@ -420,13 +412,13 @@ export function ShiftsPage() {
   const filtered = joinedItems.filter((i) => {
     if (!search) return true;
     const s = search.toLowerCase();
-    return i.id?.toLowerCase().includes(s) || i.cashier?.full_name?.toLowerCase().includes(s) || i.branch?.name?.toLowerCase().includes(s);
+    return i.id?.toLowerCase().includes(s) || movementActors.label(i, 'cashier_id', isAr).toLowerCase().includes(s) || i.branch?.name?.toLowerCase().includes(s);
   });
 
   const columns: Column<Shift>[] = [
     { key: 'opened_at', header: t('openedAt'), render: (r) => <span className="text-sm text-ui-muted">{formatDateTime(r.opened_at, lang)}</span> },
     { key: 'branch', header: t('branch'), render: (r) => <BranchBadge name={r.branch?.name || '-'} /> },
-    { key: 'cashier', header: t('cashier'), render: (r) => r.cashier?.full_name || r.cashier?.email || '-' },
+    movementActors.column('cashier_id', isAr ? 'فتح الوردية' : 'Opened by', isAr),
     { key: 'status', header: t('shiftStatus'), render: (r) => <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${r.status === 'open' ? 'bg-ui-success-soft text-ui-success' : 'bg-ui-page-alt text-ui-muted'}`}>{t(r.status === 'open' ? 'open' : 'closed')}</span> },
     { key: 'opening_amount', header: t('openingAmount'), render: (r) => <span className="text-sm">{formatCurrency(r.opening_amount, currency, lang)}</span> },
     { key: 'expected_amount', header: t('expectedAmount'), render: (r) => <span className="text-sm">{formatCurrency(getExpectedAmount(r), currency, lang)}</span> },

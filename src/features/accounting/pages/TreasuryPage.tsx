@@ -1,3 +1,4 @@
+import { useMovementActors } from '@/hooks/useMovementActors';
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { Landmark, ArrowLeftRight, PiggyBank, HandCoins, Wallet, FileText } from 'lucide-react';
 import * as api from '@/api';
@@ -295,7 +296,9 @@ export function TreasuryPage() {
     { key: 'balance', header: t('balance'), render: (b) => <span className="font-semibold text-ui-success dark:text-ui-success">{formatCurrency(b.balance, currency, lang)}</span> },
   ];
 
+  const movementActors = useMovementActors('treasury_transactions', transactions);
   const txColumns: Column<TreasuryTransaction>[] = [
+    movementActors.column('created_by', lang === 'ar' ? 'منفذ الحركة' : 'Performed by', lang === 'ar'),
     { key: 'created_at', header: t('date'), render: (tx) => formatDateTime(tx.created_at, lang) },
     { key: 'transaction_type', header: t('referenceType'), render: (tx) => (
       <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${tx.transaction_type === 'deposit' ? 'bg-ui-success-soft text-ui-success dark:text-ui-success' : tx.transaction_type === 'withdrawal' ? 'bg-ui-danger-soft text-ui-danger dark:text-ui-danger' : 'bg-ui-info-soft text-ui-info dark:text-ui-info'}`}>
