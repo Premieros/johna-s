@@ -1,4 +1,4 @@
-import { useMovementActors } from '@/hooks/useMovementActors';
+import { useMovementActors, fetchMovementActors, movementActorLabel, type LabelMap } from '@/hooks/useMovementActors';
 import { useEffect, useRef, useState } from 'react';
 import { Download, Pencil, Plus, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import * as api from '@/api';
@@ -418,6 +418,7 @@ export function ExpensesPage() {
     const exportRows = term
       ? all.filter((e) => [e.category, e.description, e.payment_method].some((value) => String(value || '').toLowerCase().includes(term)))
       : all;
+    const names = await fetchMovementActors('expenses', exportRows.map(e => e.id)).catch((): LabelMap => new Map());
     exportToExcel(exportRows.map((e) => {
       const account = expenseAccounts.find((item) => item.id === e.account_id);
       const treasury = treasuryAccounts.find((item) => item.id === e.treasury_account_id);
@@ -435,10 +436,12 @@ export function ExpensesPage() {
         PaymentSource: treasury?.account_name || '',
         Branch: branch?.name || '',
         ShiftId: e.shift_id || '',
-        CreatedBy: e.created_by || '',
+        CreatedBy: movementActorLabel(names, e.id, 'created_by', isAr),
+        CreatedById: e.created_by || '',
         Notes: e.notes || '',
         VoidedAt: e.voided_at || '',
-        VoidedBy: e.voided_by || '',
+        VoidedBy: e.voided_by ? movementActorLabel(names, e.id, 'voided_by', isAr) : '',
+        VoidedById: e.voided_by || '',
         VoidReason: e.void_reason || '',
         ExpenseId: e.id,
       };
