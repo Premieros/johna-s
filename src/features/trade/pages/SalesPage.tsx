@@ -1,3 +1,4 @@
+import { useMovementActors } from '@/hooks/useMovementActors';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useState } from 'react';
 import { APP_ROUTES } from '@/core/navigation/routes';
@@ -568,7 +569,10 @@ export function SalesPage() {
 
   const PAYMENT_LABELS: Record<string, string> = { cash: t('cash'), card: t('card'), transfer: t('transfer'), credit: t('credit') };
 
+  const movementActors = useMovementActors('sales', items);
   const columns: Column<SaleRow>[] = [
+    movementActors.column('cashier_id', lang === 'ar' ? 'الكاشير المسجل' : 'Recorded cashier', lang === 'ar'),
+    movementActors.column('salesperson_id', lang === 'ar' ? 'البائع' : 'Salesperson', lang === 'ar'),
     { key: 'invoice_number', header: t('invoiceNumber'), render: (r) => (
       <div className="flex items-start gap-2">
         <FileText className="mt-0.5 w-4 h-4 text-brand-500" />
