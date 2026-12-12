@@ -43,4 +43,34 @@ describe('expense registration visibility', () => {
     fireEvent.click(screen.getByRole('button', { name: 'add' }));
     await waitFor(() => expect(screen.getByDisplayValue('2026-12-12')).toBeTruthy());
   });
+  async function fill() {
+    fireEvent.click(screen.getByRole('button', { name: 'add' }));
+    await waitFor(() => expect(screen.getByDisplayValue('2026-12-12')).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('expenseCategory'), { target: { value: 'other' } });
+    fireEvent.change(screen.getByLabelText('amount'), { target: { value: '200' } });
+    return screen.getByRole('button', { name: 'save' });
+  }
+  it('locks a pending save, reads back its row, and refreshes once', async () => {
+    let resolvePost!: (value: unknown) => void;
+    m.post.mockImplementation(() => new Promise(resolve => { resolvePost = resolve; }));
+    render(<ExpensesPage />);
+    const save = await fill();
+    fireEvent.click(save);
+    fireEvent.click(save);
+    await waitFor(() => expect(m.post).toHaveBeenCalledTimes(1));
+    resolvePost({ data: { success: true, expense_id: 'new' }, error: null });
+    await waitFor(() => expect(m.show).toHaveBeenCalledWith('Expense saved for 2026-12-12', 'success'));
+    expect(m.read).toHaveBeenCalledTimes(1);
+    expect(m.refresh).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+  it('does not reopen or retry a committed write if read-back fails', async () => {
+    m.post.mockResolvedValue({ data: { success: true, expense_id: 'new' }, error: null });
+    m.read.mockResolvedValue({ data: null, error: { message: 'read failed' } });
+    render(<ExpensesPage />);
+    fireEvent.click(await fill());
+    await waitFor(() => expect(m.show).toHaveBeenCalledWith(expect.stringContaining('do not post again'), 'warning'));
+    expect(m.post).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
 });
