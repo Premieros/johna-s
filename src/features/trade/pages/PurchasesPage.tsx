@@ -1,4 +1,4 @@
-import { useMovementActors } from '@/hooks/useMovementActors';
+import { useMovementActors, fetchMovementActors, movementActorLabel, type LabelMap } from '@/hooks/useMovementActors';
 import { loadRawMaterialDisplayPrices, rawCurrentPriceMap } from '@/features/costing/services/rawCurrentPriceData';
 import { convertPurchaseUnitPrice } from '../services/purchasePriceUnits';
 import { PurchaseRawQuickPicker } from '../components/PurchaseRawQuickPicker';
@@ -472,8 +472,12 @@ export function PurchasesPage() {
 
   const handleExport = async () => {
     const all = await fetchAllPurchases();
-    exportToExcel(all.filter((p) => showCorrectionRevisions || !isCorrectionRevision(p)).map((p) => ({
+    const exportRows = all.filter((p) => showCorrectionRevisions || !isCorrectionRevision(p));
+    const names = await fetchMovementActors('purchases', exportRows.map(p => p.id)).catch((): LabelMap => new Map());
+    exportToExcel(exportRows.map((p) => ({
       Invoice: p.invoice_number,
+      PurchasedBy: movementActorLabel(names, p.id, 'buyer_id', lang === 'ar'),
+      ApprovedBy: movementActorLabel(names, p.id, 'approved_by', lang === 'ar'),
       Date: formatDate(p.created_at, lang),
       Supplier: (p as Purchase & { supplier?: Supplier }).supplier?.name || '',
       Payment: purchasePaymentLabel(p.payment_method, lang as 'ar' | 'en'),
