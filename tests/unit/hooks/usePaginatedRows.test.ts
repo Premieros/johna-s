@@ -7,6 +7,8 @@ interface Call {
   range?: [number, number];
   filters: { col: string; val: unknown }[];
   head: boolean;
+  ordering: string[];
+  or?: string;
 }
 
 const mockAuth = vi.hoisted(() => ({ userId: 'user-1' }));
@@ -33,8 +35,10 @@ const mockSupabase = vi.hoisted(() => {
       return this;
     }
     cursorFilter?: string;
+    ordering: string[] = [];
     or(value: string) { this.cursorFilter=value; return this; }
-    order() {
+    order(column: string) {
+      this.ordering.push(column);
       return this;
     }
     range(from: number, to: number) {
@@ -54,6 +58,8 @@ const mockSupabase = vi.hoisted(() => {
         range: this.selectOpts?.head ? undefined : [this.rangeFrom ?? 0, this.rangeTo ?? 0],
         filters: this.filters,
         head: !!this.selectOpts?.head,
+        ordering: this.ordering,
+        or: this.cursorFilter,
       });
       const fail = mockState.errors[this.table];
       if (fail) {
@@ -96,6 +102,24 @@ describe('usePaginatedRows', () => {
     mockState.calls = [];
     mockAuth.userId = 'user-1';
     clearPaginatedRowsSessionCache();
+  });
+
+  it('applies the expiry predicate to each bounded page with an ID tie-breaker and no extra count query', async () => {
+    const table = 'raw_material_batches';
+    const or = 'and(quantity.gt.0,expiry_date.lte.2027-01-31)';
+    seed(table, 3);
+    const { result } = renderHook(() => usePaginatedRows<{ id: number }>({
+      table, or, branch_id: 'branch-a', pageSize: 2,
+      order: { column: 'expiry_date', tieBreaker: 'id' },
+    }));
+    await waitFor(() => expect(result.current.rows).toHaveLength(2));
+    await act(() => result.current.loadMore());
+    expect(result.current.rows).toHaveLength(3);
+    expect(dataCalls(table)).toEqual([
+      expect.objectContaining({ range: [0, 2], or, ordering: ['expiry_date', 'id'], filters: [{ col: 'branch_id', val: 'branch-a' }] }),
+      expect.objectContaining({ range: [2, 4], or, ordering: ['expiry_date', 'id'], filters: [{ col: 'branch_id', val: 'branch-a' }] }),
+    ]);
+    expect(countCalls(table)).toEqual([]);
   });
 
   it('keeps tied timestamps stable when newer financial rows arrive between pages', async () => {
