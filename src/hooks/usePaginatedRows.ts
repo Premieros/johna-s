@@ -14,7 +14,7 @@ export interface PaginatedQueryOptions {
   /** Column list for the data query (supports relations). Default '*' */
   select?: string;
   /** Server-side ordering applied to the data query. */
-  order?: { column: string; ascending?: boolean };
+  order?: { column: string; ascending?: boolean; tieBreaker?: string };
   /** Equality filter on branch_id (skipped when null/undefined). */
   branch_id?: string | null;
   /** Optional PostgREST OR expression for trusted page-defined compound scopes. */
@@ -95,6 +95,7 @@ export function usePaginatedRows<T>(opts: PaginatedQueryOptions): UsePaginatedRo
   const searchKey = JSON.stringify({ term: search?.term ?? '', columns: search?.columns ?? [], relations: search?.relations ?? {} });
   const orderKey = order?.column ?? '';
   const orderAsc = order?.ascending !== false;
+  const orderTieBreaker = order?.tieBreaker ?? '';
   const userId = user?.id ?? 'anonymous';
 
   const queryKey = useMemo(
@@ -104,6 +105,7 @@ export function usePaginatedRows<T>(opts: PaginatedQueryOptions): UsePaginatedRo
       select,
       orderKey,
       orderAsc,
+      orderTieBreaker,
       branch_id: branch_id ?? null,
       or: or ?? null,
       filterKey,
@@ -112,7 +114,7 @@ export function usePaginatedRows<T>(opts: PaginatedQueryOptions): UsePaginatedRo
       minValue: min?.value ?? null,
       pageSize, cursorPagination,
     }),
-    [userId, table, select, orderKey, orderAsc, branch_id, or, filterKey, searchKey, min?.column, min?.value, pageSize, cursorPagination],
+    [userId, table, select, orderKey, orderAsc, orderTieBreaker, branch_id, or, filterKey, searchKey, min?.column, min?.value, pageSize, cursorPagination],
   );
 
   const initialCache = readSessionCache<T>(queryKey);
@@ -179,7 +181,8 @@ export function usePaginatedRows<T>(opts: PaginatedQueryOptions): UsePaginatedRo
         select: (columns: string) => FilterBuilder;
       };
       let q = applyFilters(source.select(select));
-      if (order) q = q.order(order.column, { ascending: orderAsc });
+      if (orderKey) q = q.order(orderKey, { ascending: orderAsc });
+      if (orderTieBreaker && !cursorPagination) q = q.order(orderTieBreaker, { ascending: orderAsc });
       if (cursorPagination && orderKey === 'created_at') {
         q = q.order('id', { ascending: orderAsc });
         if (after) {
@@ -192,8 +195,7 @@ export function usePaginatedRows<T>(opts: PaginatedQueryOptions): UsePaginatedRo
       }
       return q.range(from, to);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by stable orderKey/orderAsc; `order` identity changes each render
-    [table, select, applyFilters, orderKey, orderAsc, cursorPagination]
+    [table, select, applyFilters, orderKey, orderAsc, orderTieBreaker, cursorPagination]
   );
 
   // Synchronize display scope before paint. This prevents a branch/filter change
