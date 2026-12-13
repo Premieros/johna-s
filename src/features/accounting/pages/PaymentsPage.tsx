@@ -1,3 +1,4 @@
+import { useMovementActors } from '@/hooks/useMovementActors';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { HandCoins, Phone, User, Building2 } from 'lucide-react';
@@ -288,7 +289,9 @@ export function PaymentsPage({ fixedTab }: { fixedTab?: Tab } = {}) {
     { key: 'actions', header: t('actions'), render: (r) => canPaySupplier ? <Button size="sm" onClick={() => openPay(r)} disabled={sourcesScope !== scopeKey}><HandCoins className="w-4 h-4" /> {t('paySupplier')}</Button> : null },
   ];
 
+  const movementActors = useMovementActors('customer_payments', payments);
   const paymentColumns: Column<CustomerPayment>[] = [
+    movementActors.column('created_by', lang === 'ar' ? 'منفذ التحصيل' : 'Collected by', lang === 'ar'),
     { key: 'created_at', header: t('date'), render: (p) => formatDateTime(p.created_at, lang) },
     { key: 'customer', header: t('customer'), render: (p) => p.customer?.name || '-' },
     { key: 'reference_number', header: t('entryNumber'), render: (p) => <span className="font-mono text-xs">{p.reference_number}</span> },
@@ -296,7 +299,9 @@ export function PaymentsPage({ fixedTab }: { fixedTab?: Tab } = {}) {
     { key: 'amount', header: t('amount'), render: (p) => <span className="font-semibold text-ui-success dark:text-ui-success">{formatCurrency(p.amount, currency, lang)}</span> },
   ];
 
+  const supplierActors = useMovementActors('supplier_payments', supplierPayments);
   const supplierPaymentColumns: Column<SupplierPayment>[] = [
+    supplierActors.column('created_by', lang === 'ar' ? 'منفذ السداد' : 'Paid by', lang === 'ar'),
     { key: 'created_at', header: t('date'), render: (p) => formatDateTime(p.created_at, lang) },
     { key: 'supplier', header: t('supplier'), render: (p) => p.supplier?.name || '-' },
     { key: 'reference_number', header: t('entryNumber'), render: (p) => <span className="font-mono text-xs">{p.reference_number}</span> },

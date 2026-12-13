@@ -1,3 +1,4 @@
+import { useMovementActors } from '@/hooks/useMovementActors';
 import { useState } from 'react';
 import { ScrollText } from 'lucide-react';
 import { useLanguage } from '@/context/LanguageContext';
@@ -29,11 +30,12 @@ export function AuditLogPage() {
     pageSize: 200,
   });
 
-  const filtered = items.filter((a) => !search || a.action.toLowerCase().includes(search.toLowerCase()) || a.entity?.toLowerCase().includes(search.toLowerCase()) || a.user_email?.toLowerCase().includes(search.toLowerCase()));
+  const movementActors = useMovementActors('audit_log', items);
+  const filtered = items.filter((a) => !search || a.action.toLowerCase().includes(search.toLowerCase()) || a.entity?.toLowerCase().includes(search.toLowerCase()) || a.user_email?.toLowerCase().includes(search.toLowerCase()) || movementActors.label(a, 'user_id', lang === 'ar').toLowerCase().includes(search.toLowerCase()));
 
   const columns: Column<AuditLog>[] = [
     { key: 'created_at', header: t('date'), render: (a) => <span className="text-sm text-ui-muted">{formatDateTime(a.created_at, lang)}</span> },
-    { key: 'user_email', header: t('user'), render: (a) => a.user_email || '-' },
+    movementActors.column('user_id', lang === 'ar' ? 'منفذ العملية' : 'Performed by', lang === 'ar'),
     { key: 'branch', header: t('branch'), render: (a) => <BranchBadge name={branches.find((b) => b.id === a.branch_id)?.name || '-'} /> },
     { key: 'action', header: t('action'), render: (a) => (
       <span className={`px-2 py-0.5 rounded-full text-xs font-medium capitalize ${

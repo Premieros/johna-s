@@ -1,3 +1,4 @@
+import { useMovementActors } from '@/hooks/useMovementActors';
 import { useEffect, useRef, useState } from 'react';
 import { ClipboardCheck, Plus, Eye, Send, CheckCircle2, XCircle, CheckCheck, Trash2, Download, Upload } from 'lucide-react';
 import * as api from '@/api';
@@ -363,7 +364,11 @@ export function StockCountsPage() {
   };
   const typePill = (type: string) => <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-ui-page-alt text-ui-muted">{typeOptions.find((x) => x.key === type)?.label || type}</span>;
 
+  const movementActors = useMovementActors('stock_counts', counts);
   const columns: Column<StockCount>[] = [
+    movementActors.column('created_by', lang === 'ar' ? 'أنشأ الجرد' : 'Created by', lang === 'ar'),
+    movementActors.column('submitted_by', lang === 'ar' ? 'أرسل الجرد' : 'Submitted by', lang === 'ar'),
+    movementActors.column('approved_by', lang === 'ar' ? 'اعتمد الجرد' : 'Approved by', lang === 'ar'),
     { key: 'number', header: t('countNumber'), render: (c) => <div className="text-sm"><p className="font-medium text-ui-text">{c.count_number || '#' + String(c.id).slice(0, 8)}</p><p className="text-xs text-ui-subtle">{formatDateTime(c.created_at, lang)}</p></div> },
     { key: 'branch', header: t('branch'), render: (c) => c.branch?.name || '-' },
     { key: 'warehouse', header: t('warehouse'), render: (c) => c.warehouse?.name || '-' },

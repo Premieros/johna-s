@@ -1,3 +1,7 @@
+## Current active branch — 2026-12-12 — movement actor visibility
+
+- **Current active branch:** `feat/movement-actor-visibility-20261212`. Mandatory log: `docs/MOVEMENT_ACTOR_VISIBILITY_20261212.md`. Owner requested the recorded movement actor be visible to all authorized viewers, not only managers and owners. Candidate read/display change only; preserve all existing financial history, permissions, tenant and branch isolation. No production migration before exact-head Full Verify and schema parity/release gates. Earlier work entries below are historical/paused for this scope.
+
 ## Employee-only products — 2026-12-08
 
 - Active candidate: `feat/employee-only-products-20261208`; mandatory log `docs/STAFF_ONLY_PRODUCTS_20261208.md`. Owner requests Arabic employee label and products exclusive to employee POS orders. Default regular, no automatic permission grants, no production changes before verification and approval.

@@ -1,3 +1,4 @@
+import { useMovementActors } from '@/hooks/useMovementActors';
 import { useEffect, useMemo, useState, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Plus, CheckCircle2, XCircle, ArrowLeftRight, Trash2 } from 'lucide-react';
@@ -456,7 +457,10 @@ export function TransfersPage() {
     return <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${map[status] || map.pending}`}>{label[status] || status}</span>;
   };
 
+  const movementActors = useMovementActors('warehouse_transfers', transfers);
   const columns: Column<TransferRow>[] = [
+    movementActors.column('requested_by', lang === 'ar' ? 'طلب التحويل' : 'Requested by', lang === 'ar'),
+    movementActors.column('approved_by', lang === 'ar' ? 'اعتمد التحويل' : 'Approved by', lang === 'ar'),
     { key: 'transfer_number', header: t('transferNumber'), render: (tr) => <div className="flex items-center gap-2"><div className="w-8 h-8 rounded-lg bg-ui-info-soft flex items-center justify-center text-ui-info"><ArrowLeftRight className="w-4 h-4" /></div><div><p className="font-semibold text-ui-text">{tr.transfer_number}</p>{tr.reason && <p className="text-xs text-ui-subtle">{tr.reason}</p>}</div></div> },
     { key: 'from', header: t('fromWarehouse'), render: (tr) => <div>{tr.from_warehouse?.name || '-'}<div className="mt-1"><BranchBadge name={tr.branch?.name || '-'} /></div></div> },
     { key: 'to', header: t('toWarehouse'), render: (tr) => <div>{tr.to_warehouse?.name || '-'}<div className="mt-1"><BranchBadge name={destinationBranchName(tr)} /></div></div> },

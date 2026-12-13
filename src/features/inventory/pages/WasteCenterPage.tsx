@@ -1,3 +1,4 @@
+import { useMovementActors } from '@/hooks/useMovementActors';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Plus, Check, X, BarChart3 } from 'lucide-react';
 import { useLanguage } from '@/context/LanguageContext';
@@ -150,7 +151,10 @@ export function WasteCenterPage() {
   const typeLabel = (v: string) => WASTE_TYPES.find(w => w.value === v)?.[ar ? 'ar' : 'en'] ?? v;
   const statusColor = (s: string) => s === 'approved' ? 'text-ui-success' : s === 'rejected' ? 'text-ui-danger' : 'text-ui-warning';
 
+  const movementActors = useMovementActors('waste_entries', entries);
   const baseColumns: Column<WasteEntry>[] = [
+    movementActors.column('created_by', lang === 'ar' ? 'سجّل الهالك' : 'Recorded by', lang === 'ar'),
+    movementActors.column('approved_by', lang === 'ar' ? 'اعتمد الهالك' : 'Approved by', lang === 'ar'),
     { key: 'created_at', header: ar ? 'التاريخ' : 'Date', render: r => new Date(r.created_at).toLocaleDateString(ar ? 'ar-EG-u-ca-gregory' : 'en-US-u-ca-gregory') },
     { key: 'waste_type', header: ar ? 'النوع' : 'Type', render: r => typeLabel(r.waste_type) },
     { key: 'product', header: ar ? 'عنصر المخزون' : 'Inventory Item', render: r => {

@@ -5,6 +5,7 @@ import {ReceivingPage} from '@/features/trade/pages/ReceivingPage';
 const m=vi.hoisted(()=>({granted:new Set<string>(),receive:vi.fn()}));
 vi.mock('@/lib/permissions',()=>({useCan:()=> (p:string)=>m.granted.has(p)}));
 vi.mock('@/lib/useBranchFilter',()=>({useBranchFilter:()=> 'branch'}));
+vi.mock('@/context/AuthContext',()=>({useAuth:()=>({user:{id:'receiver-test'}})}));
 vi.mock('@/context/LanguageContext',()=>({useLanguage:()=>({lang:'en',t:(k:string)=>k})}));
 vi.mock('@/context/SettingsContext',()=>({useSettings:()=>({settings:{currency:'EGP'},effectiveSettings:()=>({currency:'EGP'})})}));
 vi.mock('@/hooks/useBranches',()=>({useBranches:()=>({branches:[{id:'branch',name:'Branch'}]})}));
