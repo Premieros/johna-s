@@ -2,6 +2,13 @@ import type { ApiResult } from '../types';
 import type { RpcResult, LowStockAlertRow, StockValuationRow, StockValuationSummaryRow, ExpiringBatchRow, RawStockSummaryRow } from '@/lib/types';
 import { rpc } from '../rpc';
 
+export type RawStockHealthMode = 'cover' | 'idle';
+export type RawStockHealthRow = {
+  id: string; name: string; code: string | null; unit: string;
+  on_hand: number; net_issued: number; cover_days: number | null;
+};
+export type RawStockHealthReport = { branch_id: string; from: string; to: string; rows: RawStockHealthRow[] };
+
 type StockCountInputItem = {
   product_id?: string | null;
   raw_material_id?: string | null;
@@ -11,6 +18,9 @@ type StockCountInputItem = {
 };
 
 export const inventory = {
+  getRawStockHealth(p: { p_branch_id: string; p_mode: RawStockHealthMode; p_offset: number }, signal?: AbortSignal): ApiResult<RawStockHealthReport> {
+    return rpc('get_raw_stock_health', p, signal);
+  },
   getRawMaterialStockSummary(p: { p_branch_id: string | null; p_offset: number; p_limit: number }): ApiResult<RawStockSummaryRow[]> { return rpc('get_raw_material_stock_summary', p); },
   adjustStock(p: { p_inventory_id: string; p_new_quantity: number; p_reason: string | null }): ApiResult<RpcResult> { return rpc('adjust_stock', p); },
   adjustRawStock(p: { p_raw_material_id: string; p_branch_id: string; p_new_quantity: number; p_reason: string | null }): ApiResult<RpcResult> { return rpc('adjust_raw_stock', p); },
