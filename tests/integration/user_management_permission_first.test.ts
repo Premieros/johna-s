@@ -131,6 +131,9 @@ describe.skipIf(skip)('QA batch 1 — Permission-First user management lifecycle
 
   it('allows an owner to create only a matching branch role and persists the primary grant exactly once', async () => {
     const ownerId = randomUUID();
+    // Match the observed production owner grant, not a role-name bypass.
+    // The disposable baseline may have an unconfigured owner role.
+    await client.query(`UPDATE public.roles SET permissions='["users.create"]'::jsonb WHERE role='owner'`);
     const aRole = `qa_owner_a_${randomUUID().slice(0, 8)}`;
     const bRole = `qa_owner_b_${randomUUID().slice(0, 8)}`;
     await client.query(
@@ -146,6 +149,7 @@ describe.skipIf(skip)('QA batch 1 — Permission-First user management lifecycle
     );
     await client.query("SET LOCAL session_replication_role = 'origin'");
     await client.query("INSERT INTO public.user_branch_access(user_id,branch_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",[ownerId,branchB]);
+    expect(await asUser(ownerId,async()=>(await client.query("SELECT public.can_permission('users.create') allowed,public.user_may_access_branch($1) branch",[branchB])).rows[0])).toEqual({allowed:true,branch:true});
     const deniedEmail = `wrong-branch-${randomUUID()}@test.local`;
     const create = async (role:string, branch:string, email:string) => asUser(ownerId, async () =>
       (await client.query<{r:Rpc}>(
