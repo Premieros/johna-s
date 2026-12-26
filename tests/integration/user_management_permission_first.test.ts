@@ -157,7 +157,7 @@ describe.skipIf(skip)('QA batch 1 — Permission-First user management lifecycle
         [email,'8246','QA Owner Created',role,branch,`owner_created_${randomUUID().slice(0,8)}`]
       )).rows[0].r
     );
-    expect(await create(aRole,branchB,deniedEmail)).toMatchObject({success:false});
+    expect(await create(aRole,branchB,deniedEmail)).toMatchObject({success:false,error:'UNKNOWN_ERROR',detail:expect.stringContaining('role is not assignable in target branch')});
     expect((await client.query("SELECT count(*)::int n FROM auth.users WHERE email=$1",[deniedEmail])).rows[0].n).toBe(0);
     const good = await create(bRole,branchB,`owner-ok-${randomUUID()}@test.local`);
     expect(good).toMatchObject({success:true});
