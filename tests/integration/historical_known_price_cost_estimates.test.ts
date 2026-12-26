@@ -88,9 +88,26 @@ describe.skipIf(!dbUrl)('historical zero consumption priced independently of sto
     await db.query('SAVEPOINT branch_initplan_parity');
     try {
       const before = await metadata(), optimized = await estimates();
+      // Rehearse the historical optimization against the EXACT earlier helper.
+      // Its source-drift guard must keep rejecting a changed helper unchanged.
+      // Only a verified local CI-stub database inside this savepoint may
+      // temporarily install the legacy function for a migration replay.
+      expect(['localhost','127.0.0.1','[::1]'].includes(new URL(dbUrl!).hostname)).toBe(true);
+      expect((await db.query('SELECT auth.is_ci_stub() ok')).rows[0].ok).toBe(true);
+      const approved=readFileSync('supabase/migrations/20261226195515_jonas_block_inactive_branch_grants.sql','utf8');
+      const legacyHelper=approved.replace('      JOIN public.users u ON u.id = uba.user_id AND u.is_active = true\n','');
+      expect(legacyHelper).not.toBe(approved);
+      await db.query(legacyHelper);
+      const legacyBefore=await metadata();
+      expect(await estimates()).toEqual(optimized);
       await replayWithLockRetry(strip(readFileSync('scripts/rollback/branch_read_initplans_20261112.sql','utf8')));
       expect(await estimates()).toEqual(optimized);
       await replayWithLockRetry(strip(readFileSync('supabase/migrations/20261112104610_branch_read_initplans.sql','utf8')));
+      expect(await metadata()).toEqual(legacyBefore);
+      expect(await estimates()).toEqual(optimized);
+      // Reapply the approved active-user guard within the same savepoint and
+      // require byte-for-byte current metadata and behavior restoration.
+      await db.query(approved);
       expect(await metadata()).toEqual(before);
       expect(await estimates()).toEqual(optimized);
     } finally { await db.query('ROLLBACK TO SAVEPOINT branch_initplan_parity'); }
