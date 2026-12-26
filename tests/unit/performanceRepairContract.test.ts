@@ -49,9 +49,10 @@ describe('performance repair contracts', () => {
     expect(realtime).toContain('const eventRefreshTimerRef = useRef<number | null>(null);');
     expect(realtime).toContain('if (inFlightRef.current && loadCyclePromiseRef.current)');
     expect(realtime).toContain('return loadCyclePromiseRef.current;');
-    expect(realtime).toContain('setData(EMPTY_POS_REALTIME);');
+    expect(realtime).toContain('setState(emptyState(scope));');
+    expect(realtime).toContain('state.scope === scope ? state : emptyState(scope)');
     expect(realtime).toContain('eventRefreshTimerRef.current = window.setTimeout');
     expect(realtime).toContain('SNAPSHOT_REFRESH_MIN_INTERVAL_MS');
-    expect(realtime).toContain('while (targetBranch)');
+    expect(realtime).toContain('while (targetScope.branchId && isCurrent(targetScope, targetGeneration))');
   });
 });
