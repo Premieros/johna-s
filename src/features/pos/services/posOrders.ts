@@ -1,4 +1,5 @@
 import { supabase, pos as posApi } from '@/api';
+import { getReportPermissionVersion } from '@/lib/reportRequestCache';
 import type { Branch, Customer, DiningTable, Order, OrderItem, Product } from '@/lib/types';
 import type { OrderKitchenSend, PosRealtimeData } from '../types';
 
@@ -32,12 +33,14 @@ type WorkspaceOrderRow = Order & {
 const OPERATOR_LABEL_CACHE_TTL_MS = 15_000;
 
 type OperatorLabelCacheEntry = {
+  scope: string;
   signature: string;
   fetchedAt: number;
   labels: PosOrderOperatorLabel[];
 };
 
 const operatorLabelCache = new Map<string, OperatorLabelCacheEntry>();
+let lastLabelScope: string | null = null;
 
 function activeOrderOperatorSignature(rows: ActiveOrderSnapshotRow[]): string {
   return rows
@@ -46,18 +49,65 @@ function activeOrderOperatorSignature(rows: ActiveOrderSnapshotRow[]): string {
     .join('|');
 }
 
+// Session claims are used only for local cache partitioning, never to grant
+// access. The existing RPC and its RLS still authorize each server read.
+// No raw bearer token is retained in the cache or logged.
+async function currentLabelIdentity() {
+  try {
+    const { data: { session }, error } = await supabase.auth.getSession();
+    if (error || !session?.user?.id || !session.access_token ||
+        (session.expires_at !== undefined && session.expires_at * 1000 <= Date.now())) return null;
+    const userId = session.user.id;
+    let sessionId: string | null = null;
+    try {
+      const part = session.access_token.split('.')[1];
+      const claims: unknown = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')));
+      if (claims && typeof claims === 'object' && 'sub' in claims && claims.sub === userId &&
+          'session_id' in claims && typeof claims.session_id === 'string' && claims.session_id.length <= 128 && claims.session_id) {
+        sessionId = claims.session_id;
+      }
+    } catch { /* Unrecognized claim format: use RPC but never cache. */ }
+    const permissionVersion = getReportPermissionVersion();
+    return { userId, sessionId, permissionVersion, token: session.access_token,
+      scope: sessionId ? JSON.stringify([userId, sessionId, permissionVersion]) : null };
+  } catch {
+    return null;
+  }
+}
+
 async function getOperatorLabels(branchId: string, rows: ActiveOrderSnapshotRow[]): Promise<PosOrderOperatorLabel[]> {
+  if (!rows.length) return [];
+  const identity = await currentLabelIdentity();
+  const scope = identity?.scope ?? null;
+  if (!scope || scope !== lastLabelScope) {
+    operatorLabelCache.clear();
+    lastLabelScope = scope;
+  }
+  if (!identity) return [];
   const signature = activeOrderOperatorSignature(rows);
   const now = Date.now();
   const cached = operatorLabelCache.get(branchId);
-  if (cached && cached.signature === signature && now - cached.fetchedAt < OPERATOR_LABEL_CACHE_TTL_MS) {
+  if (scope && cached && cached.scope === scope && cached.signature === signature && now - cached.fetchedAt < OPERATOR_LABEL_CACHE_TTL_MS) {
     return cached.labels;
   }
 
-  const operatorRes = await supabase.rpc('get_pos_order_operator_labels', { p_branch_id: branchId });
-  const labels = (operatorRes.data as PosOrderOperatorLabel[] | null) || [];
-  operatorLabelCache.set(branchId, { signature, fetchedAt: now, labels });
-  return labels;
+  try {
+    const operatorRes = await supabase.rpc('get_pos_order_operator_labels', { p_branch_id: branchId });
+    if (operatorRes.error || !Array.isArray(operatorRes.data)) return [];
+    const current = await currentLabelIdentity();
+    // Never publish an old session's response after a user or permission
+    // change. Without a session claim, compare only transient token values.
+    if (!current || current.userId !== identity.userId ||
+        current.permissionVersion !== identity.permissionVersion ||
+        (scope ? current.scope !== scope : current.token !== identity.token)) return [];
+    const labels = operatorRes.data as PosOrderOperatorLabel[];
+    if (scope && lastLabelScope === scope) operatorLabelCache.set(branchId, { scope, signature, fetchedAt: now, labels });
+    return labels;
+  } catch {
+    // Labels are optional. Do not lose a valid order/table snapshot, cache
+    // failure as an empty result, or retry the failure automatically.
+    return [];
+  }
 }
 
 

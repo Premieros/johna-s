@@ -42,7 +42,9 @@ describe('POS operator display contract', () => {
     expect(service).toContain('cached.signature === signature');
     expect(service).toContain('now - cached.fetchedAt < OPERATOR_LABEL_CACHE_TTL_MS');
     expect(service).toContain("supabase.rpc('get_pos_order_operator_labels', { p_branch_id: branchId })");
-    expect(service).toContain('operatorLabelCache.set(branchId, { signature, fetchedAt: now, labels })');
+    expect(service).toContain('operatorLabelCache.set(branchId, { scope, signature, fetchedAt: now, labels })');
+    expect(service).toContain('cached.scope === scope');
+    expect(service).toContain('getReportPermissionVersion()');
   });
 
   it('shows the operator name on every active POS order and occupied-table surface', () => {
