@@ -93,6 +93,12 @@ describe.skipIf(!local)('Jonas inactive-branch-grant candidate — native RLS', 
         return (await q('SELECT count(*)::int n FROM public.user_branch_access WHERE user_id=$1 AND branch_id=$2',[employee,b])).rows[0].n;
       }
 
+      const migration=readFileSync('supabase/migrations/20261226195515_jonas_block_inactive_branch_grants.sql','utf8');
+      // Reconstruct the exact prior helper inside this isolated rollback-only
+      // fixture, even when CI has already replayed the approved migration.
+      const legacy=migration.replace('      JOIN public.users u ON u.id = uba.user_id AND u.is_active = true\n','');
+      expect(legacy).not.toBe(migration);
+      await q(legacy);
       expect(await accessMatrix(employee)).toEqual({a:true,b:true,c:false});
       expect(await accessibleSettings(employee)).toEqual([a,b].sort());
       expect(await accessMatrix(admin)).toEqual({a:true,b:true,c:true});
@@ -107,8 +113,7 @@ describe.skipIf(!local)('Jonas inactive-branch-grant candidate — native RLS', 
       expect(await grantCount()).toBe(1);
 
       const functionAcl = await q("SELECT proowner::text,proacl::text FROM pg_proc WHERE oid='public.user_may_access_branch(uuid)'::regprocedure");
-      const candidate=readFileSync('scripts/db/candidates/jonas_inactive_branch_grants_NOT_FOR_PRODUCTION.sql','utf8');
-      await q(candidate);
+      await q(migration);
       expect((await q("SELECT proowner::text,proacl::text FROM pg_proc WHERE oid='public.user_may_access_branch(uuid)'::regprocedure")).rows).toEqual(functionAcl.rows);
 
       // Same stale subject, unchanged stored grant: both direct and explicit
