@@ -129,6 +129,40 @@ describe.skipIf(skip)('QA batch 1 — Permission-First user management lifecycle
     expect(stored.rows[0]).toMatchObject({ role: targetRole, branch_id: branchA, auth_count: '1' });
   });
 
+  it('allows an owner to create only a matching branch role and persists the primary grant exactly once', async () => {
+    const ownerId = randomUUID();
+    const aRole = `qa_owner_a_${randomUUID().slice(0, 8)}`;
+    const bRole = `qa_owner_b_${randomUUID().slice(0, 8)}`;
+    await client.query(
+      `INSERT INTO public.roles(role,name_ar,name_en,permissions,scope,branch_id,is_active)
+       VALUES ($1,'QA A','QA A','[]'::jsonb,'branch',$3,true),
+              ($2,'QA B','QA B','[]'::jsonb,'branch',$4,true)`,
+      [aRole,bRole,branchA,branchB],
+    );
+    await client.query("SET LOCAL session_replication_role = 'replica'");
+    await client.query(
+      "INSERT INTO public.users(id,email,username,full_name,role,branch_id,is_active) VALUES ($1,$2,$3,'QA Owner','owner',$4,true)",
+      [ownerId,`${randomUUID()}@test.local`,`owner_${randomUUID().slice(0,8)}`,branchA],
+    );
+    await client.query("SET LOCAL session_replication_role = 'origin'");
+    await client.query("INSERT INTO public.user_branch_access(user_id,branch_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",[ownerId,branchB]);
+    const deniedEmail = `wrong-branch-${randomUUID()}@test.local`;
+    const create = async (role:string, branch:string, email:string) => asUser(ownerId, async () =>
+      (await client.query<{r:Rpc}>(
+        "SELECT public.create_user($1,$2,$3,$4,$5,true,$6) r",
+        [email,'8246','QA Owner Created',role,branch,`owner_created_${randomUUID().slice(0,8)}`]
+      )).rows[0].r
+    );
+    expect(await create(aRole,branchB,deniedEmail)).toMatchObject({success:false});
+    expect((await client.query("SELECT count(*)::int n FROM auth.users WHERE email=$1",[deniedEmail])).rows[0].n).toBe(0);
+    const good = await create(bRole,branchB,`owner-ok-${randomUUID()}@test.local`);
+    expect(good).toMatchObject({success:true});
+    const id = good.user_id;
+    expect((await client.query("SELECT role,branch_id FROM public.users WHERE id=$1",[id])).rows).toEqual([{role:bRole,branch_id:branchB}]);
+    expect((await client.query("SELECT user_id FROM auth.identities WHERE user_id=$1",[id])).rows).toEqual([{user_id:id}]);
+    expect((await client.query("SELECT branch_id FROM public.user_branch_access WHERE user_id=$1",[id])).rows).toEqual([{branch_id:branchB}]);
+  });
+
   it('does not let users.manage substitute for users.create', async () => {
     const result = await callCreate(manageOnlyId, branchA, `manage-create-${randomUUID()}@test.local`);
     expect(result).toMatchObject({ success: false, error: 'PERMISSION_DENIED' });
