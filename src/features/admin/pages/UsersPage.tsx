@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Edit2, Plus, Shield, Trash2 } from 'lucide-react';
 import * as api from '@/api';
 import { useLanguage } from '@/context/LanguageContext';
@@ -28,7 +28,7 @@ export function UsersPage() {
   const isAr = lang === 'ar';
   const { show } = useToast();
   const { user: me } = useAuth();
-  const { roleMeta, rolesList } = useRoles();
+  const { roleMeta, rolesList, loading: rolesLoading } = useRoles();
   const can = useCan();
   const canManageUsers = can('users.manage');
   const canCreateUsers = can('users.create');
@@ -58,6 +58,8 @@ export function UsersPage() {
   const [newPassword, setNewPassword] = useState('');
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [addModal, setAddModal] = useState(false);
+  const [addSaving, setAddSaving] = useState(false);
+  const createInFlight = useRef(false);
   const [addForm, setAddForm] = useState({ full_name: '', username: '', email: '', password: '', role: 'cashier', branch_id: '', is_active: true });
   const [branchAccessIds, setBranchAccessIds] = useState<string[]>([]);
 
@@ -84,25 +86,51 @@ export function UsersPage() {
     setModalOpen(true);
   };
 
+  // The native trigger checks the role against the *target* primary branch
+  // and against the caller's own effective permissions, not all visible branches.
+  const createRoleOptions = (branchId: string) => {
+    if (!branchId || branchesLoading || rolesLoading || !branches.some((b) => b.id === branchId)) return [];
+    return rolesList.filter((def) => def.is_active
+      && (def.scope === 'global' || def.branch_id === branchId)
+      && (isPlatformAdmin || (def.role !== 'super_admin' && def.permissions.every((permission) => can(permission)))))
+      .map((def) => def.role);
+  };
+  const defaultCreateRole = (branchId: string) => {
+    const options = createRoleOptions(branchId);
+    return options.includes('cashier') ? 'cashier' : '';
+  };
+
   const openAdd = () => {
-    if (!canCreateUsers) return;
+    if (!canCreateUsers || createInFlight.current) return;
     const defaultBranchId = branches.find((b) => b.id === me?.branch_id)?.id || branches[0]?.id || '';
-    setAddForm({ full_name: '', username: '', email: '', password: '', role: 'cashier', branch_id: defaultBranchId, is_active: true });
+    setAddForm({ full_name: '', username: '', email: '', password: '', role: defaultCreateRole(defaultBranchId), branch_id: defaultBranchId, is_active: true });
     setBranchAccessIds(defaultBranchId ? [defaultBranchId] : []);
     setAddModal(true);
   };
 
   const createNewUser = async () => {
+    if (createInFlight.current) return;
     if (!canCreateUsers) { show(t('noPermissionToCreateUser'), 'error'); return; }
     const email = addForm.email.trim();
     const username = addForm.username.trim().toLowerCase();
-    if (!addForm.full_name || !email || !username || !addForm.password || !addForm.branch_id) { show(t('required'), 'error'); return; }
+    if (!addForm.full_name || !email || !username || !addForm.password || !addForm.branch_id || !addForm.role) { show(t('required'), 'error'); return; }
     if (!/^\d{4}$/.test(addForm.password)) { show(t('pinInvalid'), 'error'); return; }
     if (!/^[a-z0-9][a-z0-9._-]*$/.test(username)) { show(t('usernameInvalid'), 'error'); return; }
-    if (!isPlatformAdmin && addForm.role === 'super_admin') {
-      show(t('noPermissionToCreateUser'), 'error'); return;
+    if (!createRoleOptions(addForm.branch_id).includes(addForm.role)) {
+      show(isAr ? 'اختر دورًا مسموحًا به في الفرع المحدد.' : 'Choose an authorized role for the selected branch.', 'error');
+      return;
     }
-    const { data, error } = await api.admin.createUser({
+    const auditedBranchIds = canManageBranches
+      ? [...new Set(ensurePrimaryBranch(branchAccessIds, addForm.branch_id))]
+      : [addForm.branch_id];
+    if (auditedBranchIds.some((id) => !branches.some((branch) => branch.id === id))) {
+      show(isAr ? 'أحد الفروع لم يعد متاحًا لك. راجع الفروع المحددة.' : 'A selected branch is no longer authorized. Review branch access.', 'error');
+      return;
+    }
+    createInFlight.current = true;
+    setAddSaving(true);
+    try {
+      const { data, error } = await api.admin.createUser({
       p_email: email,
       p_password: addForm.password,
       p_full_name: addForm.full_name,
@@ -111,21 +139,34 @@ export function UsersPage() {
       p_is_active: addForm.is_active,
       p_username: username,
     });
-    if (error) { show(`${t('unknownErrorCreatingUser')}: ${error.message}`, 'error'); return; }
+    if (error) {
+      show(isAr ? 'لم يتم تأكيد إنشاء المستخدم. راجع قائمة المستخدمين قبل إعادة المحاولة.' : 'User creation was not confirmed. Check the user list before retrying.', 'error');
+      await reloadUsers();
+      return;
+    }
     const result = data as { success: boolean; error?: string; detail?: string; user_id?: string } | null;
     if (!result?.success) {
-      if (result?.error === 'PERMISSION_DENIED') show(result?.detail || result.error, 'error');
+      if (result?.error === 'PERMISSION_DENIED') show(t('noPermissionToCreateUser'), 'error');
+      else if (result?.error === 'BRANCH_ACCESS_DENIED') show(isAr ? 'ليس لديك صلاحية إنشاء مستخدم في هذا الفرع.' : 'You cannot create a user in this branch.', 'error');
+      else if (result?.error === 'USER_CREATION_DISABLED') show(isAr ? 'إنشاء المستخدمين متوقف من إعدادات الإدارة.' : 'New user creation is disabled in administration settings.', 'error');
+      else if (result?.error === 'UNKNOWN_ROLE' || result?.detail?.includes('role is not assignable in target branch')) show(isAr ? 'الدور غير متاح للفرع المحدد. اختر دورًا آخر.' : 'The role is unavailable for the selected branch.', 'error');
+      else if (result?.detail?.includes('cannot assign role containing permission')) show(isAr ? 'الدور يحتوي صلاحية لا تملك حق منحها.' : 'The role contains a permission you cannot grant.', 'error');
       else if (result?.error === 'EMAIL_TAKEN') show(t('emailAlreadyUsed'), 'error');
       else if (result?.error === 'USERNAME_TAKEN') show(t('usernameTaken'), 'error');
       else show(`${t('unknownErrorCreatingUser')}: ${result?.detail || 'unknown'}`, 'error');
       return;
     }
 
-    const auditedBranchIds = canManageBranches
-      ? ensurePrimaryBranch(branchAccessIds, addForm.branch_id)
-      : [addForm.branch_id];
+    // The account is now created. Close this creation form even if the
+    // separate optional branch grant fails; repair grants from Edit instead.
+    setAddModal(false);
+    if (!result.user_id) {
+      show(isAr ? 'تم استلام نتيجة غير مكتملة. راجع قائمة المستخدمين.' : 'Incomplete creation result. Check the user list.', 'error');
+      await reloadUsers();
+      return;
+    }
 
-    if (result.user_id && canManageBranches) {
+    if (canManageBranches && auditedBranchIds.length > 1) {
       try {
         const accessResult = await saveUserBranchAccess(result.user_id, auditedBranchIds);
         if (!accessResult?.success) {
@@ -148,8 +189,14 @@ export function UsersPage() {
 
     await logAudit('create', 'users', result.user_id, { email, branch_ids: auditedBranchIds });
     show(t('saveSuccess'), 'success');
-    setAddModal(false);
     await reloadUsers();
+    } catch {
+      show(isAr ? 'تعذر تأكيد نتيجة العملية. راجع قائمة المستخدمين قبل إعادة المحاولة.' : 'The outcome could not be confirmed. Check the user list before retrying.', 'error');
+      await reloadUsers();
+    } finally {
+      createInFlight.current = false;
+      setAddSaving(false);
+    }
   };
 
   const save = async () => {
@@ -339,19 +386,21 @@ export function UsersPage() {
         )}
       </Modal>
 
-      <Modal open={addModal} onClose={() => setAddModal(false)} title={t('addUser')}>
+      <Modal open={addModal} onClose={() => { if (!createInFlight.current) setAddModal(false); }} title={t('addUser')}>
         <div className="space-y-4">
           <Input label={t('fullName')} value={addForm.full_name} onChange={(e) => setAddForm({ ...addForm, full_name: e.target.value })} required />
           <Input label={t('username')} value={addForm.username} onChange={(e) => setAddForm({ ...addForm, username: e.target.value })} required autoComplete="off" placeholder={isAr ? 'اسم المستخدم' : 'username'} />
           <Input label={t('email')} type="email" value={addForm.email} onChange={(e) => setAddForm({ ...addForm, email: e.target.value })} required placeholder="email@example.com" />
           <Input label={t('pin')} type="password" value={addForm.password} onChange={(e) => setAddForm({ ...addForm, password: e.target.value.replace(/\D/g, '').slice(0, 4) })} required inputMode="numeric" maxLength={4} placeholder="1234" />
-          <Select label={t('role')} value={addForm.role} onChange={(e) => setAddForm({ ...addForm, role: e.target.value })}>
-            {roleOptions.map((role) => <option key={role} value={role}>{roleMeta[role]?.[lang] || role}</option>)}
+          <Select label={t('role')} disabled={addSaving || rolesLoading || branchesLoading} value={addForm.role} onChange={(e) => setAddForm({ ...addForm, role: e.target.value })}>
+            <option value="">--</option>
+            {createRoleOptions(addForm.branch_id).map((role) => <option key={role} value={role}>{roleMeta[role]?.[lang] || role}</option>)}
           </Select>
-          <Select label={t('branch')} value={addForm.branch_id} onChange={(e) => {
+          <Select label={t('branch')} disabled={addSaving} value={addForm.branch_id} onChange={(e) => {
             const branchId = e.target.value;
-            setAddForm({ ...addForm, branch_id: branchId });
-            setBranchAccessIds((ids) => ensurePrimaryBranch(ids, branchId));
+            const role = createRoleOptions(branchId).includes(addForm.role) ? addForm.role : '';
+            setAddForm({ ...addForm, branch_id: branchId, role });
+            setBranchAccessIds((ids) => ensurePrimaryBranch(ids.filter((id) => id !== addForm.branch_id), branchId));
           }}>
             <option value="">--</option>
             {branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
@@ -362,8 +411,8 @@ export function UsersPage() {
             <option value="0">{t('inactive')}</option>
           </Select>
           <div className="flex justify-end gap-2">
-            <button onClick={() => setAddModal(false)} className="px-4 py-2 rounded-lg bg-ui-page-alt text-ui-text text-sm font-medium">{t('cancel')}</button>
-            <button onClick={() => void createNewUser()} className="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-sm font-medium">{t('save')}</button>
+            <button disabled={addSaving} onClick={() => setAddModal(false)} className="px-4 py-2 rounded-lg bg-ui-page-alt text-ui-text text-sm font-medium">{t('cancel')}</button>
+            <button disabled={addSaving || !canCreateUsers || !createRoleOptions(addForm.branch_id).includes(addForm.role)} onClick={() => void createNewUser()} className="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-sm font-medium">{t('save')}</button>
           </div>
         </div>
       </Modal>
