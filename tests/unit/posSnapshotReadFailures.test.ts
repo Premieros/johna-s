@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { fetchActiveOrders } from '@/features/pos/services/posOrders';
 const mocks = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), replies: {} as Record<string, unknown> }));
-vi.mock('@/api', () => ({ supabase: { from: mocks.from, rpc: mocks.rpc }, pos: {} }));
+vi.mock('@/api', () => ({ supabase: { from: mocks.from, rpc: mocks.rpc, auth: { getSession: vi.fn().mockResolvedValue({ data: { session: null }, error: null }) } }, pos: {} }));
 beforeEach(() => {
   mocks.replies = {}; mocks.rpc.mockReset().mockResolvedValue({ data: [], error: null });
   mocks.from.mockReset().mockImplementation((table: string) => {

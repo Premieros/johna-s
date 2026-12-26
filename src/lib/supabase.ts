@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
-import { reportCachingFetch } from './reportRequestCache';
+import { reportCachingFetch as cachedFetch } from './reportRequestCache';
+import { createAuthenticatedOptionalRpcFetch } from './authenticatedOptionalRpcFetch';
 
 const supabaseUrl =
   (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ||
@@ -12,7 +13,10 @@ if (!supabaseUrl) {
   throw new Error('Supabase URL is missing. Please set VITE_SUPABASE_URL.');
 }
 
-export const supabase = createClient(supabaseUrl, supabaseAnonKey || 'placeholder-anon-key-for-build', {
+const clientPublicKey = supabaseAnonKey || 'placeholder-anon-key-for-build';
+const reportCachingFetch = createAuthenticatedOptionalRpcFetch(cachedFetch, supabaseUrl, clientPublicKey);
+
+export const supabase = createClient(supabaseUrl, clientPublicKey, {
   auth: {
     persistSession: true,
     autoRefreshToken: true,
