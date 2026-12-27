@@ -38,11 +38,14 @@ describe.skipIf(!local)('Jonas KDS latest-send production drift reconciliation (
    expect(stale[1].elapsed_seconds).toBeGreaterThanOrEqual(4700);
    await db.query(migration);expect(await metadata()).toEqual(canonical);
    const current=await query();expect(current).toHaveLength(2);
-   expect(current[0].station).toBe('age-test-a');expect(current[1].station).toBe('age-test-b');
-   expect(current[0].elapsed_seconds).toBeGreaterThanOrEqual(290);expect(current[0].elapsed_seconds).toBeLessThan(330);
-   expect(current[1].elapsed_seconds).toBeGreaterThanOrEqual(4150);expect(current[1].elapsed_seconds).toBeLessThan(4300);
-   expect(current.map(r=>r.items)).toEqual(stale.map(r=>r.items));
-   expect(Number(current[0].items.find((row:{order_item_id:string})=>row.order_item_id===i1).quantity)).toBe(2);
+   // Identify station cards explicitly; result ordering can legitimately
+   // change when their display ages change.
+   const stationA=current.find(r=>r.station==='age-test-a'),stationB=current.find(r=>r.station==='age-test-b');
+   expect(stationA).toBeDefined();expect(stationB).toBeDefined();
+   expect(stationA!.elapsed_seconds).toBeGreaterThanOrEqual(290);expect(stationA!.elapsed_seconds).toBeLessThan(330);
+   expect(stationB!.elapsed_seconds).toBeGreaterThanOrEqual(4150);expect(stationB!.elapsed_seconds).toBeLessThan(4300);
+   for(const card of current)expect(card.items).toEqual(stale.find(oldCard=>oldCard.station===card.station)?.items);
+   expect(Number(stationA!.items.find((row:{order_item_id:string})=>row.order_item_id===i1).quantity)).toBe(2);
    await db.query(migration);expect(await metadata()).toEqual(canonical);
    const denied=await runAs(db,ids.users.production_manager,'SELECT order_id FROM public.get_kitchen_queue(NULL,$1)',[ids.branchB]);
    expect(denied.error).toBeUndefined();expect(denied.rows).toHaveLength(0);
