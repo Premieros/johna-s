@@ -23,10 +23,32 @@ import { usePaginatedRows } from '@/hooks/usePaginatedRows';
 import type { AppUser } from '@/lib/types';
 import { loadUserBranchAccess, saveUserBranchAccess, updateUserProfile } from '../services/userAccessData';
 
+// Preserve a bounded, recognized cause without passing provider text, details,
+// or hints to the toast or telemetry. Unknown codes remain explicitly unknown.
+const USER_ACCESS_ERROR_CODES = new Set([
+  '57014', '55P03', '40P01', '40001', '23505', '23503', '23514',
+  '42501', '42P01', '42703', 'PERMISSION_DENIED', 'BRANCH_ACCESS_DENIED',
+]);
+function safeUserAccessErrorSource(error: unknown): { code: string } {
+  const value = error !== null && typeof error === 'object' ? error as Record<string, unknown> : {};
+  const code = typeof value.code === 'string' ? value.code : value.error;
+  return { code: typeof code === 'string' && USER_ACCESS_ERROR_CODES.has(code) ? code : 'CLIENT_ERROR' };
+}
+
 export function UsersPage() {
   const { t, lang } = useLanguage();
   const isAr = lang === 'ar';
   const { show } = useToast();
+  const showUserAccessError = (error: unknown, action: 'user_profile_save' | 'user_branch_access_create' | 'user_branch_access_save', profileSubmitted = false) => {
+    const message = action === 'user_branch_access_create'
+      ? (isAr ? 'تم إنشاء المستخدم، لكن لم يتأكد حفظ صلاحيات الفروع. راجع الفروع الممنوحة له قبل الحفظ مرة أخرى.' : 'User created, but branch access was not confirmed. Check the user’s assigned branches before saving again.')
+      : action === 'user_profile_save'
+        ? (isAr ? 'لم يتأكد حفظ بيانات المستخدم. راجع بياناته الحالية قبل الحفظ مرة أخرى.' : 'User profile update was not confirmed. Check the user’s current details before saving again.')
+        : profileSubmitted
+          ? (isAr ? 'أُرسل تعديل بيانات المستخدم، لكن لم يتأكد حفظ صلاحيات الفروع. راجع بياناته وفروعه قبل الحفظ مرة أخرى.' : 'User profile update was submitted, but branch access was not confirmed. Check the user’s details and assigned branches before saving again.')
+          : (isAr ? 'لم يتأكد حفظ صلاحيات الفروع. راجع الفروع الممنوحة للمستخدم قبل الحفظ مرة أخرى.' : 'Branch access was not confirmed. Check the assigned branches before saving again.');
+    show(message, 'error', { source: safeUserAccessErrorSource(error), operation: 'write', action });
+  };
   const { user: me } = useAuth();
   const { roleMeta, rolesList, loading: rolesLoading } = useRoles();
   const can = useCan();
@@ -170,18 +192,12 @@ export function UsersPage() {
       try {
         const accessResult = await saveUserBranchAccess(result.user_id, auditedBranchIds);
         if (!accessResult?.success) {
-          show(
-            `${isAr ? 'تم إنشاء المستخدم لكن تعذر حفظ صلاحيات الفروع: ' : 'User created, but branch access could not be saved: '}${accessResult?.detail || accessResult?.error || 'unknown'}`,
-            'error',
-          );
+          showUserAccessError(accessResult, 'user_branch_access_create');
           await reloadUsers();
           return;
         }
       } catch (error) {
-        show(
-          `${isAr ? 'تم إنشاء المستخدم لكن تعذر حفظ صلاحيات الفروع: ' : 'User created, but branch access could not be saved: '}${error instanceof Error ? error.message : String(error)}`,
-          'error',
-        );
+        showUserAccessError(error, 'user_branch_access_create');
         await reloadUsers();
         return;
       }
@@ -221,7 +237,7 @@ export function UsersPage() {
       try {
         await updateUserProfile(editing.id, payload);
       } catch (error) {
-        show(error instanceof Error ? error.message : String(error), 'error');
+        showUserAccessError(error, 'user_profile_save');
         return;
       }
 
@@ -244,11 +260,11 @@ export function UsersPage() {
       try {
         const accessResult = await saveUserBranchAccess(editing.id, branchIds);
         if (!accessResult?.success) {
-          show(accessResult?.detail || accessResult?.error || 'BRANCH_ACCESS_SAVE_FAILED', 'error');
+          showUserAccessError(accessResult, 'user_branch_access_save', canManageUsers);
           return;
         }
       } catch (error) {
-        show(error instanceof Error ? error.message : String(error), 'error');
+        showUserAccessError(error, 'user_branch_access_save', canManageUsers);
         return;
       }
     }
