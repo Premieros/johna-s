@@ -225,4 +225,48 @@ describe.skipIf(skip)('send_to_kitchen concurrency serialization', () => {
     );
     expect(duplicates.rows[0].count).toBe(0);
   });
+
+  it('keeps a populated multi-line kitchen send within the existing SQL budget without duplicate stock effects', async () => {
+    // This is a regression budget on an isolated database, not evidence of
+    // production latency. The observed production per-material history high
+    // water was about 4,100 rows; exercise that scale without live data.
+    const host = new URL(dbUrl!).hostname;
+    expect(['localhost', '127.0.0.1', '[::1]']).toContain(host);
+    const table = randomUUID();
+    const lineCount = 50;
+    await admin.query('BEGIN');
+    try {
+      await admin.query(`INSERT INTO public.dining_tables(id,name,branch_id,capacity,status)
+        VALUES($1,$2,$3,4,'vacant')`, [table, `KCON-budget-${table}`, branchId]);
+      await admin.query(`INSERT INTO public.raw_material_batches(
+        raw_material_id,branch_id,warehouse_id,batch_number,quantity,unit_cost,source_type,created_at
+      ) SELECT $1::uuid,$2::uuid,$3::uuid,'KCON-HISTORY-'||$1::text||'-'||g::text,0,50,'opening',now()-interval '1 year'
+        FROM generate_series(1,4091) g`,[rawId,branchId,warehouseId]);
+      await admin.query('ANALYZE public.raw_material_batches');
+      const before = await batchQty();
+      const items = JSON.stringify(Array.from({length:lineCount},(_,index)=>({
+        product_id:productId,unit_name:'piece',quantity:1,unit_price:100,
+        discount_amount:0,bonus_quantity:0,total:100,notes:`budget synthetic ${index}`,modifier_option_ids:[],
+      })));
+      await admin.query("SELECT set_config('app.user_id',$1,true)",[cashierId]);
+      await admin.query('SET LOCAL ROLE authenticated');
+      const created = (await admin.query(`SELECT public.create_order(
+        $1,'dine_in',$2,NULL,2,NULL,$3::jsonb,$4,0,'amount',0,$4,$5) r`,
+        [branchId,table,items,lineCount*100,cashierId])).rows[0].r;
+      expect(created.success).toBe(true);
+      // Match the existing production statement budget; do not increase it.
+      await admin.query("SET LOCAL statement_timeout='8s'");
+      const first = (await admin.query('SELECT public.send_to_kitchen($1,$2) r',[created.order_id,cashierId])).rows[0].r;
+      expect(first).toMatchObject({success:true,items_sent_count:lineCount});
+      const retry = (await admin.query('SELECT public.send_to_kitchen($1,$2) r',[created.order_id,cashierId])).rows[0].r;
+      expect(retry).toMatchObject({success:true,items_sent_count:0,all_sent:true});
+      await admin.query('RESET ROLE');
+      const sends = (await admin.query(`SELECT count(*)::int total,count(DISTINCT order_item_id)::int distinct_items
+        FROM public.order_kitchen_sends WHERE order_id=$1`,[created.order_id])).rows[0];
+      expect(sends).toEqual({total:lineCount,distinct_items:lineCount});
+      expect(await batchQty()).toBe(before-lineCount);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  });
 });
