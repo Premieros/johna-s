@@ -19,6 +19,9 @@ describe.skipIf(!local)('Jonas KDS latest-send production drift reconciliation (
    const stations=(await db.query("INSERT INTO public.kitchen_stations(branch_id,code,name_ar,name_en,is_active) VALUES($1,'age-test-a','Age A','Age A',true),($1,'age-test-b','Age B','Age B',true) RETURNING id,code",[ids.branchA])).rows;
    const a=stations.find(s=>s.code==='age-test-a')!.id,b=stations.find(s=>s.code==='age-test-b')!.id;
    await db.query('UPDATE public.categories SET kitchen_station_id=$1 WHERE id=$2',[a,ids.catA]);
+   // The shared fixture seeds a product without a category. Bind it
+   // explicitly so station A is tested, not the default main station.
+   await db.query('UPDATE public.products SET category_id=$1 WHERE id=$2',[ids.catA,ids.prodA]);
    await db.query("INSERT INTO public.categories(id,name,branch_id,kitchen_station_id) VALUES($1,'Age B',$2,$3)",[cat2,ids.branchA,b]);
    await db.query("INSERT INTO public.products(id,name,branch_id,category_id,sale_price,is_active) VALUES($1,'Age item B',$2,$3,10,true)",[prod2,ids.branchA,cat2]);
    await db.query("INSERT INTO public.orders(id,order_number,branch_id,status,kitchen_status,kitchen_sent_at) VALUES($1,$2,$3,'completed','sent',now()-interval '80 minutes')",[order,'AGE-'+order,ids.branchA]);
