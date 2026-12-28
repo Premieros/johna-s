@@ -20,13 +20,14 @@ const flush=async()=>{await act(async()=>{for(let i=0;i<10;i++)await Promise.res
 beforeEach(()=>{vi.useFakeTimers();vi.clearAllMocks();m.user={id:'operator',branch_id:'A'};m.read.mockResolvedValue([row()]);});
 afterEach(()=>{cleanup();vi.useRealTimers();Reflect.deleteProperty(document,'hidden');});
 describe('display-only printer monitor reads',()=>{
-  it('keeps ticket labels and the visible five-second status cadence, pausing hidden reads',async()=>{
+  it('keeps ticket labels and the visible fifteen-second status cadence, pausing hidden reads',async()=>{
     const screen=render(<PrinterSettingsPanel branchId="A"/>);await flush();
     expect(screen.getByText('ORDER-job')).toBeInTheDocument();expect(screen.getByText('43')).toBeInTheDocument();
     expect(m.read).toHaveBeenCalledOnce();
-    await act(async()=>{await vi.advanceTimersByTimeAsync(5000);});expect(m.read).toHaveBeenCalledTimes(2);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(5000);});expect(m.read).toHaveBeenCalledOnce();
+    await act(async()=>{await vi.advanceTimersByTimeAsync(10000);});expect(m.read).toHaveBeenCalledTimes(2);
     Object.defineProperty(document,'hidden',{configurable:true,value:true});
-    await act(async()=>{await vi.advanceTimersByTimeAsync(15000);});expect(m.read).toHaveBeenCalledTimes(2);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(45000);});expect(m.read).toHaveBeenCalledTimes(2);
     Object.defineProperty(document,'hidden',{configurable:true,value:false});
     await act(async()=>{document.dispatchEvent(new Event('visibilitychange'));});await flush();
     expect(m.read).toHaveBeenCalledTimes(3);
@@ -43,7 +44,7 @@ describe('display-only printer monitor reads',()=>{
   it('preserves last known rows and shows a read error rather than a fake empty queue',async()=>{
     const screen=render(<PrinterSettingsPanel branchId="A"/>);await flush();
     m.read.mockRejectedValueOnce(new Error('READ_TIMEOUT'));
-    await act(async()=>{await vi.advanceTimersByTimeAsync(5000);});
+    await act(async()=>{await vi.advanceTimersByTimeAsync(15000);});
     expect(screen.getByText('ORDER-job')).toBeInTheDocument();expect(screen.getByText(/READ_TIMEOUT/)).toBeInTheDocument();
   });
   it('discards the prior branch response after the user changes the selected monitor branch',async()=>{
