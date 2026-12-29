@@ -88,6 +88,23 @@ describe('finance payment root regressions', () => {
     popup.mockRestore();
     expect(mocks.transfer).not.toHaveBeenCalled();
   });
+  it('shows prior-period handover separately and labels uncertain balances without changing daily cash', async () => {
+    const rows=[
+      {id:'close',kind:'close',daily_close_id:'close',business_date:'2026-01-01',closed_at:'2026-01-02T01:00:00Z',cash_after_outflows:21000,cash_opening:9300,cash_closing:30300,card:100},
+      {id:'past',kind:'transfer',business_date:'2026-01-01',closed_at:'2026-01-01T21:00:00Z',reference_number:'PAST-1',transfer_amount:135000,from_scope:'branch',to_scope:'main',from_type:'cash',to_type:'cash',cash_opening:30300,cash_closing:30300,cash_effect:0,prior_period:true,period_start:'2025-12-01',period_end:'2025-12-15'},
+      {id:'pending',kind:'transfer',business_date:'2026-01-02',closed_at:'2026-01-02T21:00:00Z',reference_number:'PENDING-1',transfer_amount:50000,from_scope:'branch',to_scope:'main',from_type:'cash',to_type:'cash',cash_opening:30300,cash_closing:-19700,cash_effect:-50000,cash_review_required:true,cash_after_review:true},
+    ];
+    mocks.closes.mockResolvedValue({data:{success:true,branch_id:'smouha',rows,totals:{count:1,movement_count:2,first_day:'2026-01-01',last_day:'2026-01-02',cash:-19700,card:100,bank:100,prior_period_count:1,cash_review_count:1,bank_review_count:0}},error:null});
+    render(app('treasury'));
+    const panel=within(screen.getByTestId('treasury-day-close-reconciliation-panel'));
+    await panel.findAllByText(/Prior period handover; excluded from closing balance/);
+    expect(panel.getAllByText(/Transfer exceeds recorded balance/).length).toBeGreaterThan(0);
+    expect(panel.getAllByText('Needs review').length).toBeGreaterThan(0);
+    expect(panel.getAllByText(/21,000/).length).toBeGreaterThan(0);
+    expect(panel.getAllByText(/135,000/).length).toBeGreaterThan(0);
+    expect(panel.getAllByText(/Calculated result/).length).toBeGreaterThan(0);
+    expect(mocks.transfer).not.toHaveBeenCalled();
+  });
   it('loads further invoices only on request and keeps earlier selections available', async () => {
     mocks.invoices.mockResolvedValueOnce({rows:[{id:'invoice',invoice_number:'INV',open:3500}],hasMore:true})
       .mockResolvedValueOnce({rows:[{id:'next',invoice_number:'NEXT',open:50}],hasMore:false});

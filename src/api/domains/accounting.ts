@@ -106,8 +106,11 @@ export const accounting = {
       cash_opening: number | null; cash_closing: number | null; bank_opening: number | null; bank_closing: number | null;
       cash_effect: number | null; bank_effect: number | null; transfer_amount: number | null; reference_number: string | null;
       from_scope: string | null; to_scope: string | null; from_type: string | null; to_type: string | null; date_source: string; effect_verified: boolean;
+      prior_period?: boolean; period_start?: string | null; period_end?: string | null;
+      cash_review_required?: boolean; cash_before_review?: boolean; cash_after_review?: boolean;
+      bank_review_required?: boolean; bank_before_review?: boolean; bank_after_review?: boolean;
     }>;
-    totals?: { count: number; movement_count: number; first_day: string | null; last_day: string | null; cash: number | null; bank: number | null; card: number | null };
+    totals?: { count: number; movement_count: number; prior_period_count?: number; cash_review_count?: number; bank_review_count?: number; first_day: string | null; last_day: string | null; cash: number | null; bank: number | null; card: number | null };
   }> { return rpc('get_branch_treasury_final_closes', p); },
   getBranchTreasuryFinalCloseReport(p: { p_branch_id: string; p_close_id: string }): ApiResult<Record<string, unknown>> {
     return rpc('get_branch_treasury_final_close_report',p);
