@@ -214,6 +214,31 @@ describe.skipIf(!dbUrl)('reconciliation report historical sales visibility', () 
     const wrongBranch = await runAs(client, ids.users.branch_manager, sql, [ids.branchB,365]);
     expect(wrongBranch.rows[0].result).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
   });
+  it('keeps a reviewed pre-period handover visible without reducing new closings, and flags an unreviewed overdraft', async (ctx) => {
+    if (!impersonation) return ctx.skip();
+    const dates = [45,44].map(days => new Date(Date.now() - days * 86400000).toISOString().slice(0,10));
+    const mainId = (await client.query<{id:string}>(`SELECT id FROM public.treasury_accounts
+      WHERE scope='organization' AND account_type='cash'
+        AND organization_id=(SELECT organization_id FROM public.branches WHERE id=$1)
+      ORDER BY is_primary DESC,id LIMIT 1`,[ids.branchA])).rows[0].id;
+    const cashId = (await client.query<{id:string}>(`SELECT id FROM public.treasury_accounts WHERE branch_id=$1 AND account_id=$2`,[ids.branchA,ids.coaCashA])).rows[0].id;
+    const priorId = randomUUID();
+    const unreviewedId = randomUUID();
+    await client.query(`INSERT INTO public.treasury_transactions(id,branch_id,transaction_type,from_account_id,to_account_id,amount,reference_number,created_at)
+      VALUES ($1,$3,'transfer',$4,$5,25000,'QA-REVIEWED-HANDOVER',($6::date::timestamp AT TIME ZONE 'Africa/Cairo')+interval '20 hours'),
+             ($2,$3,'transfer',$4,$5,1000,'QA-UNREVIEWED-HANDOVER',($7::date::timestamp AT TIME ZONE 'Africa/Cairo')+interval '23 hours')`,[priorId,unreviewedId,ids.branchA,cashId,mainId,...dates]);
+    await client.query(`INSERT INTO private.treasury_close_prior_period_transfers(transfer_id,branch_id,period_start,period_end,review_note)
+      VALUES($1,$2,$3::date-10,$3::date-1,'Synthetic reviewed historical handover')`,[priorId,ids.branchA,dates[0]]);
+    const response=await runAs(client,ids.users.branch_manager,'SELECT public.get_branch_treasury_final_closes($1::uuid,365) AS r',[ids.branchA]);
+    expect(response.error).toBeUndefined();
+    const rows=(response.rows[0].r as {rows:Array<Record<string,unknown>>}).rows;
+    expect(rows.find(r=>r.id===priorId)).toMatchObject({prior_period:true,transfer_amount:25000,cash_effect:0,cash_opening:11000,cash_closing:11000,cash_review_required:false});
+    expect(rows.find(r=>r.id===unreviewedId)).toMatchObject({prior_period:false,transfer_amount:1000,cash_effect:-1000,cash_opening:0,cash_closing:-1000,cash_review_required:true,cash_after_review:true});
+    const original=await client.query('SELECT amount FROM public.treasury_transactions WHERE id=$1',[priorId]);
+    expect(Number(original.rows[0].amount)).toBe(25000);
+    const noWrite=await runAs(client,ids.users.branch_manager,'SELECT transfer_id FROM private.treasury_close_prior_period_transfers WHERE branch_id=$1',[ids.branchA]);
+    expect(noWrite.error).toBeDefined();
+  });
   it('rejects cross-branch reconciliation reads', async (ctx) => {
     if (!impersonation) return ctx.skip();
     const result = await runAs(client, ids.users.cashier,
