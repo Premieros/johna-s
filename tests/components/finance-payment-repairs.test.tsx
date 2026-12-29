@@ -66,7 +66,7 @@ describe('finance payment root regressions', () => {
   it('uses final closing amounts and carry, not the actual treasury balance, in the branch table', async () => {
     mocks.closes.mockResolvedValue({data:{success:true,branch_id:'smouha',rows:[
       {id:'final',kind:'close',daily_close_id:'final',business_date:'2026-12-27',closed_at:'2026-12-28T01:00:00Z',net_sales:1700,cash_purchases:300,cash_expenses:100,cash_after_outflows:1000,card:300,cash_opening:11000,cash_closing:12000,bank_closing:300},
-      {id:'transfer',kind:'transfer',daily_close_id:null,business_date:'2026-12-27',closed_at:'2026-12-28T00:45:00Z',transfer_amount:12000,from_scope:'branch',to_scope:'main',from_type:'cash',to_type:'cash',cash_effect:-12000,bank_effect:0,cash_opening:12000,cash_closing:0,bank_closing:300,date_source:'closed_window'}
+      {id:'transfer',kind:'transfer',daily_close_id:null,business_date:'2026-12-27',closed_at:'2026-12-28T00:45:00Z',transfer_amount:12000,from_scope:'branch',to_scope:'main',from_type:'cash',to_type:'cash',cash_effect:-12000,bank_effect:0,cash_opening:12000,cash_closing:0,bank_closing:300,date_source:'closed_window',effect_verified:true}
     ],totals:{count:1,first_day:'2026-12-27',last_day:'2026-12-27',cash:0,card:300,bank:300,movement_count:1}},error:null});
     render(app('treasury'));
     const panel=within(screen.getByTestId('treasury-day-close-reconciliation-panel'));

@@ -44,19 +44,7 @@ BEGIN
   ), branch_accounts AS (
     SELECT id FROM public.treasury_accounts WHERE scope='branch' AND branch_id=p_branch_id
   ), transfers AS (
-    SELECT tx.id, tx.created_at, tx.amount, tx.reference_number, tx.transaction_type,tx.reference_type,
-      CASE WHEN tx.transaction_type='transfer' OR tx.reference_type IS NULL THEN true
-        WHEN tx.reference_type='supplier_payment' THEN
-          EXISTS (SELECT 1 FROM public.supplier_payments sp
-                   WHERE sp.id=tx.reference_id AND sp.treasury_transaction_id=tx.id
-                     AND EXISTS (SELECT 1 FROM public.supplier_payment_allocations a WHERE a.supplier_payment_id=sp.id))
-          AND NOT EXISTS (
-            SELECT 1 FROM public.supplier_payment_allocations a
-            JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(matched.snapshot->'cash_purchase_details')='array'
-              THEN matched.snapshot->'cash_purchase_details' ELSE '[]'::jsonb END) item ON item->>'purchase_id'=a.purchase_id::text
-            WHERE a.supplier_payment_id=tx.reference_id)
-          AND (matched.business_date IS NULL OR jsonb_typeof(matched.snapshot->'cash_purchase_details')='array')
-        ELSE false END AS effect_verified,
+    SELECT tx.id, tx.created_at, tx.amount, tx.reference_number,
       CASE WHEN fa.id IS NULL THEN NULL WHEN fa.scope='organization' THEN 'main' WHEN fa.branch_id=p_branch_id THEN 'branch' ELSE 'other_branch' END AS from_scope,
       CASE WHEN ta.id IS NULL THEN NULL WHEN ta.scope='organization' THEN 'main' WHEN ta.branch_id=p_branch_id THEN 'branch' ELSE 'other_branch' END AS to_scope,
       fa.account_type AS from_type, ta.account_type AS to_type,
@@ -69,10 +57,10 @@ BEGIN
       CASE WHEN matched.business_date IS NOT NULL THEN 'closed_window'
         WHEN active.business_date IS NOT NULL THEN 'active_window' ELSE 'configured' END AS date_source
     FROM public.treasury_transactions tx
-    LEFT JOIN public.treasury_accounts fa ON fa.id=tx.from_account_id
-    LEFT JOIN public.treasury_accounts ta ON ta.id=tx.to_account_id
+    JOIN public.treasury_accounts fa ON fa.id=tx.from_account_id
+    JOIN public.treasury_accounts ta ON ta.id=tx.to_account_id
     LEFT JOIN LATERAL (
-      SELECT c.business_date,c.snapshot FROM closed c WHERE
+      SELECT c.business_date FROM closed c WHERE
         tx.created_at>=NULLIF(c.snapshot->>'window_start','')::timestamptz
         AND tx.created_at<=NULLIF(c.snapshot->>'window_end','')::timestamptz
       ORDER BY c.business_date LIMIT 1
@@ -81,7 +69,9 @@ BEGIN
       SELECT st.business_date FROM public.business_day_state st
       WHERE st.branch_id=p_branch_id AND st.started_at<=tx.created_at
     ) active ON matched.business_date IS NULL
-    WHERE tx.transaction_type IN ('transfer','deposit','withdrawal') AND
+    WHERE tx.transaction_type='transfer'
+      AND tx.created_at >= (SELECT NULLIF(snapshot->>'window_start','')::timestamptz FROM closed ORDER BY business_date LIMIT 1)
+      AND
       (tx.from_account_id IN (SELECT id FROM branch_accounts) OR tx.to_account_id IN (SELECT id FROM branch_accounts))
   ), events AS (
     SELECT a.daily_close_id AS id,a.business_date,a.closed_at AS event_at,0 AS kind_order,
@@ -91,8 +81,8 @@ BEGIN
       NULL::text AS from_type,NULL::text AS to_type,'closed_window'::text AS date_source, true AS effect_verified
     FROM amounts a
     UNION ALL
-    SELECT t.id,t.business_date,t.created_at,1,CASE WHEN t.reference_type='supplier_payment' THEN 'supplier_payment' ELSE t.transaction_type END,NULL,NULL,NULL,NULL,NULL,
-      CASE WHEN t.effect_verified THEN t.cash_effect END,CASE WHEN t.effect_verified THEN t.bank_effect END,t.amount,t.reference_number,t.from_scope,t.to_scope,t.from_type,t.to_type,t.date_source,t.effect_verified
+    SELECT t.id,t.business_date,t.created_at,1,'transfer',NULL,NULL,NULL,NULL,NULL,
+      t.cash_effect,t.bank_effect,t.amount,t.reference_number,t.from_scope,t.to_scope,t.from_type,t.to_type,t.date_source,true
     FROM transfers t
   ), running AS (
     SELECT e.*,
@@ -107,7 +97,7 @@ BEGIN
     SELECT * FROM running ORDER BY business_date DESC,kind_order DESC,event_at DESC,id DESC
     LIMIT GREATEST(1, LEAST(COALESCE(p_limit,60),365))
   ), totals AS (
-    SELECT jsonb_build_object('count',count(*) FILTER(WHERE kind='close'),'movement_count',count(*) FILTER(WHERE kind<>'close'),
+    SELECT jsonb_build_object('count',count(*) FILTER(WHERE kind='close'),'movement_count',count(*) FILTER(WHERE kind='transfer'),
       'first_day',min(business_date),'last_day',max(business_date),
       'cash',CASE WHEN count(*)=count(cash_effect) AND count(*)>0 THEN sum(cash_effect) END,
       'bank',CASE WHEN count(*)=count(bank_effect) AND count(*)>0 THEN sum(bank_effect) END,

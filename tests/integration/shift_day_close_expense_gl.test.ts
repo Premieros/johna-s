@@ -20,6 +20,7 @@ describe.skipIf(!dbUrl)('shift/day close and expense GL contract', () => {
   let expenseAccountId = '';
   let treasuryBranchCashA = '';
   let impersonationAvailable = false;
+  let businessDate = '';
   const expenseKey = `expense-${randomUUID()}`;
 
   beforeAll(async () => {
@@ -29,7 +30,11 @@ describe.skipIf(!dbUrl)('shift/day close and expense GL contract', () => {
     ids = await seedRlsFixture(client);
     // This suite exercises manual close after the last shift, not fixed-time cutoff.
     // Use the supported shift-span mode; the fixed-time regression suite asserts the time guard.
-    await client.query("UPDATE public.branch_settings SET business_day_mode='shift_span' WHERE branch_id=$1", [ids.branchA]);
+    await client.query("UPDATE public.branch_settings SET business_day_mode='shift_span',business_day_start='00:00' WHERE branch_id=$1", [ids.branchA]);
+    // The fixture uses the Cairo business day, not the UTC CI runner date.
+    businessDate = (await client.query<{day:string}>(
+      "SELECT (opened_at AT TIME ZONE 'Africa/Cairo')::date::text AS day FROM public.shifts WHERE id=$1", [ids.shiftA],
+    )).rows[0].day;
     impersonationAvailable = await canImpersonate(client);
     const account = await client.query<{ id: string }>(
       `SELECT id FROM public.chart_of_accounts WHERE branch_id = $1 AND account_type = 'expense' AND is_active LIMIT 1`,
@@ -66,7 +71,7 @@ describe.skipIf(!dbUrl)('shift/day close and expense GL contract', () => {
 
     const params = [
       expenseKey, ids.branchA, ids.shiftA, 'supplies', 'Test supplies', 25, 'cash',
-      expenseAccountId, ids.treasuryBankA, new Date().toISOString().slice(0, 10), 'integration',
+      expenseAccountId, ids.treasuryBankA, businessDate, 'integration',
     ];
     const first = await runAsPersist(
       client,
@@ -124,8 +129,8 @@ describe.skipIf(!dbUrl)('shift/day close and expense GL contract', () => {
     const result = await runAsPersist(
       client,
       ids.users.super_admin,
-      `SELECT public.post_shift_expense($1,$2,$3,'supplies','Branch cash expense',30,'cash',$4,$5,CURRENT_DATE,'integration') AS r`,
-      [`branch-cash-${randomUUID()}`, ids.branchA, ids.shiftA, expenseAccountId, treasuryBranchCashA],
+      `SELECT public.post_shift_expense($1,$2,$3,'supplies','Branch cash expense',30,'cash',$4,$5,$6::date,'integration') AS r`,
+      [`branch-cash-${randomUUID()}`, ids.branchA, ids.shiftA, expenseAccountId, treasuryBranchCashA, businessDate],
     );
     expect(result.error).toBeUndefined();
     const payload = result.rows[0].r as RpcPayload & { affects_shift_cash?: boolean };
@@ -196,8 +201,8 @@ describe.skipIf(!dbUrl)('shift/day close and expense GL contract', () => {
   it('blocks cross-branch expense posting for a branch user', async (ctx) => {
     if (!impersonationAvailable) return ctx.skip();
     const result = await runAsPersist(client, ids.users.branch_manager,
-      `SELECT public.post_shift_expense($1,$2,$3,'other','Cross branch',10,'cash',$4,$5,CURRENT_DATE,NULL) AS r`,
-      [`cross-${randomUUID()}`, ids.branchB, ids.shiftB, expenseAccountId, ids.treasuryBankB]);
+      `SELECT public.post_shift_expense($1,$2,$3,'other','Cross branch',10,'cash',$4,$5,$6::date,NULL) AS r`,
+      [`cross-${randomUUID()}`, ids.branchB, ids.shiftB, expenseAccountId, ids.treasuryBankB, businessDate]);
     expect(result.rows[0].r).toMatchObject({ success: false, error: 'BRANCH_MISMATCH' });
   });
 
@@ -221,7 +226,7 @@ describe.skipIf(!dbUrl)('shift/day close and expense GL contract', () => {
     expect(closedResult.success, JSON.stringify(closedResult)).toBe(true);
 
     const dayClosed = await runAsPersist(client, ids.users.super_admin,
-      `SELECT public.day_close($1,CURRENT_DATE) AS r`, [ids.branchA]);
+      `SELECT public.day_close($1,$2::date) AS r`, [ids.branchA,businessDate]);
     expect(dayClosed.rows[0].r).toMatchObject({ success: true, already_closed: false });
 
     const beforeRetry = await client.query(
@@ -240,7 +245,7 @@ describe.skipIf(!dbUrl)('shift/day close and expense GL contract', () => {
     expect(afterRetry.rows).toEqual(beforeRetry.rows);
 
     const day = await runAsPersist(client, ids.users.super_admin,
-      `SELECT public.day_close($1,CURRENT_DATE) AS r`, [ids.branchA]);
+      `SELECT public.day_close($1,$2::date) AS r`, [ids.branchA,businessDate]);
     expect(day.rows[0].r).toMatchObject({ success: true, already_closed: true });
   });
 });

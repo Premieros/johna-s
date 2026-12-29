@@ -245,17 +245,16 @@ export function TreasuryPage() {
   const sourceLabel = (scope: string | null, type: string | null) => {
     if (!scope) return isAr ? 'خارج الخزائن' : 'Outside treasury';
     const location = scope === 'main' ? (isAr ? 'الرئيسية' : 'Main') : scope === 'branch' ? (isAr ? 'الفرع' : 'Branch') : (isAr ? 'فرع آخر' : 'Another branch');
-    const method = type === 'bank' ? (isAr ? 'بنك' : 'Bank') : (isAr ? 'كاش' : 'Cash');
+    const method = type === 'bank' ? (isAr ? 'بنك' : 'Bank') : type === 'cash' ? (isAr ? 'كاش' : 'Cash') : (isAr ? 'غير محدد' : 'Unknown');
     return `${location} (${method})`;
   };
   const closeOnly = (row: TreasuryDayCloseRow, key: 'net_sales' | 'cash_purchases' | 'cash_expenses' | 'cash_after_outflows' | 'card') => row.kind === 'close' ? closeMoney(row[key]) : '—';
   const dailyColumns: Column<TreasuryDayCloseRow>[] = [
     { key: 'business_date', header: isAr ? 'التاريخ' : 'Date', render: (row) => <span className="font-semibold text-ui-text">{row.business_date}</span> },
     { key: 'kind', header: isAr ? 'الحركة' : 'Movement', render: (row) => row.kind === 'close' ? (isAr ? 'إغلاق اليوم' : 'Day close') : <div className="min-w-40">
-      <div className="font-semibold">{({ transfer: isAr ? 'تحويل' : 'Transfer', deposit: isAr ? 'إيداع' : 'Deposit', withdrawal: isAr ? 'سحب' : 'Withdrawal', supplier_payment: isAr ? 'سداد مورد' : 'Supplier payment' })[row.kind]} {closeMoney(row.transfer_amount)}</div>
+      <div className="font-semibold">{isAr ? 'تحويل' : 'Transfer'} {closeMoney(row.transfer_amount)}</div>
       <div className="text-xs text-ui-muted">{sourceLabel(row.from_scope,row.from_type)} {isAr ? '←' : '→'} {sourceLabel(row.to_scope,row.to_type)}</div>
       <div className="text-xs text-ui-muted">{formatDateTime(row.closed_at,lang)} {row.reference_number || ''}</div>
-      {row.effect_verified === false && <p className="text-xs text-ui-danger">{isAr ? 'تحتاج مطابقة مع القفلة؛ لم تُخصم مرتين' : 'Needs reconciliation with the close; not double-counted'}</p>}
       {row.date_source === 'configured' && <div className="text-xs text-ui-muted">{isAr ? 'حسب إعدادات اليوم' : 'By day settings'}</div>}
     </div> },
     { key: 'cash_opening', header: isAr ? 'رصيد أول (كاش)' : 'Opening cash', render: (row) => closeMoney(row.cash_opening) },
@@ -265,7 +264,7 @@ export function TreasuryPage() {
     { key: 'cash_after_outflows', header: isAr ? 'صافي الكاش' : 'Net cash', render: (row) => <b>{row.kind === 'close' ? closeMoney(row.cash_after_outflows) : closeMoney(row.cash_effect)}</b> },
     { key: 'card', header: isAr ? 'صافي الفيزا' : 'Net card', render: (row) => <b>{closeOnly(row,'card')}</b> },
     { key: 'cash_closing', header: isAr ? 'رصيد آخر (كاش)' : 'Closing cash', render: (row) => <b>{closeMoney(row.cash_closing)}</b> },
-    { key: 'bank_closing', header: isAr ? 'رصيد غير نقدي' : 'Non-cash balance', render: (row) => <div>
+    { key: 'bank_closing', header: isAr ? 'فيزا + حركات البنك' : 'Card + bank movements', render: (row) => <div>
       {row.kind !== 'close' && row.bank_effect !== 0 && <div className="text-xs">{closeMoney(row.bank_effect)}</div>}
       <b>{closeMoney(row.bank_closing)}</b>
     </div> },
@@ -322,14 +321,14 @@ export function TreasuryPage() {
       </DesignPanel>
 
       {treasuryView === 'branch' ? (
-        <DesignPanel title={isAr ? 'إغلاقات الأيام وحركات الخزنة' : 'Final daily closings and movements'} testId="treasury-day-close-reconciliation-panel">
+        <DesignPanel title={isAr ? 'إغلاقات الأيام والتحويلات' : 'Final daily closings and transfers'} testId="treasury-day-close-reconciliation-panel">
           <p className="mb-3 text-sm text-ui-muted">
-            {isAr ? 'قفلة كل يوم من التقرير المحفوظ؛ التحويلات والإيداعات والسحوبات منفصلة. المجموع من أول حركة مسجلة، دون افتراض رصيد سابق غير موثق.' : 'Saved closing figures and recorded transfers, deposits and withdrawals are separate. The running balance starts at the first recorded movement without assuming prior funds.'}
+            {isAr ? 'قفلة كل يوم من التقرير المحفوظ، والتحويلات منذ أول قفلة منفصلة. لا تُضاف مبيعات قديمة أو أرصدة افتراضية. الفيزا وحركات البنك مجموع مستقل، وليس رصيد كشف البنك.' : 'Saved closing figures and transfers since the first close are separate. No prior sales or assumed opening amounts are added. Card plus bank movements is a separate running total, not a bank statement.'}
           </p>
           {totals && totals.count > 0 && <div className="mb-3 flex flex-wrap gap-4 text-sm">
-            <span>{isAr ? 'رصيد الكاش من القفلات والحركات' : 'Cash after closings and movements'}: <b>{closeMoney(totals.cash)}</b></span>
+            <span>{isAr ? 'رصيد الكاش من القفلات والتحويلات' : 'Cash after closings and transfers'}: <b>{closeMoney(totals.cash)}</b></span>
             <span>{isAr ? 'إجمالي الفيزا من القفلات' : 'Cumulative closing card'}: <b>{closeMoney(totals.card)}</b></span>
-            <span>{isAr ? 'رصيد غير نقدي بعد الحركات' : 'Non-cash after movements'}: <b>{closeMoney(totals.bank)}</b></span>
+            <span>{isAr ? 'صافي الفيزا وحركات البنك' : 'Card and bank movements'}: <b>{closeMoney(totals.bank)}</b></span>
             <span className="text-ui-muted">{totals.first_day} – {totals.last_day} ({totals.count} + {totals.movement_count})</span>
           </div>}
           <DataTable columns={dailyColumns} data={dayCloses} loading={dayLoading} error={dayError} emptyMessage={isAr ? 'لا توجد إغلاقات نهائية' : 'No final closings'} />

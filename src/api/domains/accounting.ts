@@ -101,7 +101,7 @@ export const accounting = {
     branch_id?: string;
     error?: string;
     rows?: Array<{
-      id: string; kind: 'close' | 'transfer' | 'deposit' | 'withdrawal' | 'supplier_payment'; daily_close_id: string | null; business_date: string; closed_at: string;
+      id: string; kind: 'close' | 'transfer'; daily_close_id: string | null; business_date: string; closed_at: string;
       net_sales: number | null; cash_purchases: number | null; cash_expenses: number | null; cash_after_outflows: number | null; card: number | null;
       cash_opening: number | null; cash_closing: number | null; bank_opening: number | null; bank_closing: number | null;
       cash_effect: number | null; bank_effect: number | null; transfer_amount: number | null; reference_number: string | null;

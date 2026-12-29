@@ -189,6 +189,9 @@ describe.skipIf(!dbUrl)('reconciliation report historical sales visibility', () 
     const cashAccount = (await client.query<{id:string}>('SELECT id FROM public.treasury_accounts WHERE branch_id=$1 AND account_id=$2',[ids.branchA,ids.coaCashA])).rows[0].id;
     await client.query(`INSERT INTO public.treasury_transactions(branch_id,transaction_type,from_account_id,to_account_id,amount,reference_number,created_at)
       VALUES ($1,'transfer',$2,$3,12000,'QA-CARRY-TRANSFER',($4::date::timestamp AT TIME ZONE 'Africa/Cairo') + interval '22 hours')`,[ids.branchA,cashAccount,ids.treasuryBankA,dates[1]]);
+    await client.query(`INSERT INTO public.treasury_transactions(branch_id,transaction_type,from_account_id,to_account_id,amount,reference_number,created_at)
+      VALUES ($1,'transfer',$2,$3,99999,'QA-BEFORE-FIRST-CLOSE',($4::date::timestamp AT TIME ZONE 'Africa/Cairo') - interval '1 hour'),
+             ($1,'deposit',NULL,$2,99999,'QA-UNRELATED-DEPOSIT',($4::date::timestamp AT TIME ZONE 'Africa/Cairo') + interval '1 hour')`,[ids.branchA,cashAccount,ids.treasuryBankA,dates[0]]);
     const sql = 'SELECT public.get_branch_treasury_final_closes($1::uuid, $2) AS result';
     const data = await runAs(client, ids.users.branch_manager, sql, [ids.branchA,365]);
     expect(data.error).toBeUndefined();
@@ -198,6 +201,7 @@ describe.skipIf(!dbUrl)('reconciliation report historical sales visibility', () 
     expect(result.rows.find(r=>r.business_date===dates[1] && r.kind==='close')).toMatchObject({cash_opening:11000,cash_closing:12000,cash_after_outflows:1000,card:300,cash_purchases:500,cash_expenses:200});
     expect(result.rows.find(r=>r.business_date===dates[1] && r.kind==='transfer')).toMatchObject({cash_opening:12000,cash_closing:0,cash_effect:-12000,bank_effect:12000,transfer_amount:12000,card:null});
     expect(result.rows.find(r=>r.business_date===dates[2])).toBeUndefined();
+    expect(result.rows.some(r=>r.reference_number==='QA-BEFORE-FIRST-CLOSE'||r.reference_number==='QA-UNRELATED-DEPOSIT')).toBe(false);
     const closeId=result.rows.find(r=>r.business_date===dates[1] && r.kind==='close')!.daily_close_id;
     const exactReport=await runAs(client,ids.users.branch_manager,'SELECT public.get_branch_treasury_final_close_report($1::uuid,$2::uuid) AS result',[ids.branchA,closeId]);
     expect(exactReport.rows[0].result).toMatchObject({success:true,snapshot:true,shift_count:2,cash_after_outflows:1000});
