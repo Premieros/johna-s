@@ -1,6 +1,6 @@
 import { loadClosingProducts } from './closingProducts';
 import type { ShiftClosingSummary } from './shiftClosingReport';
-import { supabase, costing as costingApi } from '@/api';
+import { supabase, costing as costingApi, accounting as accountingApi } from '@/api';
 import { escapeHtml, formatCurrency, formatDateTime } from '@/lib/format';
 import type { Language } from '@/lib/types';
 
@@ -67,8 +67,10 @@ export interface DayClosingReport {
 const n = (v: unknown) => Number(v || 0);
 const s = (v: unknown) => String(v || '');
 
-export async function fetchDayClosingReportServer(branchId: string, businessDate: string): Promise<DayClosingReport> {
-  const { data, error } = await supabase.rpc('get_day_closing_report', { p_branch_id: branchId, p_day: businessDate });
+export async function fetchDayClosingReportServer(branchId: string, businessDate: string, finalCloseId?: string): Promise<DayClosingReport> {
+  const { data, error } = finalCloseId
+    ? await accountingApi.getBranchTreasuryFinalCloseReport({ p_branch_id: branchId, p_close_id: finalCloseId })
+    : await supabase.rpc('get_day_closing_report', { p_branch_id: branchId, p_day: businessDate });
   if (error) throw new Error(error.message);
   const raw = data as Record<string, unknown> | null;
   if (!raw?.success) throw new Error(String(raw?.detail || raw?.error || 'Could not load day closing report'));

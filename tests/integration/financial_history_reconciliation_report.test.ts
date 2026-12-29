@@ -174,6 +174,46 @@ describe.skipIf(!dbUrl)('reconciliation report historical sales visibility', () 
     });
   });
 
+  it('carries only recorded closed cash once, separates card, ignores open days and preserves history guards', async (ctx) => {
+    if (!impersonation) return ctx.skip();
+    const dates = [45,44,43,42].map(days => new Date(Date.now() - days * 86400000).toISOString().slice(0,10));
+    await client.query(`INSERT INTO public.daily_closes(branch_id,business_date,status,report_snapshot)
+      VALUES ($1,$3::date,'closed','{"success":true,"net_sales":15000,"cash_purchases":1000,"cash_expenses":1000,"cash_after_outflows":11000,"payment_methods":[{"method":"card","sales_total":2000}]}'),
+      ($1,$4::date,'closed','{"success":true,"net_sales":2000,"cash_purchases":500,"cash_expenses":200,"cash_after_outflows":1000,"payment_methods":[{"method":"card","sales_total":300},{"method":"transfer","sales_total":800},{"method":"credit","sales_total":900}]}'),
+      ($2,$3::date,'closed','{"cash_after_outflows":88888,"payment_methods":[]}')`, [ids.branchA,ids.branchB,...dates.slice(0,2)]);
+    await client.query(`UPDATE public.daily_closes SET report_snapshot=report_snapshot || jsonb_build_object(
+      'window_start',(business_date::timestamp AT TIME ZONE 'Africa/Cairo'),
+      'window_end',((business_date+1)::timestamp AT TIME ZONE 'Africa/Cairo')+interval '3 hours',
+      'shift_count',2
+    ) WHERE branch_id=$1 AND business_date IN ($2::date,$3::date)`,[ids.branchA,dates[0],dates[1]]);
+    const cashAccount = (await client.query<{id:string}>('SELECT id FROM public.treasury_accounts WHERE branch_id=$1 AND account_id=$2',[ids.branchA,ids.coaCashA])).rows[0].id;
+    await client.query(`INSERT INTO public.treasury_transactions(branch_id,transaction_type,from_account_id,to_account_id,amount,reference_number,created_at)
+      VALUES ($1,'transfer',$2,$3,12000,'QA-CARRY-TRANSFER',($4::date::timestamp AT TIME ZONE 'Africa/Cairo') + interval '22 hours')`,[ids.branchA,cashAccount,ids.treasuryBankA,dates[1]]);
+    await client.query(`INSERT INTO public.treasury_transactions(branch_id,transaction_type,from_account_id,to_account_id,amount,reference_number,created_at)
+      VALUES ($1,'transfer',$2,$3,99999,'QA-BEFORE-FIRST-CLOSE',($4::date::timestamp AT TIME ZONE 'Africa/Cairo') - interval '1 hour'),
+             ($1,'deposit',NULL,$2,99999,'QA-UNRELATED-DEPOSIT',($4::date::timestamp AT TIME ZONE 'Africa/Cairo') + interval '1 hour')`,[ids.branchA,cashAccount,ids.treasuryBankA,dates[0]]);
+    const sql = 'SELECT public.get_branch_treasury_final_closes($1::uuid, $2) AS result';
+    const data = await runAs(client, ids.users.branch_manager, sql, [ids.branchA,365]);
+    expect(data.error).toBeUndefined();
+    const result = data.rows[0].result as {success:boolean; rows:Array<Record<string, unknown>>; totals:Record<string,unknown>};
+    expect(result.success).toBe(true);
+    expect(result.rows.find(r=>r.business_date===dates[0])).toMatchObject({cash_opening:0,cash_closing:11000,cash_after_outflows:11000,card:2000});
+    expect(result.rows.find(r=>r.business_date===dates[1] && r.kind==='close')).toMatchObject({cash_opening:11000,cash_closing:12000,cash_after_outflows:1000,card:300,cash_purchases:500,cash_expenses:200});
+    expect(result.rows.find(r=>r.business_date===dates[1] && r.kind==='transfer')).toMatchObject({cash_opening:12000,cash_closing:0,cash_effect:-12000,bank_effect:12000,transfer_amount:12000,card:null});
+    expect(result.rows.find(r=>r.business_date===dates[2])).toBeUndefined();
+    expect(result.rows.some(r=>r.reference_number==='QA-BEFORE-FIRST-CLOSE'||r.reference_number==='QA-UNRELATED-DEPOSIT')).toBe(false);
+    const closeId=result.rows.find(r=>r.business_date===dates[1] && r.kind==='close')!.daily_close_id;
+    const exactReport=await runAs(client,ids.users.branch_manager,'SELECT public.get_branch_treasury_final_close_report($1::uuid,$2::uuid) AS result',[ids.branchA,closeId]);
+    expect(exactReport.rows[0].result).toMatchObject({success:true,snapshot:true,shift_count:2,cash_after_outflows:1000});
+    const paged = await runAs(client, ids.users.branch_manager, sql, [ids.branchA,1]);
+    expect(paged.error).toBeUndefined();
+    expect((paged.rows[0].result as typeof result).totals).toEqual(result.totals);
+    expect((paged.rows[0].result as typeof result).rows).toHaveLength(1);
+    const denied = await runAs(client, ids.users.cashier, sql, [ids.branchA,365]);
+    expect(denied.rows[0].result).toMatchObject({success:false,error:'HISTORY_PERMISSION_DENIED'});
+    const wrongBranch = await runAs(client, ids.users.branch_manager, sql, [ids.branchB,365]);
+    expect(wrongBranch.rows[0].result).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
+  });
   it('rejects cross-branch reconciliation reads', async (ctx) => {
     if (!impersonation) return ctx.skip();
     const result = await runAs(client, ids.users.cashier,
