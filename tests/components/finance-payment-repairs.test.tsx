@@ -1,8 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ branch: 'smouha', denied: new Set<string>(), show: vi.fn(), ap: vi.fn(), ar: vi.fn(), sources: vi.fn(), pay: vi.fn(), collect: vi.fn(), transfer: vi.fn(), invoices: vi.fn(), audit: vi.fn(), refresh: vi.fn() }));
-vi.mock('@/api', () => ({ accounting: { receivePayment: mocks.collect, getApAging: mocks.ap, getArAging: mocks.ar, getAccessibleTreasuryAccounts: mocks.sources, paySupplierFromTreasury: mocks.pay, processTreasuryTransferV2: mocks.transfer, getBranchTreasuryDayCloseReconciliation: async () => ({ data: { success: true, rows: [] }, error: null }) } }));
+const mocks = vi.hoisted(() => ({ branch: 'smouha', denied: new Set<string>(), show: vi.fn(), ap: vi.fn(), ar: vi.fn(), sources: vi.fn(), pay: vi.fn(), collect: vi.fn(), transfer: vi.fn(), invoices: vi.fn(), audit: vi.fn(), refresh: vi.fn(), closes: vi.fn(), dayReport: vi.fn(), dayHtml: vi.fn() }));
+vi.mock('@/api', () => ({ accounting: { receivePayment: mocks.collect, getApAging: mocks.ap, getArAging: mocks.ar, getAccessibleTreasuryAccounts: mocks.sources, paySupplierFromTreasury: mocks.pay, processTreasuryTransferV2: mocks.transfer, getBranchTreasuryFinalCloses: mocks.closes } }));
 vi.mock('@/context/LanguageContext', () => ({ useLanguage: () => ({ lang: 'en', t: (key: string) => key }) }));
 vi.mock('@/components/Toast', () => ({ useToast: () => ({ show: mocks.show }) }));
 vi.mock('@/lib/useBranchFilter', () => ({ useBranchFilter: () => mocks.branch }));
@@ -13,6 +13,7 @@ vi.mock('@/lib/useHistoryAccess', () => ({ useHistoryAccess: () => ({ minIso: nu
 vi.mock('@/hooks/useBranches', () => ({ useBranches: () => ({ branches: [] }) }));
 vi.mock('@/lib/audit', () => ({ logAudit: mocks.audit }));
 vi.mock('@/hooks/usePaginatedRows', () => ({ usePaginatedRows: () => ({ rows: [], loading: false, error: null, total: 0, hasMore: false, refresh: mocks.refresh }) }));
+vi.mock('@/features/trade/services/dayClosingReport', () => ({ fetchDayClosingReportServer: mocks.dayReport, buildA4DayClosingReportHtml: mocks.dayHtml }));
 vi.mock('@/features/accounting/services/paymentOpenInvoices', () => ({ fetchOpenSupplierPurchases: mocks.invoices, fetchOpenCustomerInvoices: mocks.invoices }));
 import { PaymentsPage } from '@/features/accounting/pages/PaymentsPage';
 import { TreasuryPage } from '@/features/accounting/pages/TreasuryPage';
@@ -28,6 +29,7 @@ async function openPayment() {
 }
 beforeEach(() => {
   vi.resetAllMocks(); mocks.branch = 'smouha'; mocks.denied.clear();
+  mocks.closes.mockImplementation(async ({p_branch_id}: {p_branch_id: string}) => ({data:{success:true,branch_id:p_branch_id,rows:[]},error:null}));
   mocks.ap.mockResolvedValue({ data: [party], error: null }); mocks.ar.mockResolvedValue({ data: [], error: null });
   mocks.sources.mockResolvedValue({ data: [source, { ...source, id: 'main', scope: 'organization', kind: 'main_cash', account_name: 'Main' }], error: null });
   mocks.invoices.mockResolvedValue({ rows: [{ id: 'invoice', invoice_number: 'INV', open: 3500 }], hasMore: false });
@@ -59,6 +61,31 @@ describe('finance payment root regressions', () => {
     render(app('treasury'));
     await waitFor(()=>expect(mocks.sources).toHaveBeenCalled());
     expect(screen.queryByRole('button',{name:'deposit'})).toBeNull();expect(screen.queryByRole('button',{name:'withdrawal'})).toBeNull();expect(screen.queryByRole('button',{name:'transfer'})).toBeNull();
+    expect(mocks.transfer).not.toHaveBeenCalled();
+  });
+  it('uses final closing amounts and carry, not the actual treasury balance, in the branch table', async () => {
+    mocks.closes.mockResolvedValue({data:{success:true,branch_id:'smouha',rows:[
+      {id:'final',kind:'close',daily_close_id:'final',business_date:'2026-12-27',closed_at:'2026-12-28T01:00:00Z',net_sales:1700,cash_purchases:300,cash_expenses:100,cash_after_outflows:1000,card:300,cash_opening:11000,cash_closing:12000,bank_closing:300},
+      {id:'transfer',kind:'transfer',daily_close_id:null,business_date:'2026-12-27',closed_at:'2026-12-28T00:45:00Z',transfer_amount:12000,from_scope:'branch',to_scope:'main',from_type:'cash',to_type:'cash',cash_effect:-12000,bank_effect:0,cash_opening:12000,cash_closing:0,bank_closing:300,date_source:'closed_window'}
+    ],totals:{count:1,first_day:'2026-12-27',last_day:'2026-12-27',cash:0,card:300,bank:300,movement_count:1}},error:null});
+    render(app('treasury'));
+    const panel=within(screen.getByTestId('treasury-day-close-reconciliation-panel'));
+    await panel.findAllByText('2026-12-27', {exact:true});
+    expect(panel.getAllByText('Opening cash').length).toBeGreaterThan(0);
+    expect(panel.getAllByText('Closing cash').length).toBeGreaterThan(0);
+    expect(panel.getAllByText('Net cash').length).toBeGreaterThan(0);
+    expect(panel.getAllByText('Net card').length).toBeGreaterThan(0);
+    expect(panel.getAllByText(/12,000/).length).toBeGreaterThan(0);
+    expect(panel.queryByText(/10,000/)).toBeNull();
+    expect(screen.queryByTestId('treasury-balances-panel')).toBeNull();
+    expect(panel.getAllByText(/Transfer.*12,000/).length).toBeGreaterThan(0);
+    mocks.dayReport.mockResolvedValue({snapshot:true,dailyCloseStatus:'closed',branchId:'smouha',businessDate:'2026-12-27',cashAfterOutflows:1000,paymentMethods:[{method:'card',salesTotal:300}]});
+    mocks.dayHtml.mockReturnValue('<html>saved report</html>');
+    const popup = vi.spyOn(window,'open').mockReturnValue({document:{write:vi.fn(),close:vi.fn()}} as unknown as Window);
+    fireEvent.click(panel.getAllByRole('button',{name:'Report'})[0]);
+    await waitFor(()=>expect(mocks.dayReport).toHaveBeenCalledWith('smouha','2026-12-27','final'));
+    await waitFor(()=>expect(popup).toHaveBeenCalledTimes(1));
+    popup.mockRestore();
     expect(mocks.transfer).not.toHaveBeenCalled();
   });
   it('loads further invoices only on request and keeps earlier selections available', async () => {
@@ -139,7 +166,8 @@ describe('finance payment root regressions', () => {
     render(app('treasury'));
     fireEvent.click(screen.getByRole('button', { name: 'transfer' }));
     // The first click may precede the initial read; open after the balance is ready.
-    await screen.findByRole('cell', { name: 'Branch Cash' });
+    await waitFor(() => expect(mocks.sources).toHaveBeenCalled());
+    await screen.findAllByText('No final closings');
     if (!screen.queryByRole('dialog')) fireEvent.click(screen.getByRole('button', { name: 'transfer' }));
     const dialog = within(screen.getByRole('dialog'));
     fireEvent.change(dialog.getByLabelText('fromAccount'), { target: { value: 'cash' } });

@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-02T20:18:02.976Z",
+  "generated_at": "2026-12-29T22:18:25.581Z",
   "source": "scripts/db/gen-contract.js (extracted from src/api/domains + src)",
   "rpcs": [
     {
@@ -482,6 +482,20 @@
     },
     {
       "name": "get_branch_treasury_day_close_reconciliation",
+      "params": [
+        "branch_id",
+        "limit"
+      ]
+    },
+    {
+      "name": "get_branch_treasury_final_close_report",
+      "params": [
+        "branch_id",
+        "close_id"
+      ]
+    },
+    {
+      "name": "get_branch_treasury_final_closes",
       "params": [
         "branch_id",
         "limit"

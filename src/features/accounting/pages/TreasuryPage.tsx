@@ -1,12 +1,11 @@
 import { useMovementActors } from '@/hooks/useMovementActors';
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { Landmark, ArrowLeftRight, PiggyBank, HandCoins, Wallet, FileText } from 'lucide-react';
+import { ArrowLeftRight, PiggyBank, HandCoins, Wallet, FileText } from 'lucide-react';
 import * as api from '@/api';
 import { useLanguage } from '@/context/LanguageContext';
 import { useToast } from '@/components/Toast';
 import { useAuth } from '@/context/AuthContext';
 import { DesignSurface, DesignPageHeader, DesignPanel, DesignPagination } from '@/components/design';
-import { StatCard } from '@/components/PageHeader';
 import { DataTable, type Column } from '@/components/DataTable';
 import { Button } from '@/components/Button';
 import { Input, Select, Textarea } from '@/components/Input';
@@ -30,53 +29,8 @@ import { userFacingErrorMessage } from '@/lib/userFacingError';
 type ModalType = 'transfer' | 'deposit' | 'withdrawal' | null;
 type TreasuryScopeView = 'branch' | 'main';
 
-interface TreasuryMovementRow {
-  journal_entry_id: string;
-  created_at: string;
-  reference_type: string;
-  reference_id: string | null;
-  reference_number: string | null;
-  description: string | null;
-  cash_effect: number;
-  bank_effect: number;
-  total_effect: number;
-}
-
-interface TreasuryDayCloseRow {
-  id?: string;
-  daily_close_id: string;
-  business_date: string;
-  closed_at: string;
-  movement_until: string;
-  is_latest: boolean;
-  cash_sales: number;
-  bank_sales: number;
-  credit_sales: number;
-  net_sales: number;
-  expenses: number;
-  cash_purchases: number;
-  transfer_in: number;
-  transfer_out: number;
-  shift_cash_net: number;
-  cash_day_net: number;
-  opening_balance: number;
-  cash_opening_balance: number;
-  bank_opening_balance: number;
-  day_net: number;
-  closing_balance: number;
-  cash_balance_after_close: number;
-  bank_balance_after_close: number;
-  total_balance_after_close: number;
-  cash_movement_after_close: number;
-  bank_movement_after_close: number;
-  total_movement_after_close: number;
-  cash_balance_after_movement: number;
-  bank_balance_after_movement: number;
-  total_balance_after_movement: number;
-  movement_details: TreasuryMovementRow[];
-}
-
-type TreasuryDailyDisplayRow = TreasuryDayCloseRow;
+type FinalClosesPayload = NonNullable<Awaited<ReturnType<typeof api.accounting.getBranchTreasuryFinalCloses>>['data']>;
+type TreasuryDayCloseRow = NonNullable<FinalClosesPayload['rows']>[number];
 
 export function TreasuryPage() {
   const { t, lang } = useLanguage();
@@ -94,23 +48,8 @@ export function TreasuryPage() {
   const [loading, setLoading] = useState(true);
   const [adminBranchFilter, setAdminBranchFilter] = useState('');
   const [storedDayCloses, setDayCloses] = useState<TreasuryDayCloseRow[]>([]);
+  const [storedTotals, setTotals] = useState<NonNullable<FinalClosesPayload['totals']> | null>(null);
   const [treasuryView, setTreasuryView] = useState<TreasuryScopeView>('branch');
-  const dailyColumnOptions = [
-    'business_date','cash_opening_balance','bank_opening_balance','shift_cash_net','cash_day_net','cash_sales','bank_sales','credit_sales','cash_purchases','expenses','transfer_in','transfer_out','cash_balance_after_close','bank_balance_after_close','closing_balance','report',
-  ] as const;
-  type DailyColumnKey = typeof dailyColumnOptions[number];
-  const dailyColumnStorageKey = 'treasury.dailyJournal.columns.v2';
-  const [visibleDailyColumns, setVisibleDailyColumns] = useState<DailyColumnKey[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(dailyColumnStorageKey);
-      const parsed = raw ? JSON.parse(raw) : null;
-      return Array.isArray(parsed) ? parsed.filter((key): key is DailyColumnKey => dailyColumnOptions.includes(key)) : [...dailyColumnOptions];
-    } catch {
-      return [...dailyColumnOptions];
-    }
-  });
-  const [selectedDay, setSelectedDay] = useState<TreasuryDailyDisplayRow | null>(null);
-
   useEffect(() => {
     if (!isAdminRole(user?.role) || adminBranchFilter || branches.length === 0) return;
     const preferred = user?.branch_id && branches.some((b) => b.id === user.branch_id)
@@ -118,10 +57,6 @@ export function TreasuryPage() {
       : branches[0].id;
     setAdminBranchFilter(preferred);
   }, [user?.role, user?.branch_id, branches, adminBranchFilter]);
-
-  useEffect(() => {
-    window.localStorage.setItem(dailyColumnStorageKey, JSON.stringify(visibleDailyColumns));
-  }, [visibleDailyColumns]);
 
   const effectiveBranchFilter = isAdminRole(user?.role) ? (adminBranchFilter || null) : branchFilter;
   const currency = effectiveSettings(effectiveBranchFilter)?.currency || 'EGP';
@@ -137,8 +72,8 @@ export function TreasuryPage() {
   const balances = loadedScope === scopeKey ? storedBalances : [];
   const accounts = loadedScope === scopeKey ? storedAccounts : [];
   const dayCloses = useMemo(() => daysScope === scopeKey ? storedDayCloses : [], [daysScope, scopeKey, storedDayCloses]);
+  const totals = daysScope === scopeKey ? storedTotals : null;
   const mainTreasuryAccounts = balances.filter((b) => b.scope === 'organization');
-  const mainTreasuryBalance = mainTreasuryAccounts.reduce((sum, account) => sum + Number(account.balance || 0), 0);
   const mainAccountIds = mainTreasuryAccounts.map((account) => account.id);
   const transactionScope = treasuryView === 'main'
     ? (mainAccountIds.length > 0 ? `from_account_id.in.(${mainAccountIds.join(',')}),to_account_id.in.(${mainAccountIds.join(',')})` : undefined)
@@ -153,7 +88,7 @@ export function TreasuryPage() {
     min: history.minIso ? { column: 'created_at', value: history.minIso } : undefined,
     pageSize: 100,
     cursorPagination: true,
-    enabled: treasuryView === 'main' ? mainAccountIds.length > 0 : !!effectiveBranchFilter,
+    enabled: treasuryView === 'main' && mainAccountIds.length > 0,
   });
 
   const [modal, setModal] = useState<ModalType>(null);
@@ -164,36 +99,58 @@ export function TreasuryPage() {
     const isCurrent = capture('overview');
     setLoading(true); setOverviewError(''); setLoadedScope('');
     if (!balanceOnly) { setDayLoading(true); setDayError(''); setDaysScope(''); }
-    try {
-      if (effectiveBranchFilter) {
-        const { data, error } = await api.accounting.getAccessibleTreasuryAccounts({ p_branch_id: effectiveBranchFilter });
+    const branchId = effectiveBranchFilter;
+    if (!branchId) {
+      setBalances([]); setAccounts([]); setDayCloses([]); setTotals(null);
+      setLoading(false); setDayLoading(false);
+      return;
+    }
+    const readAccounts = async () => {
+      try {
+        const { data, error } = await api.accounting.getAccessibleTreasuryAccounts({ p_branch_id: branchId });
         if (!isCurrent()) return;
         if (error || !Array.isArray(data)) throw new Error('FINANCE_BALANCE_UNAVAILABLE');
         const sourceRows = data as TreasurySource[];
-        setBalances(sourceRows); setAccounts(sourceRows); setLoadedScope(scopeKey); setLoading(false);
-        if (balanceOnly) return;
-        const { data: closeData, error: closeError } = await api.accounting.getBranchTreasuryDayCloseReconciliation({ p_branch_id: effectiveBranchFilter, p_limit: 60 });
-        if (!isCurrent()) return;
-        const closePayload = closeData as { success?: boolean; rows?: TreasuryDayCloseRow[] } | null;
-        setDayError(closeError || !closePayload?.success ? userFacingErrorMessage('FINANCE_BALANCE_UNAVAILABLE', lang) : '');
-        setDayCloses(closePayload?.success ? (closePayload.rows || []) : []);
+        setBalances(sourceRows); setAccounts(sourceRows); setLoadedScope(scopeKey);
+      } catch {
+        if (isCurrent()) { setOverviewError(userFacingErrorMessage('FINANCE_BALANCE_UNAVAILABLE', lang)); setLoadedScope(''); }
+      } finally { if (isCurrent()) setLoading(false); }
+    };
+    const readCloses = async () => {
+      const isCloseCurrent = capture('closes');
+      try {
+        const { data: closeData, error: closeError } = await api.accounting.getBranchTreasuryFinalCloses({ p_branch_id: branchId, p_limit: 365 });
+        if (!isCloseCurrent()) return;
+        const validClose = !closeError && closeData?.success && closeData.branch_id === branchId && Array.isArray(closeData.rows);
+        setDayError(validClose ? '' : userFacingErrorMessage('FINANCE_BALANCE_UNAVAILABLE', lang));
+        setDayCloses(validClose ? closeData.rows! : []);
+        setTotals(validClose ? closeData.totals || null : null);
         setDaysScope(scopeKey);
-      } else { setBalances([]); setAccounts([]); setDayCloses([]); }
-    } catch {
-      if (isCurrent()) { setOverviewError(userFacingErrorMessage('FINANCE_BALANCE_UNAVAILABLE', lang)); setLoadedScope(''); }
-    } finally { if (isCurrent()) { setLoading(false); setDayLoading(false); } }
+      } catch {
+        if (isCloseCurrent()) { setDayError(userFacingErrorMessage('FINANCE_BALANCE_UNAVAILABLE', lang)); setDaysScope(''); }
+      } finally { if (isCloseCurrent()) setDayLoading(false); }
+    };
+    await Promise.all([readAccounts(), ...(balanceOnly ? [] : [readCloses()])]);
   }, [effectiveBranchFilter, capture, scopeKey, lang]);
 
   useEffect(() => { void loadOverview(); }, [loadOverview]);
 
-  useEffect(() => { setModal(null); setSelectedDay(null); setOutcomeUnconfirmed(false); }, [scopeKey]);
+  useEffect(() => { setModal(null); setOutcomeUnconfirmed(false); }, [scopeKey]);
 
   const openDayCloseDetail = async (row: TreasuryDayCloseRow) => {
-    if (!effectiveBranchFilter) return;
+    if (!effectiveBranchFilter || row.kind !== 'close' || !row.daily_close_id) return;
     const isCurrent = capture('day-detail');
     try {
-      const report = await fetchDayClosingReportServer(effectiveBranchFilter, row.business_date);
+      const report = await fetchDayClosingReportServer(effectiveBranchFilter, row.business_date, row.daily_close_id);
       if (!isCurrent()) return;
+      if (!report.snapshot || report.dailyCloseStatus !== 'closed' || report.branchId !== effectiveBranchFilter || report.businessDate !== row.business_date) {
+        throw new Error(isAr ? 'لا يتوفر تقرير الإغلاق النهائي لهذا اليوم.' : 'The final closing report is unavailable for this day.');
+      }
+      const reportCard = report.paymentMethods.filter(p => p.method === 'card').reduce((sum, p) => sum + p.salesTotal, 0);
+      if ((row.cash_after_outflows !== null && Math.round(report.cashAfterOutflows * 100) !== Math.round(row.cash_after_outflows * 100))
+          || (row.card !== null && Math.round(reportCard * 100) !== Math.round(row.card * 100))) {
+        throw new Error(isAr ? 'التقرير الحالي يختلف عن الإغلاق المحفوظ؛ يلزم مطابقة المصدر دون تغيير التاريخ.' : 'The current report differs from the recorded close; reconciliation is required.');
+      }
       const html = buildA4DayClosingReportHtml(report, currency, lang);
       const w = window.open('', '_blank', 'width=1000,height=850');
       if (!w) {
@@ -254,35 +211,6 @@ export function TreasuryPage() {
   const localAccounts = accounts.filter(
     (a) => a.scope === 'branch' && a.branch_id === effectiveBranchFilter,
   );
-  const totalCash = localAccounts.filter((b) => b.account_type === 'cash').reduce((s, b) => s + Number(b.balance), 0);
-  const totalBank = localAccounts.filter((b) => b.account_type === 'bank').reduce((s, b) => s + Number(b.balance), 0);
-  const dailyRows = useMemo<TreasuryDailyDisplayRow[]>(() => dayCloses.map((row) => ({
-    ...row,
-    opening_balance: Number(row.opening_balance || 0),
-    day_net: Number(row.day_net || 0),
-    shift_cash_net: Number(row.shift_cash_net || 0),
-    cash_day_net: Number(row.cash_day_net || 0),
-    closing_balance: Number(row.closing_balance || 0),
-  })), [dayCloses]);
-  const periodTotals = useMemo(() => {
-    const sum = (key: keyof TreasuryDailyDisplayRow) => dailyRows.reduce((total, row) => total + Number(row[key] || 0), 0);
-    return {
-      cash_sales: sum('cash_sales'),
-      bank_sales: sum('bank_sales'),
-      credit_sales: sum('credit_sales'),
-      expenses: sum('expenses'),
-      cash_purchases: sum('cash_purchases'),
-      transfer_in: sum('transfer_in'),
-      transfer_out: sum('transfer_out'),
-      latest_cash: dailyRows[0]?.cash_balance_after_close || 0,
-      latest_bank: dailyRows[0]?.bank_balance_after_close || 0,
-      latest_total: dailyRows[0]?.closing_balance || 0,
-    };
-  }, [dailyRows]);
-
-  const displayedBalances = treasuryView === 'main'
-    ? mainTreasuryAccounts
-    : localAccounts;
   const accountLabel = (a: TreasurySource) => {
     if (a.scope === 'organization') return isAr ? 'الخزنة الرئيسية' : 'Main Treasury';
     return `${a.branch_name || ''} - ${a.account_name}`.replace(/^ - /, '');
@@ -311,44 +239,42 @@ export function TreasuryPage() {
     { key: 'to', header: t('toAccount'), render: (tx) => tx.to_account?.account_name || '-' },
     { key: 'amount', header: t('amount'), render: (tx) => <span className="font-semibold text-ui-text">{formatCurrency(tx.amount, currency, lang)}</span> },
   ];
-  const allDailyColumns: Record<DailyColumnKey, Column<TreasuryDailyDisplayRow>> = {
-    business_date: { key: 'business_date', header: isAr ? 'التاريخ' : 'Date', render: (row) => <span className="font-bold text-ui-text">{row.business_date}</span> },
-    cash_opening_balance: { key: 'cash_opening_balance', header: isAr ? 'نقدي مرحّل' : 'Cash carried', render: (row) => formatCurrency(row.cash_opening_balance, currency, lang) },
-    bank_opening_balance: { key: 'bank_opening_balance', header: isAr ? 'بنك مرحّل' : 'Bank carried', render: (row) => formatCurrency(row.bank_opening_balance, currency, lang) },
-    cash_sales: { key: 'cash_sales', header: isAr ? 'بيع نقدي' : 'Cash sales', render: (row) => formatCurrency(row.cash_sales, currency, lang) },
-    bank_sales: { key: 'bank_sales', header: isAr ? 'بيع بنك/كارت' : 'Bank/Card sales', render: (row) => formatCurrency(row.bank_sales, currency, lang) },
-    credit_sales: { key: 'credit_sales', header: isAr ? 'آجل' : 'Credit', render: (row) => formatCurrency(row.credit_sales, currency, lang) },
-    cash_purchases: { key: 'cash_purchases', header: isAr ? 'مشتريات' : 'Purchases', render: (row) => formatCurrency(row.cash_purchases, currency, lang) },
-    expenses: { key: 'expenses', header: isAr ? 'مصروفات' : 'Expenses', render: (row) => formatCurrency(row.expenses, currency, lang) },
-    transfer_in: { key: 'transfer_in', header: isAr ? 'تحويل وارد' : 'Transfer in', render: (row) => formatCurrency(row.transfer_in, currency, lang) },
-    transfer_out: { key: 'transfer_out', header: isAr ? 'تحويل صادر' : 'Transfer out', render: (row) => formatCurrency(row.transfer_out, currency, lang) },
-    shift_cash_net: { key: 'shift_cash_net', header: isAr ? 'صافي نقدي الشفتات' : 'Shift cash net', render: (row) => <span className="font-semibold text-ui-text">{formatCurrency(row.shift_cash_net, currency, lang)}</span> },
-    cash_day_net: { key: 'cash_day_net', header: isAr ? 'صافي نقدي اليوم' : 'Daily cash net', render: (row) => <span className="font-black text-ui-primary">{formatCurrency(row.cash_day_net, currency, lang)}</span> },
-    cash_balance_after_close: { key: 'cash_balance_after_close', header: isAr ? 'رصيد نقدي دفتري' : 'Cash book balance', render: (row) => <span className="font-semibold text-ui-text">{formatCurrency(row.cash_balance_after_close, currency, lang)}</span> },
-    bank_balance_after_close: { key: 'bank_balance_after_close', header: isAr ? 'رصيد بنك دفتري' : 'Bank book balance', render: (row) => <span className="font-semibold text-ui-text">{formatCurrency(row.bank_balance_after_close, currency, lang)}</span> },
-    closing_balance: { key: 'closing_balance', header: isAr ? 'إجمالي آخر اليوم' : 'Day closing total', render: (row) => <span className={`font-black ${row.is_latest ? 'text-ui-primary' : 'text-ui-text'}`}>{formatCurrency(row.closing_balance, currency, lang)}</span> },
-    report: { key: 'report', header: isAr ? 'اليوم' : 'Day', render: (row) => (
-      <div className="flex flex-wrap gap-1">
-        <Button size="sm" variant="outline" onClick={() => setSelectedDay(row)}>
-          {isAr ? 'تفاصيل' : 'Details'}
-        </Button>
-        <Button size="sm" variant="outline" onClick={() => { void openDayCloseDetail(row); }}>
-          <FileText className="h-4 w-4" /> {isAr ? 'تقرير' : 'Report'}
-        </Button>
-      </div>
-    ) },
+  const closeMoney = (amount: number | null) => amount === null || !Number.isFinite(amount)
+    ? (isAr ? 'غير متاح' : 'Unavailable')
+    : formatCurrency(amount, currency, lang);
+  const sourceLabel = (scope: string | null, type: string | null) => {
+    if (!scope) return isAr ? 'خارج الخزائن' : 'Outside treasury';
+    const location = scope === 'main' ? (isAr ? 'الرئيسية' : 'Main') : scope === 'branch' ? (isAr ? 'الفرع' : 'Branch') : (isAr ? 'فرع آخر' : 'Another branch');
+    const method = type === 'bank' ? (isAr ? 'بنك' : 'Bank') : (isAr ? 'كاش' : 'Cash');
+    return `${location} (${method})`;
   };
-  const dailyColumns = visibleDailyColumns.map((key) => allDailyColumns[key]);
-
-  const toggleDailyColumn = (key: DailyColumnKey) => {
-    setVisibleDailyColumns((current) => {
-      if (current.includes(key)) {
-        if (key === 'business_date') return current;
-        return current.filter((item) => item !== key);
-      }
-      return dailyColumnOptions.filter((item) => item === key || current.includes(item));
-    });
-  };
+  const closeOnly = (row: TreasuryDayCloseRow, key: 'net_sales' | 'cash_purchases' | 'cash_expenses' | 'cash_after_outflows' | 'card') => row.kind === 'close' ? closeMoney(row[key]) : '—';
+  const dailyColumns: Column<TreasuryDayCloseRow>[] = [
+    { key: 'business_date', header: isAr ? 'التاريخ' : 'Date', render: (row) => <span className="font-semibold text-ui-text">{row.business_date}</span> },
+    { key: 'kind', header: isAr ? 'الحركة' : 'Movement', render: (row) => row.kind === 'close' ? (isAr ? 'إغلاق اليوم' : 'Day close') : <div className="min-w-40">
+      <div className="font-semibold">{({ transfer: isAr ? 'تحويل' : 'Transfer', deposit: isAr ? 'إيداع' : 'Deposit', withdrawal: isAr ? 'سحب' : 'Withdrawal', supplier_payment: isAr ? 'سداد مورد' : 'Supplier payment' })[row.kind]} {closeMoney(row.transfer_amount)}</div>
+      <div className="text-xs text-ui-muted">{sourceLabel(row.from_scope,row.from_type)} {isAr ? '←' : '→'} {sourceLabel(row.to_scope,row.to_type)}</div>
+      <div className="text-xs text-ui-muted">{formatDateTime(row.closed_at,lang)} {row.reference_number || ''}</div>
+      {row.effect_verified === false && <p className="text-xs text-ui-danger">{isAr ? 'تحتاج مطابقة مع القفلة؛ لم تُخصم مرتين' : 'Needs reconciliation with the close; not double-counted'}</p>}
+      {row.date_source === 'configured' && <div className="text-xs text-ui-muted">{isAr ? 'حسب إعدادات اليوم' : 'By day settings'}</div>}
+    </div> },
+    { key: 'cash_opening', header: isAr ? 'رصيد أول (كاش)' : 'Opening cash', render: (row) => closeMoney(row.cash_opening) },
+    { key: 'net_sales', header: isAr ? 'صافي المبيعات' : 'Net sales', render: (row) => closeOnly(row,'net_sales') },
+    { key: 'cash_purchases', header: isAr ? 'المشتريات النقدية' : 'Cash purchases', render: (row) => closeOnly(row,'cash_purchases') },
+    { key: 'cash_expenses', header: isAr ? 'المصروفات النقدية' : 'Cash expenses', render: (row) => closeOnly(row,'cash_expenses') },
+    { key: 'cash_after_outflows', header: isAr ? 'صافي الكاش' : 'Net cash', render: (row) => <b>{row.kind === 'close' ? closeMoney(row.cash_after_outflows) : closeMoney(row.cash_effect)}</b> },
+    { key: 'card', header: isAr ? 'صافي الفيزا' : 'Net card', render: (row) => <b>{closeOnly(row,'card')}</b> },
+    { key: 'cash_closing', header: isAr ? 'رصيد آخر (كاش)' : 'Closing cash', render: (row) => <b>{closeMoney(row.cash_closing)}</b> },
+    { key: 'bank_closing', header: isAr ? 'رصيد غير نقدي' : 'Non-cash balance', render: (row) => <div>
+      {row.kind !== 'close' && row.bank_effect !== 0 && <div className="text-xs">{closeMoney(row.bank_effect)}</div>}
+      <b>{closeMoney(row.bank_closing)}</b>
+    </div> },
+    { key: 'report', header: isAr ? 'التقرير' : 'Report', render: (row) => row.kind === 'close' ? (
+      <Button size="sm" variant="outline" onClick={() => { void openDayCloseDetail(row); }}>
+        <FileText className="h-4 w-4" /> {isAr ? 'تقرير' : 'Report'}
+      </Button>
+    ) : '—' },
+  ];
 
   return (
     <DesignSurface testId="treasury-page">
@@ -371,13 +297,6 @@ export function TreasuryPage() {
       />
 
       {overviewError && <p role="alert" className="text-ui-danger">{overviewError}<Button onClick={() => void loadOverview()}>{t('refresh')}</Button></p>}
-      {loadedScope === scopeKey && !overviewError && <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <StatCard title={isAr ? 'إجمالي خزائن الفرع' : 'Branch treasury total'} value={formatCurrency(totalCash + totalBank, currency, lang)} icon={<Wallet className="w-5 h-5" />} color="brand" />
-        <StatCard title={isAr ? 'خزنة الفرع' : 'Branch cash'} value={formatCurrency(totalCash, currency, lang)} icon={<HandCoins className="w-5 h-5" />} color="amber" />
-        <StatCard title={t('bank')} value={formatCurrency(totalBank, currency, lang)} icon={<Landmark className="w-5 h-5" />} color="blue" />
-        <StatCard title={isAr ? 'الخزنة الرئيسية' : 'Main Treasury'} value={formatCurrency(mainTreasuryBalance, currency, lang)} icon={<PiggyBank className="w-5 h-5" />} color="purple" />
-      </div>}
-
       {isAdminRole(user?.role) && branches.length > 0 && (
         <DesignPanel testId="treasury-branch-panel" className="ui-accent-finance">
           <div className="flex flex-wrap items-center gap-2">
@@ -402,93 +321,30 @@ export function TreasuryPage() {
         </div>
       </DesignPanel>
 
-      <DesignPanel title={treasuryView === 'main' ? (isAr ? 'رصيد الخزنة الرئيسية' : 'Main treasury balance') : t('treasuryBalances')} testId="treasury-balances-panel">
-        <DataTable columns={balanceColumns} data={displayedBalances} loading={loading} error={overviewError || txError} emptyMessage={t('noData')} />
-      </DesignPanel>
-
-      {treasuryView === 'branch' && (
-        <DesignPanel title={isAr ? 'يومية الخزينة' : 'Treasury Daily Journal'} testId="treasury-day-close-reconciliation-panel">
-          {dayError && <p role="alert" className="text-ui-danger">{dayError}</p>}
-          <div className="mb-3 rounded-lg border border-ui-border bg-ui-page-alt p-3 text-sm text-ui-muted">
-            {isAr
-              ? 'يومية خزينة متصلة حسب يوم العمل: رصيد نقدي أول اليوم + صافي نقدي اليوم = رصيد نقدي آخر اليوم، ورصيد آخر اليوم يصبح رصيد أول اليوم التالي. صافي الشفتات مستقل ويُستخدم لعهدة الموظف، والعد النقدي لا يدخل في الحساب.'
-              : 'Continuous treasury journal: carried cash and bank equal the prior day closing balances, with sales, expenses, purchases, and transfers explaining the cash and bank book closing balances.'}
-          </div>
-          <details className="mb-3 rounded-lg border border-ui-border bg-ui-surface p-3">
-            <summary className="cursor-pointer font-semibold text-ui-text">{isAr ? 'تحديد الأعمدة' : 'Choose columns'}</summary>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {dailyColumnOptions.map((key) => (
-                <label key={key} className="inline-flex items-center gap-2 rounded-md border border-ui-border px-2 py-1 text-xs text-ui-text">
-                  <input
-                    type="checkbox"
-                    checked={visibleDailyColumns.includes(key)}
-                    disabled={key === 'business_date'}
-                    onChange={() => toggleDailyColumn(key)}
-                  />
-                  <span>{String(allDailyColumns[key].header)}</span>
-                </label>
-              ))}
-            </div>
-          </details>
-          <DataTable columns={dailyColumns} data={dailyRows} loading={loading || dayLoading} error={dayError || txError} emptyMessage={t('noData')} />
-
-          {dailyRows.length > 0 && (
-            <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-6">
-              <div className="rounded-lg border border-ui-border bg-ui-surface p-3"><div className="text-xs text-ui-muted">{isAr ? 'إجمالي بيع نقدي' : 'Cash sales total'}</div><div className="font-bold text-ui-text">{formatCurrency(periodTotals.cash_sales, currency, lang)}</div></div>
-              <div className="rounded-lg border border-ui-border bg-ui-surface p-3"><div className="text-xs text-ui-muted">{isAr ? 'إجمالي بيع بنك/كارت' : 'Bank/Card sales total'}</div><div className="font-bold text-ui-text">{formatCurrency(periodTotals.bank_sales, currency, lang)}</div></div>
-              <div className="rounded-lg border border-ui-border bg-ui-surface p-3"><div className="text-xs text-ui-muted">{isAr ? 'إجمالي المصروفات' : 'Expenses total'}</div><div className="font-bold text-ui-text">{formatCurrency(periodTotals.expenses, currency, lang)}</div></div>
-              <div className="rounded-lg border border-ui-border bg-ui-surface p-3"><div className="text-xs text-ui-muted">{isAr ? 'إجمالي المشتريات' : 'Purchases total'}</div><div className="font-bold text-ui-text">{formatCurrency(periodTotals.cash_purchases, currency, lang)}</div></div>
-              <div className="rounded-lg border border-ui-border bg-ui-surface p-3"><div className="text-xs text-ui-muted">{isAr ? 'تحويلات واردة' : 'Transfers in'}</div><div className="font-bold text-ui-text">{formatCurrency(periodTotals.transfer_in, currency, lang)}</div></div>
-              <div className="rounded-lg border border-ui-border bg-ui-surface p-3"><div className="text-xs text-ui-muted">{isAr ? 'تحويلات صادرة' : 'Transfers out'}</div><div className="font-bold text-ui-text">{formatCurrency(periodTotals.transfer_out, currency, lang)}</div></div>
-            </div>
-          )}
-
-          {selectedDay && (
-            <div className="mt-4 rounded-xl border border-ui-border bg-ui-page-alt p-4">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs text-ui-muted">{isAr ? 'تفاصيل يوم' : 'Day details'}</div>
-                  <div className="text-lg font-black text-ui-text">{selectedDay.business_date}</div>
-                </div>
-                <Button size="sm" variant="secondary" onClick={() => setSelectedDay(null)}>{isAr ? 'إغلاق التفاصيل' : 'Close details'}</Button>
-              </div>
-              <div className="grid gap-3 lg:grid-cols-3">
-                <div className="rounded-lg border border-ui-border bg-ui-surface p-3">
-                  <div className="mb-2 font-bold text-ui-text">{isAr ? 'الأرصدة' : 'Balances'}</div>
-                  <div className="space-y-1 text-sm">
-                    <div className="flex justify-between gap-3"><span>{isAr ? 'نقدي مرحّل' : 'Cash carried'}</span><b>{formatCurrency(selectedDay.cash_opening_balance, currency, lang)}</b></div>
-                    <div className="flex justify-between gap-3"><span>{isAr ? 'بنك مرحّل' : 'Bank carried'}</span><b>{formatCurrency(selectedDay.bank_opening_balance, currency, lang)}</b></div>
-                    <div className="flex justify-between gap-3"><span>{isAr ? 'رصيد نقدي دفتري' : 'Cash book balance'}</span><b>{formatCurrency(selectedDay.cash_balance_after_close, currency, lang)}</b></div>
-                    <div className="flex justify-between gap-3"><span>{isAr ? 'رصيد بنك دفتري' : 'Bank book balance'}</span><b>{formatCurrency(selectedDay.bank_balance_after_close, currency, lang)}</b></div>
-                  </div>
-                </div>
-                <div className="rounded-lg border border-ui-border bg-ui-surface p-3">
-                  <div className="mb-2 font-bold text-ui-text">{isAr ? 'البيع والتحصيل' : 'Sales & collection'}</div>
-                  <div className="space-y-1 text-sm">
-                    <div className="flex justify-between gap-3"><span>{isAr ? 'بيع نقدي' : 'Cash sales'}</span><b>{formatCurrency(selectedDay.cash_sales, currency, lang)}</b></div>
-                    <div className="flex justify-between gap-3"><span>{isAr ? 'بيع بنك/كارت' : 'Bank/Card sales'}</span><b>{formatCurrency(selectedDay.bank_sales, currency, lang)}</b></div>
-                    <div className="flex justify-between gap-3"><span>{isAr ? 'آجل' : 'Credit'}</span><b>{formatCurrency(selectedDay.credit_sales, currency, lang)}</b></div>
-                  </div>
-                </div>
-                <div className="rounded-lg border border-ui-border bg-ui-surface p-3">
-                  <div className="mb-2 font-bold text-ui-text">{isAr ? 'المنصرف والتحويلات' : 'Outflows & transfers'}</div>
-                  <div className="space-y-1 text-sm">
-                    <div className="flex justify-between gap-3"><span>{isAr ? 'مصروفات' : 'Expenses'}</span><b>{formatCurrency(selectedDay.expenses, currency, lang)}</b></div>
-                    <div className="flex justify-between gap-3"><span>{isAr ? 'مشتريات' : 'Purchases'}</span><b>{formatCurrency(selectedDay.cash_purchases, currency, lang)}</b></div>
-                    <div className="flex justify-between gap-3"><span>{isAr ? 'تحويل وارد' : 'Transfer in'}</span><b>{formatCurrency(selectedDay.transfer_in, currency, lang)}</b></div>
-                    <div className="flex justify-between gap-3"><span>{isAr ? 'تحويل صادر' : 'Transfer out'}</span><b>{formatCurrency(selectedDay.transfer_out, currency, lang)}</b></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
+      {treasuryView === 'branch' ? (
+        <DesignPanel title={isAr ? 'إغلاقات الأيام وحركات الخزنة' : 'Final daily closings and movements'} testId="treasury-day-close-reconciliation-panel">
+          <p className="mb-3 text-sm text-ui-muted">
+            {isAr ? 'قفلة كل يوم من التقرير المحفوظ؛ التحويلات والإيداعات والسحوبات منفصلة. المجموع من أول حركة مسجلة، دون افتراض رصيد سابق غير موثق.' : 'Saved closing figures and recorded transfers, deposits and withdrawals are separate. The running balance starts at the first recorded movement without assuming prior funds.'}
+          </p>
+          {totals && totals.count > 0 && <div className="mb-3 flex flex-wrap gap-4 text-sm">
+            <span>{isAr ? 'رصيد الكاش من القفلات والحركات' : 'Cash after closings and movements'}: <b>{closeMoney(totals.cash)}</b></span>
+            <span>{isAr ? 'إجمالي الفيزا من القفلات' : 'Cumulative closing card'}: <b>{closeMoney(totals.card)}</b></span>
+            <span>{isAr ? 'رصيد غير نقدي بعد الحركات' : 'Non-cash after movements'}: <b>{closeMoney(totals.bank)}</b></span>
+            <span className="text-ui-muted">{totals.first_day} – {totals.last_day} ({totals.count} + {totals.movement_count})</span>
+          </div>}
+          <DataTable columns={dailyColumns} data={dayCloses} loading={dayLoading} error={dayError} emptyMessage={isAr ? 'لا توجد إغلاقات نهائية' : 'No final closings'} />
         </DesignPanel>
+      ) : (
+        <>
+          <DesignPanel title={isAr ? 'رصيد الخزنة الرئيسية' : 'Main treasury balance'} testId="treasury-balances-panel">
+            <DataTable columns={balanceColumns} data={mainTreasuryAccounts} loading={loading} error={overviewError || txError} emptyMessage={t('noData')} />
+          </DesignPanel>
+          <DesignPanel title={isAr ? 'حركة الخزنة الرئيسية' : 'Main Treasury Movements'} testId="treasury-transactions-panel">
+            <DataTable columns={txColumns} data={transactions} loading={txLoading} error={txError} emptyMessage={t('noData')} />
+            <DesignPagination loaded={transactions.length} total={txTotal} hasMore={txHasMore} loadingMore={loadingMoreTx} onLoadMore={loadMoreTx} />
+          </DesignPanel>
+        </>
       )}
-
-      <DesignPanel title={treasuryView === 'main' ? (isAr ? 'حركة الخزنة الرئيسية' : 'Main Treasury Movements') : (isAr ? 'حركة خزنة الفرع' : 'Branch Treasury Movements')} testId="treasury-transactions-panel">
-        <DataTable columns={txColumns} data={transactions} loading={txLoading} error={txError} emptyMessage={t('noData')} />
-        <DesignPagination loaded={transactions.length} total={txTotal} hasMore={txHasMore} loadingMore={loadingMoreTx} onLoadMore={loadMoreTx} />
-      </DesignPanel>
 
       <Modal open={can('accounting.treasury.transfer') && modal === 'transfer' && dialogScope === scopeKey} onClose={() => setModal(null)} title={t('transfer')}>
         <div className="space-y-4">

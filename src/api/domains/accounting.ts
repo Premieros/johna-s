@@ -96,6 +96,22 @@ export const accounting = {
   paySupplierFromTreasury(p: { p_supplier_id: string; p_branch_id: string; p_amount: number; p_treasury_account_id: string; p_purchase_id: string | null; p_notes: string | null }): ApiResult<RpcResult> { return rpc('pay_supplier_from_treasury', p); },
   getTreasuryBalances(p: { p_branch_id: string | null }): ApiResult<TreasuryBalance[]> { return rpc('get_treasury_balances', p); },
   getAccessibleTreasuryAccounts(p: { p_branch_id: string }): ApiResult<TreasurySource[]> { return rpc('get_accessible_treasury_accounts', p); },
+  getBranchTreasuryFinalCloses(p: { p_branch_id: string; p_limit: number }): ApiResult<{
+    success: boolean;
+    branch_id?: string;
+    error?: string;
+    rows?: Array<{
+      id: string; kind: 'close' | 'transfer' | 'deposit' | 'withdrawal' | 'supplier_payment'; daily_close_id: string | null; business_date: string; closed_at: string;
+      net_sales: number | null; cash_purchases: number | null; cash_expenses: number | null; cash_after_outflows: number | null; card: number | null;
+      cash_opening: number | null; cash_closing: number | null; bank_opening: number | null; bank_closing: number | null;
+      cash_effect: number | null; bank_effect: number | null; transfer_amount: number | null; reference_number: string | null;
+      from_scope: string | null; to_scope: string | null; from_type: string | null; to_type: string | null; date_source: string; effect_verified: boolean;
+    }>;
+    totals?: { count: number; movement_count: number; first_day: string | null; last_day: string | null; cash: number | null; bank: number | null; card: number | null };
+  }> { return rpc('get_branch_treasury_final_closes', p); },
+  getBranchTreasuryFinalCloseReport(p: { p_branch_id: string; p_close_id: string }): ApiResult<Record<string, unknown>> {
+    return rpc('get_branch_treasury_final_close_report',p);
+  },
   getBranchTreasuryDayCloseReconciliation(p: { p_branch_id: string; p_limit: number }): ApiResult<{
     success: boolean;
     branch_id?: string;

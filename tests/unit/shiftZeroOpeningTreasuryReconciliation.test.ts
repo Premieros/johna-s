@@ -49,11 +49,8 @@ describe('shift zero-opening and treasury reconciliation contract', () => {
     expect(migration).toContain('FROM public.journal_entry_lines l');
     expect(migration).not.toContain('INSERT INTO public.treasury_transactions');
     expect(migration).not.toContain('INSERT INTO public.journal_entries');
-    expect(treasuryPage).toContain('يومية الخزينة');
-    expect(treasuryPage).toContain("isAr ? 'نقدي مرحّل' : 'Cash carried'");
-    expect(treasuryPage).toContain("isAr ? 'بنك مرحّل' : 'Bank carried'");
-    expect(treasuryPage).toContain("isAr ? 'إجمالي آخر اليوم' : 'Day closing total'");
-    expect(treasuryPage).toContain("isAr ? 'تفاصيل' : 'Details'");
+    expect(treasuryPage).toContain('إغلاقات الأيام وحركات الخزنة');
+    expect(treasuryPage).toContain('getBranchTreasuryFinalCloses');
     expect(treasuryPage).toContain("isAr ? 'تقرير' : 'Report'");
   });
 
@@ -71,55 +68,22 @@ describe('shift zero-opening and treasury reconciliation contract', () => {
       'movement_details',
     ]) {
       expect(migration).toContain(field);
-      expect(treasuryPage).toContain(field);
+      expect(treasuryPage).not.toContain(field);
     }
   });
 });
 
 
-describe('treasury daily single-row UI contract', () => {
-  it('renders one compact financial row per business day with the approved columns', () => {
-    for (const label of [
-      'نقدي مرحّل',
-      'بنك مرحّل',
-      'بيع نقدي',
-      'بيع بنك/كارت',
-      'آجل',
-      'مصروفات',
-      'مشتريات',
-      'تحويل وارد',
-      'تحويل صادر',
-      'صافي نقدي الشفتات',
-      'صافي نقدي اليوم',
-      'رصيد نقدي دفتري',
-      'رصيد بنك دفتري',
-      'إجمالي آخر اليوم',
-      'تفاصيل',
-      'تقرير',
-    ]) {
-      expect(treasuryPage).toContain(label);
-    }
-    expect(treasuryPage).toContain('dayCloses.map((row)');
-    expect(treasuryPage).not.toContain('row.movement_details.map((movement)');
-  });
-
-  it('uses the canonical server opening/day/closing sequence instead of browser reconstruction', () => {
-    expect(treasuryPage).toContain('opening_balance: Number(row.opening_balance || 0)');
-    expect(treasuryPage).toContain('day_net: Number(row.day_net || 0)');
-    expect(treasuryPage).toContain('closing_balance: Number(row.closing_balance || 0)');
-    expect(treasuryPage).not.toContain('const previousClose = dayCloses[index + 1]');
-    expect(treasuryPage).not.toContain('const closingBalance = row.is_latest');
-  });
-
-  it('offers branch and main treasury movement views without changing the day-report action', () => {
-    expect(treasuryPage).toContain("type TreasuryScopeView = 'branch' | 'main'");
-    expect(treasuryPage).toContain('خزنة الفرع');
-    expect(treasuryPage).toContain('الخزنة الرئيسية');
-    expect(treasuryPage).toContain('حركة الخزنة الرئيسية');
-    expect(treasuryPage).toContain('fetchDayClosingReportServer(effectiveBranchFilter, row.business_date)');
+describe('treasury final close UI contract', () => {
+  it('renders only recorded final daily closings and separate cash carry and card', () => {
+    for (const label of ['التاريخ','رصيد أول (كاش)','صافي المبيعات','المشتريات النقدية','المصروفات النقدية','صافي الكاش','صافي الفيزا','رصيد آخر (كاش)','تقرير']) expect(treasuryPage).toContain(label);
+    for (const key of ['cash_opening_balance','cash_day_net','cash_balance_after_close','bank_balance_after_close','movement_details','getBranchTreasuryDayCloseReconciliation']) expect(treasuryPage).not.toContain(key);
+    expect(treasuryPage).toContain('getBranchTreasuryFinalCloses');
+    expect(treasuryPage).toContain('fetchDayClosingReportServer(effectiveBranchFilter, row.business_date, row.daily_close_id)');
+    expect(treasuryPage).toContain('report.snapshot');
+    expect(treasuryPage).toContain("report.dailyCloseStatus !== 'closed'");
   });
 });
-
 
 describe('treasury historical opening sequence contract', () => {
   it('anchors historical imports by source sale date and folds pre-anchor treasury activity into the first row', () => {
@@ -176,8 +140,8 @@ describe('treasury transfer visibility and main bank contract', () => {
   it('exposes incoming and outgoing treasury transfers per business day', () => {
     expect(transferMigration).toContain("'transfer_in'");
     expect(transferMigration).toContain("'transfer_out'");
-    expect(treasuryPage).toContain("isAr ? 'تحويل وارد' : 'Transfer in'");
-    expect(treasuryPage).toContain("isAr ? 'تحويل صادر' : 'Transfer out'");
+    expect(treasuryPage).not.toContain("key: 'transfer_in'");
+    expect(treasuryPage).not.toContain("key: 'transfer_out'");
   });
 
   it('shows all organization treasury accounts in the main treasury view', () => {
@@ -185,34 +149,6 @@ describe('treasury transfer visibility and main bank contract', () => {
     expect(treasuryPage).toContain('mainTreasuryAccounts');
     expect(treasuryPage).toContain("from_account_id.in.(");
     expect(treasuryPage).toContain("to_account_id.in.(");
-  });
-});
-
-
-describe('treasury daily journal configurable columns', () => {
-  it('shows carried cash/bank, book cash/bank and lets the user choose visible columns', () => {
-    expect(treasuryPage).toContain("isAr ? 'يومية الخزينة' : 'Treasury Daily Journal'");
-    expect(treasuryPage).toContain("isAr ? 'نقدي مرحّل' : 'Cash carried'");
-    expect(treasuryPage).toContain("isAr ? 'بنك مرحّل' : 'Bank carried'");
-    expect(treasuryPage).toContain("isAr ? 'بيع نقدي' : 'Cash sales'");
-    expect(treasuryPage).toContain("isAr ? 'بيع بنك/كارت' : 'Bank/Card sales'");
-    expect(treasuryPage).toContain("isAr ? 'رصيد نقدي دفتري' : 'Cash book balance'");
-    expect(treasuryPage).toContain("isAr ? 'رصيد بنك دفتري' : 'Bank book balance'");
-    expect(treasuryPage).toContain("isAr ? 'تحديد الأعمدة' : 'Choose columns'");
-    expect(treasuryPage).toContain("treasury.dailyJournal.columns.v2");
-    expect(treasuryPage).toContain("isAr ? 'صافي نقدي الشفتات' : 'Shift cash net'");
-    expect(treasuryPage).toContain("isAr ? 'صافي نقدي اليوم' : 'Daily cash net'");
-  });
-});
-
-
-describe('treasury journal totals and inline day detail', () => {
-  it('shows period totals and inline day breakdown without extra accounting writes', () => {
-    expect(treasuryPage).toContain("isAr ? 'إجمالي بيع نقدي' : 'Cash sales total'");
-    expect(treasuryPage).toContain("isAr ? 'إجمالي بيع بنك/كارت' : 'Bank/Card sales total'");
-    expect(treasuryPage).toContain("isAr ? 'تفاصيل يوم' : 'Day details'");
-    expect(treasuryPage).toContain("isAr ? 'البيع والتحصيل' : 'Sales & collection'");
-    expect(treasuryPage).toContain("isAr ? 'المنصرف والتحويلات' : 'Outflows & transfers'");
   });
 });
 
@@ -226,7 +162,7 @@ describe('cash handover single-source reconciliation', () => {
   it('makes daily cash net the exact treasury cash movement and exposes outside-shift differences', () => {
     expect(handoverMigration).toContain("'cash_day_net', round(l.cash_effect, 2)");
     expect(handoverMigration).toContain('cash_closing_balance');
-    expect(treasuryPage).toContain('cash_day_net: Number(row.cash_day_net || 0)');
+    expect(treasuryPage).not.toContain('cash_day_net: Number(row.cash_day_net || 0)');
   });
 
   it('keeps the reconciliation read-only', () => {
