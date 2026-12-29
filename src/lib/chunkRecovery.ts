@@ -13,3 +13,17 @@ export async function retryModuleLoad<T>(load: () => Promise<T>): Promise<T> {
     return load();
   }
 }
+
+// Only attempt document recovery when the per-tab cap can be persisted.
+// If browser storage is unavailable, leave the manual refresh fallback visible.
+export function reserveStaleChunkReload(getStorage: () => Pick<Storage, 'getItem' | 'setItem'>): boolean {
+  const key = 'premier_stale_chunk_reload';
+  try {
+    const storage = getStorage();
+    if (storage.getItem(key) !== null) return false;
+    storage.setItem(key, String(Date.now()));
+    return true;
+  } catch {
+    return false;
+  }
+}

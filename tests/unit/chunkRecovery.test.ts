@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { retryModuleLoad } from '@/lib/chunkRecovery';
+import { retryModuleLoad, reserveStaleChunkReload } from '@/lib/chunkRecovery';
 import { userFacingErrorMessage } from '@/lib/userFacingError';
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 describe('module load recovery', () => {
@@ -29,5 +29,25 @@ describe('module load recovery', () => {
   });
   it('reports a screen-file failure without claiming that a newer build caused it', () => {
     expect(userFacingErrorMessage(new Error('Failed to fetch dynamically imported module'), 'en')).toContain('Save changes before refreshing');
+  });
+});
+
+describe('automatic stale chunk recovery cap', () => {
+  it('reserves only one automatic reload per tab when storage works', () => {
+    const values = new Map<string, string>();
+    const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); } };
+    expect(reserveStaleChunkReload(() => storage)).toBe(true);
+    expect(reserveStaleChunkReload(() => storage)).toBe(false);
+  });
+  it('does not reserve a reload when storage access throws', () => {
+    expect(reserveStaleChunkReload(() => { throw new Error('unavailable'); })).toBe(false);
+  });
+  it('does not reserve a reload when reading or writing the cap throws', () => {
+    const throwingRead = { getItem: () => { throw new Error('unavailable'); }, setItem: vi.fn() };
+    const throwingWrite = { getItem: () => null, setItem: () => { throw new Error('unavailable'); } };
+    expect(reserveStaleChunkReload(() => throwingRead)).toBe(false);
+    expect(throwingRead.setItem).not.toHaveBeenCalled();
+    expect(reserveStaleChunkReload(() => throwingWrite)).toBe(false);
+    expect(reserveStaleChunkReload(() => throwingWrite)).toBe(false);
   });
 });
