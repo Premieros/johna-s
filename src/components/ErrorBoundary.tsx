@@ -1,4 +1,4 @@
-import { isDynamicImportError as isStaleChunkError } from '@/lib/chunkRecovery';
+import { isDynamicImportError as isStaleChunkError, reserveStaleChunkReload } from '@/lib/chunkRecovery';
 import { Component, type ReactNode } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { userFacingErrorMessage } from '@/lib/userFacingError';
@@ -7,24 +7,10 @@ import { reportUserIssue } from '@/lib/userIssueTelemetry';
 interface Props { children: ReactNode; }
 interface State { error: Error | null; }
 
-const STALE_CHUNK_KEY = 'premier_stale_chunk_reload';
-
 export { isDynamicImportError as isStaleChunkError } from '@/lib/chunkRecovery';
 
-function staleChunkReloadAlreadyAttempted(): boolean {
-  try {
-    // sessionStorage survives a page reload but is cleared when the tab closes.
-    // This caps automatic stale-build recovery to once per working tab instead
-    // of repeatedly reloading operators after every deployment.
-    return sessionStorage.getItem(STALE_CHUNK_KEY) !== null;
-  } catch {
-    return false;
-  }
-}
-
 export function recoverFromStaleChunk(): boolean {
-  if (staleChunkReloadAlreadyAttempted()) return false;
-  try { sessionStorage.setItem(STALE_CHUNK_KEY, String(Date.now())); } catch { /* ignore storage errors */ }
+  if (!reserveStaleChunkReload(() => sessionStorage)) return false;
 
   const url = new URL(window.location.href);
   url.searchParams.set('__refresh', String(Date.now()));

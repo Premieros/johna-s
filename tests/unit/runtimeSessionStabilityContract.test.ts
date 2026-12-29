@@ -28,9 +28,18 @@ describe('runtime session stability contract', () => {
   it('caps automatic stale-chunk recovery to one reload per browser tab', () => {
     const boundary = read('src/components/ErrorBoundary.tsx');
 
-    expect(boundary).toContain("sessionStorage.getItem(STALE_CHUNK_KEY) !== null");
-    expect(boundary).not.toContain('STALE_CHUNK_WINDOW_MS');
-    expect(boundary).toContain('window.location.replace(url.toString())');
-    expect(boundary).not.toContain('sessionStorage.removeItem(STALE_CHUNK_KEY)');
+    const recovery = read('src/lib/chunkRecovery.ts');
+    const guard = 'if (!reserveStaleChunkReload(() => sessionStorage)) return false;';
+    const reload = 'window.location.replace(url.toString())';
+
+    expect(boundary).toContain(guard);
+    expect(boundary).toContain(reload);
+    expect(boundary.indexOf(guard)).toBeLessThan(boundary.indexOf(reload));
+    expect(recovery).toContain("const key = 'premier_stale_chunk_reload'");
+    expect(recovery).toMatch(/try\s*\{\s*const storage = getStorage\(\);\s*if \(storage\.getItem\(key\) !== null\) return false;\s*storage\.setItem\(key, String\(Date\.now\(\)\)\);\s*return true;\s*\} catch \{\s*return false;\s*\}/);
+    for (const source of [boundary, recovery]) {
+      expect(source).not.toContain('STALE_CHUNK_WINDOW_MS');
+      expect(source).not.toContain('removeItem(');
+    }
   });
 });
