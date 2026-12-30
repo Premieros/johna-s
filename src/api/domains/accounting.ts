@@ -102,7 +102,7 @@ export const accounting = {
     error?: string;
     rows?: Array<{
       id: string; kind: 'close' | 'transfer'; daily_close_id: string | null; business_date: string; closed_at: string;
-      net_sales: number | null; cash_purchases: number | null; cash_expenses: number | null; cash_after_outflows: number | null; card: number | null;
+      net_sales: number | null; gross_sales?: number | null; cash_sales?: number | null; expenses?: number | null; cash_purchases: number | null; cash_expenses: number | null; cash_after_outflows: number | null; card: number | null;
       cash_opening: number | null; cash_closing: number | null; bank_opening: number | null; bank_closing: number | null;
       cash_effect: number | null; bank_effect: number | null; transfer_amount: number | null; reference_number: string | null;
       from_scope: string | null; to_scope: string | null; from_type: string | null; to_type: string | null; date_source: string; effect_verified: boolean;
@@ -112,7 +112,7 @@ export const accounting = {
       close_window_review_reason?: 'FINALIZED_BEFORE_WINDOW_START' | 'WINDOW_BEFORE_BUSINESS_DATE' | null;
       close_window_before_review?: boolean; close_window_after_review?: boolean;
     }>;
-    totals?: { count: number; movement_count: number; prior_period_count?: number; cash_review_count?: number; bank_review_count?: number; close_window_review_count?: number; first_day: string | null; last_day: string | null; cash: number | null; bank: number | null; card: number | null };
+    totals?: { count: number; movement_count: number; prior_period_count?: number; cash_review_count?: number; bank_review_count?: number; close_window_review_count?: number; first_day: string | null; last_day: string | null; cash: number | null; bank: number | null; card: number | null; gross_sales?: number | null; net_sales?: number | null; cash_sales?: number | null; expenses?: number | null; cash_expenses?: number | null; cash_purchases?: number | null; cash_after_outflows?: number | null; cash_transfer_effect?: number | null; bank_transfer_effect?: number | null };
   }> { return rpc('get_branch_treasury_final_closes', p); },
   getBranchTreasuryFinalCloseReport(p: { p_branch_id: string; p_close_id: string }): ApiResult<Record<string, unknown>> {
     return rpc('get_branch_treasury_final_close_report',p);
