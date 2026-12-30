@@ -37,7 +37,10 @@ describe.skipIf(!dbUrl)('treasury historical close window evidence', () => {
                   + CASE WHEN $2='prestart' THEN interval '7 hour' WHEN $2='early' THEN interval '9 hour' ELSE interval '3 hour' END) AT TIME ZONE 'Africa/Cairo')::text AS saved`,[day,kind]);
       // ISO timestamp strings, not dates converted using browser local timezone.
       const times = target.rows[0];
-      const snapshot: Record<string,unknown> = {success:true,net_sales:cash,cash_purchases:0,cash_expenses:0,cash_after_outflows:cash,payment_methods:[{method:'card',sales_total:5}]};
+      const snapshot: Record<string,unknown> = {success:true,net_sales:cash,gross_sales:cash+10,expenses:2,cash_purchases:0,cash_expenses:0,cash_after_outflows:cash,payment_methods:[{method:'card',sales_total:5}]};
+      // Missing cash-sales evidence is distinct from a recorded zero. One malformed
+      // historical source cannot silently become zero in the all-source aggregate.
+      if (kind !== 'missing') snapshot.cash_sales = cash;
       if (mode) snapshot.business_day_mode = mode;
       if (kind !== 'missing') {
         snapshot.window_start = new Date(times.ws).toISOString();
@@ -91,6 +94,11 @@ describe.skipIf(!dbUrl)('treasury historical close window evidence', () => {
     expect(result.rows.find(r=>r.id===priorId)).toMatchObject({prior_period:true,transfer_amount:500,cash_effect:0,close_window_review_reason:null,close_window_after_review:false});
     expect(result.rows.find(r=>r.id===movementId)).toMatchObject({prior_period:false,transfer_amount:20,cash_effect:-20,cash_closing:50,close_window_review_reason:null,close_window_after_review:true});
     expect(result.totals).toMatchObject({cash:104,card:40,bank:40,close_window_review_count:2,prior_period_count:1,cash_review_count:0});
+    expect(c(0)).toMatchObject({gross_sales:110,cash_sales:100,expenses:2});
+    expect(c(2)).toMatchObject({gross_sales:10,cash_sales:0,expenses:2});
+    expect(c(7)).toMatchObject({gross_sales:13,cash_sales:null,expenses:2});
+    expect(result.rows.find(r=>r.id===movementId)).toMatchObject({gross_sales:null,cash_sales:null,expenses:null});
+    expect(result.totals).toMatchObject({gross_sales:204,net_sales:124,cash_sales:null,expenses:16,cash_expenses:0,cash_purchases:0,cash_after_outflows:124,cash_transfer_effect:-20,bank_transfer_effect:0});
     const limited=await runAs(client,ids.users.branch_manager,reportSql,[ids.branchA,1]);
     expect(limited.rows[0].result).toMatchObject({totals:result.totals,rows:[{close_window_before_review:true,close_window_after_review:true}]});
     const closeReportSql='SELECT public.get_branch_treasury_final_close_report($1::uuid,$2::uuid) AS r';
