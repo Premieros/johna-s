@@ -22,6 +22,21 @@ describe.skipIf(!local)('QA actual procurement order and receiving source-first 
   db=openDb(url!);await db.connect();await db.query('BEGIN');
   ids=await seedRlsFixture(db);available=await canImpersonate(db);
   if(!available)return;
+  // Shared RLS seed inserts managed payments for both fixture branches.
+  // Its outer transaction outlives simulated independent RPC requests,
+  // unlike the normal request transaction boundary. Verify the inherited
+  // context is exactly the unrelated seed payment before resetting only
+  // that transaction-local metadata; never remove or modify payment history.
+  const inherited=(await db.query<{context:string|null;payment_id:string;amount:string;allocation_mode:string;branch_id:string;supplier_id:string}>(
+   "SELECT current_setting('app.current_supplier_payment_id',true) AS context,id::text AS payment_id,amount::text,allocation_mode,branch_id,supplier_id FROM public.supplier_payments WHERE id=$1",
+   [ids.rows.supplier_payments.other])).rows[0];
+  expect(inherited).toMatchObject({context:ids.rows.supplier_payments.other,payment_id:ids.rows.supplier_payments.other,allocation_mode:'managed',branch_id:ids.branchB,supplier_id:ids.suppB});
+  expect(Number(inherited.amount)).toBe(10);
+  const seedPayments=await db.query('SELECT to_jsonb(p) AS payment FROM public.supplier_payments p WHERE id=ANY($1::uuid[]) ORDER BY id',[[ids.rows.supplier_payments.own,ids.rows.supplier_payments.other]]);
+  expect(seedPayments.rows).toHaveLength(2);
+  await db.query("SELECT set_config('app.current_supplier_payment_id','',true)");
+  expect((await db.query("SELECT current_setting('app.current_supplier_payment_id',true) AS context")).rows[0].context).toBe('');
+  expect((await db.query('SELECT to_jsonb(p) AS payment FROM public.supplier_payments p WHERE id=ANY($1::uuid[]) ORDER BY id',[[ids.rows.supplier_payments.own,ids.rows.supplier_payments.other]])).rows).toEqual(seedPayments.rows);
   product=randomUUID();raw=randomUUID();supplier=randomUUID();const unit=randomUUID();
   await db.query('INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active) VALUES($1,$2,$3,10,20,true)',[product,'QA procurement product '+product,ids.branchA]);
   await db.query('INSERT INTO public.suppliers(id,name,branch_id) VALUES($1,$2,$3)',[supplier,'QA procurement supplier '+supplier,ids.branchA]);
