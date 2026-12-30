@@ -158,7 +158,13 @@ describe('finance payment root regressions', () => {
     expect(panel.getAllByText('Net cash').length).toBeGreaterThan(0);
     expect(panel.getAllByText('Net card').length).toBeGreaterThan(0);
     expect(panel.getAllByText(/12,000/).length).toBeGreaterThan(0);
-    expect(panel.queryByText(/10,000/)).toBeNull();
+    // Recorded account balance and the diagnostic difference are labelled separately;
+    // the original closing table must still not treat either as a closing amount.
+    expect(within(panel.getByRole('table')).queryByText(/10,000/)).toBeNull();
+    const diagnostic=await screen.findByTestId('treasury-cash-source-difference');
+    expect(diagnostic).toHaveTextContent(/not an opening or adjustment/);
+    expect(diagnostic).toHaveTextContent('10,000.00 EGP');
+    expect(within(screen.getByTestId('treasury-recorded-branch-balances')).getByText('10,000.00 EGP')).toBeTruthy();
     expect(screen.queryByTestId('treasury-balances-panel')).toBeNull();
     expect(panel.getAllByText(/Transfer.*12,000/).length).toBeGreaterThan(0);
     mocks.dayReport.mockResolvedValue({snapshot:true,dailyCloseStatus:'closed',branchId:'smouha',businessDate:'2026-12-27',cashAfterOutflows:1000,paymentMethods:[{method:'card',salesTotal:300}]});
