@@ -162,7 +162,7 @@ describe('finance payment root regressions', () => {
     expect(total.queryByText('700.23 EGP')).toBeNull();
     expect(screen.queryByTestId('treasury-loaded-column-totals')).toBeNull();
     const panel=within(screen.getByTestId('treasury-day-close-reconciliation-panel'));
-    expect(panel.getAllByText('700.23 EGP',{exact:true}).length).toBeGreaterThan(0);
+    expect(within(panel.getByRole('table')).getAllByText('600.10 EGP',{exact:true}).length).toBeGreaterThan(0);
     mocks.dayReport.mockResolvedValue({snapshot:true,dailyCloseStatus:'closed',branchId:'smouha',businessDate:'2026-12-29',cashAfterOutflows:600.10,paymentMethods:[{method:'card',salesTotal:499.78}]});
     mocks.dayHtml.mockReturnValue('<html>saved report</html>');
     const popup=vi.spyOn(window,'open').mockReturnValue({document:{write:vi.fn(),close:vi.fn()}} as unknown as Window);
@@ -183,8 +183,13 @@ describe('finance payment root regressions', () => {
     await panel.findAllByText('2026-12-27', {exact:true});
     expect(panel.getAllByText('Opening cash').length).toBeGreaterThan(0);
     expect(panel.getAllByText('Closing cash').length).toBeGreaterThan(0);
-    expect(panel.getAllByText('Net cash').length).toBeGreaterThan(0);
-    expect(panel.getAllByText('Net card').length).toBeGreaterThan(0);
+    const primary=within(panel.getByRole('table'));
+    expect(primary.getByRole('columnheader',{name:/^In/})).toBeTruthy();
+    expect(primary.getByRole('columnheader',{name:/^Out/})).toBeTruthy();
+    expect(primary.queryByRole('columnheader',{name:/Net card/})).toBeNull();
+    const directionTotals=within(screen.getByTestId('treasury-retrieved-direction-totals'));
+    expect(directionTotals.getByText('1,000.00 EGP')).toBeTruthy();
+    expect(directionTotals.getByText('12,000.00 EGP')).toBeTruthy();
     expect(panel.getAllByText(/12,000/).length).toBeGreaterThan(0);
     // Recorded account balance and the diagnostic difference are labelled separately;
     // the original closing table must still not treat either as a closing amount.
@@ -202,6 +207,29 @@ describe('finance payment root regressions', () => {
     await waitFor(()=>expect(mocks.dayReport).toHaveBeenCalledWith('smouha','2026-12-27','final'));
     await waitFor(()=>expect(popup).toHaveBeenCalledTimes(1));
     popup.mockRestore();
+    expect(mocks.transfer).not.toHaveBeenCalled();
+  });
+  it('switches between one closing statement and explicit posted movements without another close read', async () => {
+    mocks.closes.mockResolvedValue({data:{success:true,branch_id:'smouha',rows:[
+      {id:'c',kind:'close',daily_close_id:'c',business_date:'2026-12-29',closed_at:'2026-12-30T01:00:00Z',cash_after_outflows:100,card:50,cash_opening:0,cash_closing:100},
+      {id:'tr',kind:'transfer',business_date:'2026-12-29',closed_at:'2026-12-30T01:10:00Z',transfer_amount:30,from_scope:'branch',to_scope:'main',from_type:'cash',to_type:'cash',cash_effect:-30,effect_verified:true,cash_opening:100,cash_closing:70},
+      {id:'prior',kind:'transfer',business_date:'2026-12-29',closed_at:'2026-12-30T01:20:00Z',transfer_amount:500,from_scope:'branch',to_scope:'main',from_type:'cash',to_type:'cash',cash_effect:0,prior_period:true,effect_verified:true,cash_opening:70,cash_closing:70},
+    ],totals:{count:1,movement_count:2,first_day:'2026-12-29',last_day:'2026-12-29',cash:70,card:50,bank:50}},error:null});
+    render(app('treasury'));
+    const panel=within(await screen.findByTestId('treasury-day-close-reconciliation-panel'));
+    await waitFor(()=>expect(panel.getByRole('table').querySelectorAll('tbody tr')).toHaveLength(3));
+    const total=within(screen.getByTestId('treasury-retrieved-direction-totals'));
+    expect(total.getByText('100.00 EGP')).toBeTruthy();
+    expect(total.getByText('30.00 EGP')).toBeTruthy();
+    expect(total.queryByText('500.00 EGP')).toBeNull();
+    fireEvent.click(panel.getByRole('button',{name:'Show posted movements'}));
+    expect(screen.queryByTestId('treasury-retrieved-direction-totals')).toBeNull();
+    expect(panel.queryByRole('button',{name:'Report'})).toBeNull();
+    fireEvent.click(panel.getByRole('button',{name:'Back to closing statement'}));
+    expect(panel.getByRole('table').querySelectorAll('tbody tr')).toHaveLength(3);
+    expect(panel.getAllByRole('button',{name:'Report'}).length).toBeGreaterThan(0);
+    expect(mocks.sources).toHaveBeenCalledTimes(1);
+    expect(mocks.closes).toHaveBeenCalledTimes(1);
     expect(mocks.transfer).not.toHaveBeenCalled();
   });
   it('shows prior-period handover separately and labels uncertain balances without changing daily cash', async () => {
@@ -249,9 +277,9 @@ describe('finance payment root regressions', () => {
     expect(panel.queryByText('Close saved before its recorded window started')).toBeNull();
     const defaultTable = within(panel.getByRole('table'));
     const headers = defaultTable.getAllByRole('columnheader');
-    expect(headers.slice(0,5).map(header=>header.textContent)).toEqual([
-      expect.stringContaining('Date'),expect.stringContaining('Movement'),expect.stringContaining('Net cash'),
-      expect.stringContaining('Net card'),expect.stringContaining('Report'),
+    expect(headers.map(header=>header.textContent)).toEqual([
+      expect.stringContaining('Date'),expect.stringContaining('Movement'),expect.stringContaining('Opening cash'),
+      expect.stringContaining('In'),expect.stringContaining('Out'),expect.stringContaining('Closing cash'),expect.stringContaining('Report'),
     ]);
     const originalRow=defaultTable.getAllByText('2026-01-01',{exact:true}).find(node=>node.closest('tbody'))!.closest('tr')!;
     expect(within(originalRow).getAllByText('-30 EGP',{exact:true}).length).toBeGreaterThan(0);
@@ -285,7 +313,8 @@ describe('finance payment root regressions', () => {
     mocks.dayReport.mockResolvedValue({snapshot:true,dailyCloseStatus:'closed',branchId:'smouha',businessDate:'2026-01-02',cashAfterOutflows:0,paymentMethods:[{method:'card',salesTotal:0}]});
     mocks.dayHtml.mockReturnValue('<html>saved report</html>');
     const popup = vi.spyOn(window,'open').mockReturnValue({document:{write:vi.fn(),close:vi.fn()}} as unknown as Window);
-    fireEvent.click(within(badRow).getByText('Report',{selector:'button'}));
+    const restoredBadRow=within(panel.getByRole('table').querySelector('tbody')!).getByText('2026-01-02',{exact:true}).closest('tr')!;
+    fireEvent.click(within(restoredBadRow).getByText('Report',{selector:'button'}));
     await waitFor(()=>expect(mocks.dayReport).toHaveBeenCalledWith('smouha','2026-01-02','prestart'));
     await waitFor(()=>expect(popup).toHaveBeenCalledTimes(1));
     popup.mockRestore();
@@ -308,14 +337,14 @@ describe('finance payment root regressions', () => {
     const toggle=await panel.findByRole('button',{name:'عرض تفاصيل المطابقة'});
     expect(panel.getAllByRole('status')).toHaveLength(1);
     const defaultTable=within(panel.getByRole('table'));
-    expect(defaultTable.queryByRole('columnheader',{name:/رصيد آخر \(كاش\)/})).toBeNull();
+    expect(defaultTable.getByRole('columnheader',{name:/رصيد آخر \(كاش\)/})).toBeTruthy();
     expect(defaultTable.queryByRole('columnheader',{name:/فيزا \+ حركات البنك/})).toBeNull();
     expect(within(panel.getByRole('table').querySelector('tbody')!).queryByText('غير مؤكد')).toBeNull();
     expect(defaultTable.getByRole('columnheader',{name:/رصيد أول \(كاش\)/})).toBeTruthy();
     expect(panel.queryByText(/ناتج الحساب غير المؤكد/)).toBeNull();
     expect(panel.queryByText(/-68495\.5/)).toBeNull();
-    expect(panel.getAllByText('صافي الكاش').length).toBeGreaterThan(0);
-    expect(panel.getAllByText('صافي الفيزا').length).toBeGreaterThan(0);
+    expect(defaultTable.getByRole('columnheader',{name:/وارد/})).toBeTruthy();
+    expect(defaultTable.getByRole('columnheader',{name:/صادر/})).toBeTruthy();
     fireEvent.click(toggle);
     expect(within(panel.getByRole('table')).getByRole('columnheader',{name:/رصيد آخر \(كاش\)/})).toBeTruthy();
     expect(panel.getAllByText(/ناتج الحساب غير المؤكد/).length).toBeGreaterThan(0);

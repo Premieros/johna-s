@@ -73,6 +73,7 @@ export function TreasuryPage() {
   const [storedTotals, setTotals] = useState<NonNullable<FinalClosesPayload['totals']> | null>(null);
   const [treasuryView, setTreasuryView] = useState<TreasuryScopeView>('branch');
   const [showReconciliationDetails, setShowReconciliationDetails] = useState(false);
+  const [showPostedMovements, setShowPostedMovements] = useState(false);
   useEffect(() => {
     if (!isAdminRole(user?.role) || adminBranchFilter || branches.length === 0) return;
     const preferred = user?.branch_id && branches.some((b) => b.id === user.branch_id)
@@ -158,7 +159,7 @@ export function TreasuryPage() {
 
   useEffect(() => { void loadOverview(); }, [loadOverview]);
 
-  useEffect(() => { setModal(null); setOutcomeUnconfirmed(false); setShowReconciliationDetails(false); }, [scopeKey]);
+  useEffect(() => { setModal(null); setOutcomeUnconfirmed(false); setShowReconciliationDetails(false); setShowPostedMovements(false); }, [scopeKey]);
 
   const openDayCloseDetail = async (row: TreasuryDayCloseRow) => {
     if (!effectiveBranchFilter || row.kind !== 'close' || !row.daily_close_id) return;
@@ -372,17 +373,39 @@ export function TreasuryPage() {
     { key: 'bank_closing', header: isAr ? 'فيزا + حركات البنك' : 'Card + bank movements', filterValue: row => reviewedValue(row.bank_closing,row.bank_after_review,row.close_window_after_review), exportValue: row => reviewedValue(row.bank_closing,row.bank_after_review,row.close_window_after_review), render: (row) => <b>{reviewedBalance(row.bank_closing,row.bank_after_review,row.close_window_after_review)}</b> },
   ];
 
-  // Hide a derived column only when every retrieved value is unavailable or
-  // disputed. Mixed columns retain valid values; flagged cells show a dash.
-  // Explicit details restores all columns and original diagnostic calculations.
-  const validCalculated = (amount:number|null,review?:boolean,windowReview?:boolean) =>
-    typeof amount==='number' && Number.isFinite(amount) && !review && !windowReview;
-  const defaultDailyColumns = !showReconciliationDetails && hasReconciliationIssue ? dailyColumns.filter(col => {
-    if(col.key==='cash_opening')return dayCloses.some(row=>validCalculated(row.cash_opening,row.cash_before_review,row.close_window_before_review));
-    if(col.key==='cash_closing')return dayCloses.some(row=>validCalculated(row.cash_closing,row.cash_after_review,row.close_window_after_review));
-    if(col.key==='bank_closing')return dayCloses.some(row=>validCalculated(row.bank_closing,row.bank_after_review,row.close_window_after_review));
-    return true;
-  }) : dailyColumns;
+  // The primary table is the recorded closing-based movement statement.
+  // Separate posted account movements must not be deducted again from saved net cash.
+  const cashDirection = (row:TreasuryDayCloseRow, incoming:boolean): number|null => {
+    if (row.kind === 'transfer' && row.prior_period) return 0;
+    const effect = row.kind === 'close' ? row.cash_after_outflows : row.effect_verified === false ? null : row.cash_effect;
+    if (typeof effect !== 'number' || !Number.isFinite(effect) || !Number.isSafeInteger(Math.round(effect*100))) return null;
+    return incoming ? Math.max(0,effect) : Math.max(0,-effect);
+  };
+  const directionTotal = (incoming:boolean):number|null => {
+    if (!dayCloses.length) return null;
+    let cents=0;
+    for(const row of dayCloses) {
+      const amount=cashDirection(row,incoming);
+      if(amount===null)return null;
+      cents+=Math.round(amount*100);
+      if(!Number.isSafeInteger(cents))return null;
+    }
+    return cents/100;
+  };
+  const directionColumn = (incoming:boolean):Column<TreasuryDayCloseRow> => ({
+    key:incoming?'cash_in':'cash_out',
+    mobilePriority:true,
+    header:incoming?(isAr?'وارد':'In'):(isAr?'صادر':'Out'),
+    filterValue:row=>cashDirection(row,incoming)??unavailableLabel,
+    exportValue:row=>cashDirection(row,incoming)??unavailableLabel,
+    render:row=>{const value=cashDirection(row,incoming);return value===null?'—':closeMoney(value);},
+  });
+  const primaryColumns:Column<TreasuryDayCloseRow>[]=[
+    ...dailyColumns.filter(col=>col.key==='business_date'||col.key==='kind'||col.key==='cash_opening'),
+    directionColumn(true),directionColumn(false),
+    ...dailyColumns.filter(col=>col.key==='cash_closing'||col.key==='report').sort((a,b)=>a.key==='report'?1:b.key==='report'?-1:0),
+  ];
+  const defaultDailyColumns=showReconciliationDetails?dailyColumns:primaryColumns;
 
   return (
     <DesignSurface testId="treasury-page">
@@ -451,11 +474,11 @@ export function TreasuryPage() {
               })}
             </div>}
         </DesignPanel>
-        {statementPanel}
-        <DesignPanel title={isAr ? 'إغلاقات الأيام والتحويلات' : 'Final daily closings and transfers'} testId="treasury-day-close-reconciliation-panel">
-          <p className="mb-3 text-sm text-ui-muted">
-            {isAr ? 'قفلة كل يوم من التقرير المحفوظ، والتحويلات منذ أول قفلة منفصلة. لا تُضاف مبيعات قديمة أو أرصدة افتراضية. الفيزا وحركات البنك مجموع مستقل، وليس رصيد كشف البنك.' : 'Saved closing figures and transfers since the first close are separate. No prior sales or assumed opening amounts are added. Card plus bank movements is a separate running total, not a bank statement.'}
-          </p>
+        <DesignPanel title={isAr ? 'كشف حساب خزينة الفرع' : 'Branch treasury statement'} testId="treasury-day-close-reconciliation-panel">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-ui-muted">{isAr?'صافي الإقفالات والتحويلات النقدية المسجلة؛ الفيزا والبنك منفصلان.':'Recorded net closings and cash transfers; card and bank are separate.'}</p>
+            <Button size="sm" variant="outline" aria-expanded={showPostedMovements} onClick={()=>setShowPostedMovements(value=>!value)}>{showPostedMovements?(isAr?'العودة إلى كشف الإقفالات':'Back to closing statement'):(isAr?'عرض الحركات المسجلة':'Show posted movements')}</Button>
+          </div>
           {hasAllCategoryTotals && totals && totals.count > 0 && <div className="mb-3 rounded-lg border border-ui-border p-3 text-sm" data-testid="treasury-all-source-category-totals">
             <p className="font-medium">{isAr?'إجماليات الإقفالات والتحويلات المسجلة':'All recorded closing and transfer totals'} · {totals.first_day} – {totals.last_day}</p>
             <dl className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4" data-testid="treasury-four-summary-cards">
@@ -464,7 +487,7 @@ export function TreasuryPage() {
             <dl className="mt-3 divide-y divide-ui-border rounded border border-ui-border" data-testid="treasury-saved-line-items">
               {allCategoryValues.filter(item=>!['cash_sales','cash_after_outflows','card','cash'].includes(item.key)).map(item=><div key={item.key} data-testid={`treasury-all-total-${item.key}`} className="grid grid-cols-2 gap-3 p-2"><dt className="text-ui-muted">{isAr?item.ar:item.en}</dt><dd className="text-end font-semibold tabular-nums">{categoryMoney(item.value)}</dd></div>)}
             </dl>
-            <p className="mt-2 text-xs text-ui-muted">{isAr?'السدادات والسحب والإيداع في كشف الحركات المسجلة أعلاه. — بند غير محفوظ بالكامل؛ صافي كاش الإقفال لا تخصم منه المصروفات والمشتريات مرتين.':'Payments, withdrawals and deposits are in the posted movement statement above. — means source incomplete; saved net closing cash already includes expenses and purchases.'}</p>
+            <p className="mt-2 text-xs text-ui-muted">{isAr?'السدادات والسحب والإيداع في الحركات المسجلة. — بند غير محفوظ بالكامل؛ صافي كاش الإقفال لا تخصم منه المصروفات والمشتريات مرتين.':'Payments, withdrawals and deposits are in posted movements. — means source incomplete; saved net closing cash already includes expenses and purchases.'}</p>
             {cashSourceDifference !== null && <p className="mt-2 text-ui-muted" data-testid="treasury-cash-source-difference">{isAr?'فرق حسابي للمطابقة (ليس رصيد افتتاحي أو تسوية)':'Arithmetic reconciliation difference (not an opening or adjustment)'}: {accountMoney(cashSourceDifference)}</p>}
           </div>}
           {!hasAllCategoryTotals && dayCloses.length > 0 && <div className="mb-3 rounded-lg border border-ui-border p-3 text-sm" data-testid="treasury-loaded-column-totals">
@@ -492,7 +515,14 @@ export function TreasuryPage() {
             <span>{isAr ? 'صافي الفيزا وحركات البنك' : 'Card and bank movements'}: <b>{reviewedBalance(totals.bank,!!totals.bank_review_count,!!totals.close_window_review_count)}</b></span>
             <span className="text-ui-muted">{totals.first_day} – {totals.last_day} ({totals.count} + {totals.movement_count})</span>
           </div>}
-          <DataTable columns={defaultDailyColumns} data={dayCloses} loading={dayLoading} error={dayError} emptyMessage={isAr ? 'لا توجد إغلاقات نهائية' : 'No final closings'} />
+          {showPostedMovements ? statementPanel : <>
+            <DataTable columns={defaultDailyColumns} data={dayCloses} loading={dayLoading} error={dayError} emptyMessage={isAr ? 'لا توجد إغلاقات نهائية' : 'No final closings'} />
+            <div className="mt-2 flex flex-wrap gap-4 text-sm" data-testid="treasury-retrieved-direction-totals">
+              <span>{isAr?'إجمالي السجلات المسترجعة (قبل الفلاتر)':'Retrieved movement totals (before filters)'}:</span>
+              <span>{isAr?'وارد':'In'}: <b>{categoryMoney(directionTotal(true))}</b></span>
+              <span>{isAr?'صادر':'Out'}: <b>{categoryMoney(directionTotal(false))}</b></span>
+            </div>
+          </>}
         </DesignPanel>
         </>
       ) : (
