@@ -73,7 +73,10 @@ describe.skipIf(!local)('QA actual procurement order and receiving source-first 
     done:"RETURN jsonb_build_object('success', true, 'purchase_id', p_purchase_id, 'status', p_status);",
     touch:'PERFORM private.qa_procurement_touch_success(v_purchase.branch_id);'},
    {signature:'public.receive_purchase_order(uuid,jsonb)',
-    first:rowLock,acquire:'PERFORM private.qa_procurement_lock_purchase(p_purchase_id);',
+    // 20260924010000 already resolves and validates the source branch
+    // before its separate multiline locked re-read. Preserve both.
+    first:'SELECT * INTO v_purchase\n    FROM public.purchases\n    WHERE id = p_purchase_id\n    FOR UPDATE;',
+    acquire:'PERFORM private.qa_procurement_lock(v_purchase.branch_id);',
     done:"RETURN jsonb_build_object('success', true, 'receipt_id', v_receipt_id,",
     touch:'PERFORM private.qa_procurement_touch_success(v_purchase.branch_id);'},
   ];
