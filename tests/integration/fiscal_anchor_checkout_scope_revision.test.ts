@@ -97,6 +97,14 @@ describe.skipIf(!local)('QA actual normal and split checkout scope-first revisio
   const result=await runAsPersist(db,ids.users.cashier,'SELECT public.process_refund($1,$2::jsonb,$3) AS r',[sale,JSON.stringify([{sale_item_id:item,quantity}]),'QA normal refund']);
   expect(result.error).toBeUndefined();return result.rows[0].r as Result;
  }
+ async function grantRefundInitiation(){
+  // Align with the existing canonical operational lifecycle native fixture.
+  // Grant only the synthetic cashier's request-initiation capability inside
+  // this rolled-back test; direct refund approval must remain false.
+  await db.query("UPDATE public.roles SET permissions=COALESCE(permissions,'[]'::jsonb)||'[\"sales.refund.create\"]'::jsonb WHERE role='cashier' AND NOT COALESCE(permissions,'[]'::jsonb) ? 'sales.refund.create'");
+  const permissions=await runAsPersist(db,ids.users.cashier,"SELECT public.can_permission('sales.refund.create') AS initiate,public.can_permission('refunds.approve') AS approve");
+  expect(permissions.error).toBeUndefined();expect(permissions.rows[0]).toEqual({initiate:true,approve:false});
+ }
  async function approveRefund(sale:string,item:string){
   const invoice=(await db.query<{invoice_number:string}>('SELECT invoice_number FROM public.sales WHERE id=$1',[sale])).rows[0].invoice_number;
   const req=await runAsPersist(db,ids.users.cashier,'SELECT public.request_manager_approval($1,$2,$3,$4::jsonb,$5) AS r',['refund','sale',sale,JSON.stringify({items:[{sale_item_id:item,quantity:1}],reason:'QA normal refund',refund_total:20,invoice_number:invoice}),'QA normal refund']);
@@ -197,6 +205,10 @@ describe.skipIf(!local)('QA actual normal and split checkout scope-first revisio
    const sale=first.sale_id!;
    const item=(await db.query<{id:string}>('SELECT id FROM public.sale_items WHERE sale_id=$1',[sale])).rows[0].id;
    expect(await qty()).toBe(base-1);expect(await revision()).toBe(1);
+   // Preserve actual denial when the actor has no initiation permission.
+   expect(await refund(sale,item)).toMatchObject({success:false,error:'NOT_ALLOWED'});
+   expect(await revision()).toBe(1);expect(await qty()).toBe(base-1);
+   await grantRefundInitiation();
    expect(await refund(sale,item)).toMatchObject({success:false,error:'APPROVAL_REQUIRED'});
    expect(await revision()).toBe(1);expect(await qty()).toBe(base-1);
    const approval=await approveRefund(sale,item);
@@ -242,6 +254,7 @@ describe.skipIf(!local)('QA actual normal and split checkout scope-first revisio
    expect(created.error).toBeUndefined();expect(created.rows[0].r).toMatchObject({success:true});
    const sale=(created.rows[0].r as Result).sale_id!;
    const item=(await db.query<{id:string}>('SELECT id FROM public.sale_items WHERE sale_id=$1',[sale])).rows[0].id;
+   await grantRefundInitiation();
    const approval=await approveRefund(sale,item);
    expect(await revision()).toBe(0);expect(await qty()).toBe(base-1);
    const dbPid=(await db.query<{pid:number}>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
