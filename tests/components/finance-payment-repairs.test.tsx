@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ branch: 'smouha', denied: new Set<string>(), show: vi.fn(), ap: vi.fn(), ar: vi.fn(), sources: vi.fn(), pay: vi.fn(), collect: vi.fn(), transfer: vi.fn(), invoices: vi.fn(), audit: vi.fn(), refresh: vi.fn(), closes: vi.fn(), dayReport: vi.fn(), dayHtml: vi.fn() }));
+const mocks = vi.hoisted(() => ({ branch: 'smouha', lang: 'en' as 'en' | 'ar', denied: new Set<string>(), show: vi.fn(), ap: vi.fn(), ar: vi.fn(), sources: vi.fn(), pay: vi.fn(), collect: vi.fn(), transfer: vi.fn(), invoices: vi.fn(), audit: vi.fn(), refresh: vi.fn(), closes: vi.fn(), dayReport: vi.fn(), dayHtml: vi.fn() }));
 vi.mock('@/api', () => ({ accounting: { receivePayment: mocks.collect, getApAging: mocks.ap, getArAging: mocks.ar, getAccessibleTreasuryAccounts: mocks.sources, paySupplierFromTreasury: mocks.pay, processTreasuryTransferV2: mocks.transfer, getBranchTreasuryFinalCloses: mocks.closes } }));
-vi.mock('@/context/LanguageContext', () => ({ useLanguage: () => ({ lang: 'en', t: (key: string) => key }) }));
+vi.mock('@/context/LanguageContext', () => ({ useLanguage: () => ({ lang: mocks.lang, t: (key: string) => key }) }));
 vi.mock('@/components/Toast', () => ({ useToast: () => ({ show: mocks.show }) }));
 vi.mock('@/lib/useBranchFilter', () => ({ useBranchFilter: () => mocks.branch }));
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'actor', role: 'cashier', branch_id: mocks.branch } }) }));
@@ -28,7 +28,7 @@ async function openPayment() {
   return within(dialog);
 }
 beforeEach(() => {
-  vi.resetAllMocks(); mocks.branch = 'smouha'; mocks.denied.clear();
+  vi.resetAllMocks(); mocks.branch = 'smouha'; mocks.lang = 'en'; mocks.denied.clear();
   mocks.closes.mockImplementation(async ({p_branch_id}: {p_branch_id: string}) => ({data:{success:true,branch_id:p_branch_id,rows:[]},error:null}));
   mocks.ap.mockResolvedValue({ data: [party], error: null }); mocks.ar.mockResolvedValue({ data: [], error: null });
   mocks.sources.mockResolvedValue({ data: [source, { ...source, id: 'main', scope: 'organization', kind: 'main_cash', account_name: 'Main' }], error: null });
@@ -98,11 +98,19 @@ describe('finance payment root regressions', () => {
     render(app('treasury'));
     const panel=within(screen.getByTestId('treasury-day-close-reconciliation-panel'));
     await panel.findAllByText(/Prior period handover; excluded from closing balance/);
-    expect(panel.getAllByText(/Transfer exceeds recorded balance/).length).toBeGreaterThan(0);
-    expect(panel.getAllByText('Needs review').length).toBeGreaterThan(0);
+    expect(panel.getByRole('status')).toHaveTextContent(/not actual cash/);
+    expect(panel.getAllByText('Unverified').length).toBeGreaterThan(0);
     expect(panel.getAllByText(/21,000/).length).toBeGreaterThan(0);
     expect(panel.getAllByText(/135,000/).length).toBeGreaterThan(0);
-    expect(panel.getAllByText(/Calculated result/).length).toBeGreaterThan(0);
+    expect(panel.queryByText(/-19,700/)).toBeNull();
+    expect(panel.queryByText(/-19700/)).toBeNull();
+    expect(panel.queryByText(/Unverified calculated result/)).toBeNull();
+    fireEvent.click(panel.getByRole('button',{name:'Show reconciliation details'}));
+    expect(panel.getAllByText(/Transfer exceeds recorded balance/).length).toBeGreaterThan(0);
+    expect(panel.getAllByText(/Unverified calculated result: -19,700 EGP/).length).toBeGreaterThan(0);
+    fireEvent.click(panel.getByRole('button',{name:'Hide reconciliation details'}));
+    expect(panel.queryByText(/-19,700/)).toBeNull();
+    expect(panel.queryByText(/-19700/)).toBeNull();
     expect(mocks.transfer).not.toHaveBeenCalled();
   });
   it('marks only the recorded close-window contradiction and subsequent cumulative amounts, leaving original report and transfers visible', async () => {
@@ -117,6 +125,19 @@ describe('finance payment root regressions', () => {
     const panel=within(screen.getByTestId('treasury-day-close-reconciliation-panel'));
     // DataTable intentionally renders desktop table and mobile cards together.
     // Validate both renderings and scope row-specific assertions to the table.
+    await panel.findByRole('button',{name:'Show reconciliation details'});
+    expect(panel.getByRole('status')).toHaveTextContent(/Original amounts and transfers are unchanged/);
+    expect(panel.queryByText(/Unverified calculated result/)).toBeNull();
+    expect(panel.queryByText('Close saved before its recorded window started')).toBeNull();
+    const defaultTable = within(panel.getByRole('table'));
+    const headers = defaultTable.getAllByRole('columnheader');
+    expect(headers.slice(0,5).map(header=>header.textContent)).toEqual([
+      expect.stringContaining('Date'),expect.stringContaining('Movement'),expect.stringContaining('Net cash'),
+      expect.stringContaining('Net card'),expect.stringContaining('Report'),
+    ]);
+    const originalRow=defaultTable.getAllByText('2026-01-01',{exact:true}).find(node=>node.closest('tbody'))!.closest('tr')!;
+    expect(within(originalRow).getAllByText('-30 EGP',{exact:true}).length).toBeGreaterThan(0);
+    fireEvent.click(panel.getByRole('button',{name:'Show reconciliation details'}));
     const prestartWarnings = await panel.findAllByText('Close saved before its recorded window started');
     expect(prestartWarnings.some(node=>node.closest('tr'))).toBe(true);
     expect(prestartWarnings.some(node=>!node.closest('tr'))).toBe(true);
@@ -127,20 +148,22 @@ describe('finance payment root regressions', () => {
     const mislabeled=body.getByText('Recorded window precedes the business date');
     expect(mislabeled).toBeInTheDocument();
     expect(panel.getAllByText('Recorded window precedes the business date').some(node=>!node.closest('tr'))).toBe(true);
-    expect(panel.getAllByText('Unverified - needs reconciliation').length).toBeGreaterThan(0);
-    expect(panel.getByText(/Original amounts and transfers are unchanged/)).toBeInTheDocument();
+    expect(panel.getAllByText('Unverified').length).toBeGreaterThan(0);
+    expect(panel.getByRole('status')).toHaveTextContent(/Original amounts and transfers are unchanged/);
     const validRow=body.getByText('2026-01-01',{exact:true}).closest('tr')!;
-    expect(within(validRow).queryByText('Unverified - needs reconciliation')).toBeNull();
+    expect(within(validRow).queryByText('Unverified')).toBeNull();
     expect(within(validRow).getAllByText('-30 EGP',{exact:true}).length).toBeGreaterThan(0);
     const badRow=prestart.closest('tr')!;
-    expect(within(badRow).getAllByText('Unverified - needs reconciliation').length).toBeGreaterThan(0);
+    expect(within(badRow).getAllByText('Unverified').length).toBeGreaterThan(0);
     const mislabeledRow=mislabeled.closest('tr')!;
     expect(within(mislabeledRow).getByText('77 EGP',{exact:true})).toBeInTheDocument();
-    expect(within(mislabeledRow).getByText('Calculated result: 47 EGP',{exact:true})).toBeInTheDocument();
+    expect(within(mislabeledRow).getByText('Unverified calculated result: 47 EGP',{exact:true})).toBeInTheDocument();
     const transferRow=body.getByText(/QA-WINDOW-CURRENT/).closest('tr')!;
     expect(within(transferRow).getByText('Transfer 20 EGP',{exact:true})).toBeInTheDocument();
-    expect(within(transferRow).getByText('Calculated result: 27 EGP',{exact:true})).toBeInTheDocument();
+    expect(within(transferRow).getByText('Unverified calculated result: 27 EGP',{exact:true})).toBeInTheDocument();
     expect(mocks.dayReport).not.toHaveBeenCalled();
+    fireEvent.click(panel.getByRole('button',{name:'Hide reconciliation details'}));
+    expect(panel.queryByText(/Unverified calculated result/)).toBeNull();
     mocks.dayReport.mockResolvedValue({snapshot:true,dailyCloseStatus:'closed',branchId:'smouha',businessDate:'2026-01-02',cashAfterOutflows:0,paymentMethods:[{method:'card',salesTotal:0}]});
     mocks.dayHtml.mockReturnValue('<html>saved report</html>');
     const popup = vi.spyOn(window,'open').mockReturnValue({document:{write:vi.fn(),close:vi.fn()}} as unknown as Window);
@@ -148,6 +171,27 @@ describe('finance payment root regressions', () => {
     await waitFor(()=>expect(mocks.dayReport).toHaveBeenCalledWith('smouha','2026-01-02','prestart'));
     await waitFor(()=>expect(popup).toHaveBeenCalledTimes(1));
     popup.mockRestore();
+    expect(mocks.transfer).not.toHaveBeenCalled();
+  });
+  it('uses one Arabic reconciliation notice and reveals uncertain calculations only deliberately', async () => {
+    mocks.lang='ar';
+    mocks.denied.add('accounts.manage'); mocks.denied.add('accounting.treasury.transfer');
+    mocks.closes.mockResolvedValue({data:{success:true,branch_id:'smouha',rows:[
+      {id:'bad',kind:'close',daily_close_id:'bad',business_date:'2026-12-27',closed_at:'2026-12-27T01:00:00Z',cash_after_outflows:100,card:20,cash_opening:0,cash_closing:-68495.5,bank_closing:20,close_window_review_reason:'FINALIZED_BEFORE_WINDOW_START',close_window_after_review:true}
+    ],totals:{count:1,first_day:'2026-12-27',last_day:'2026-12-27',cash:-68495.5,card:20,bank:20,movement_count:0,close_window_review_count:1}},error:null});
+    render(app('treasury'));
+    const panel=within(screen.getByTestId('treasury-day-close-reconciliation-panel'));
+    const toggle=await panel.findByRole('button',{name:'عرض تفاصيل المطابقة'});
+    expect(panel.getAllByRole('status')).toHaveLength(1);
+    expect(panel.getAllByText('غير مؤكد').length).toBeGreaterThan(0);
+    expect(panel.queryByText(/ناتج الحساب غير المؤكد/)).toBeNull();
+    expect(panel.queryByText(/-68495\.5/)).toBeNull();
+    expect(panel.getAllByText('صافي الكاش').length).toBeGreaterThan(0);
+    expect(panel.getAllByText('صافي الفيزا').length).toBeGreaterThan(0);
+    fireEvent.click(toggle);
+    expect(panel.getAllByText(/ناتج الحساب غير المؤكد/).length).toBeGreaterThan(0);
+    fireEvent.click(panel.getByRole('button',{name:'إخفاء تفاصيل المطابقة'}));
+    expect(panel.queryByText(/ناتج الحساب غير المؤكد/)).toBeNull();
     expect(mocks.transfer).not.toHaveBeenCalled();
   });
   it('loads further invoices only on request and keeps earlier selections available', async () => {
