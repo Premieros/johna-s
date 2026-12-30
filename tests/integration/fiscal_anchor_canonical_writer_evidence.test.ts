@@ -48,7 +48,7 @@ describe.skipIf(!local)('future fiscal/cash boundary canonical writer evidence, 
    WHERE branch_id=$1 AND COALESCE(scope,'branch')='branch' AND COALESCE(kind,CASE WHEN account_type='bank' THEN 'bank' ELSE 'branch_cash' END)='branch_cash' AND is_active
    ORDER BY is_primary DESC,created_at LIMIT 1`,[ids.branchA])).rows[0]?.id??'';
   expenseAccount=(await client.query<{id:string}>("SELECT id FROM public.chart_of_accounts WHERE branch_id=$1 AND account_type='expense' AND is_active LIMIT 1",[ids.branchA])).rows[0]?.id??'';
-  day=(await client.query<{day:string}>("SELECT (opened_at AT TIME ZONE 'Africa/Cairo')::date::text day FROM public.shifts WHERE id=$1",[ids.shiftA])).rows[0].day;
+  day=(await client.query<{day:string}>("SELECT (opened_at AT TIME ZONE 'Africa/Cairo')::date::text AS day FROM public.shifts WHERE id=$1",[ids.shiftA])).rows[0].day;
  },30000);
  afterAll(async()=>{if(client){await client.query('ROLLBACK').catch(()=>{});await client.end();}});
  async function rpc(sql:string,args:unknown[],actor=ids.users.super_admin){
