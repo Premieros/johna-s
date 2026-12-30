@@ -7,8 +7,8 @@ import { movementAmounts, movementCategory, readPostedTreasuryMovements, stateme
 const categoryLabels:Record<MovementCategory,[string,string]>={
  supplier_payment:['سداد مورد','Supplier payment'],expense:['مصروف','Expense'],expense_reversal:['رد مصروف','Expense reversal'],transfer:['تحويل','Transfer'],deposit:['إيداع مسجل','Recorded deposit'],withdrawal:['سحب مسجل','Recorded withdrawal'],other:['حركة أخرى','Other movement'],
 };
-export function TreasuryAccountMovementStatement({accounts,branch,view,currency,lang,minIso}:{accounts:TreasurySource[];branch:string|null;view:'branch'|'main';currency:string;lang:'ar'|'en';minIso?:string|null}) {
- const ar=lang==='ar';const [open,setOpen]=useState(false);
+export function TreasuryAccountMovementStatement({accounts,branch,view,currency,lang,minIso,initiallyOpen=false}:{accounts:TreasurySource[];branch:string|null;view:'branch'|'main';currency:string;lang:'ar'|'en';minIso?:string|null;initiallyOpen?:boolean}) {
+ const ar=lang==='ar';const [open,setOpen]=useState(initiallyOpen);
  // Only accounts already returned by the existing authorized transfer read and
  // matching the current branch/main view are selectable. No account discovery.
  const eligible=accounts.filter(a=>view==='main'?a.scope==='organization':a.scope==='branch'&&a.branch_id===branch);
@@ -44,7 +44,7 @@ export function TreasuryAccountMovementStatement({accounts,branch,view,currency,
  const label=(k:MovementCategory)=>categoryLabels[k][ar?0:1];
  const date=(s:string)=>new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(s));
  return <DesignPanel testId="treasury-posted-movement-statement" className="ui-accent-finance">
-  <Button size="sm" variant="outline" onClick={()=>setOpen(value=>!value)}>{ar?'كشف حساب الخزينة (الحركات المسجلة)':'Treasury account statement (posted movements)'}</Button>
+  {!initiallyOpen&&<Button size="sm" variant="outline" onClick={()=>setOpen(value=>!value)}>{ar?'كشف حساب الخزينة (الحركات المسجلة)':'Treasury account statement (posted movements)'}</Button>}
   {open&&<div className="mt-3 space-y-3">
    <p className="text-sm text-ui-muted">{ar?'حركات الحساب المسجلة بتوقيت القاهرة، منفصلة عن الإقفالات.':'Original account movements, Cairo time; separate from daily closes.'}</p>
    <div className="flex flex-wrap gap-2">

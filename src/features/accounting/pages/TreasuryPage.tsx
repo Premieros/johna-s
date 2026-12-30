@@ -277,7 +277,7 @@ export function TreasuryPage() {
     {key:'cash', ar:'صافي حركة الكاش (الإقفالات والتحويلات)', en:'Net cash movement (closes and transfers)', value:totals.cash},
   ] : [];
   const categoryMoney = (value:number|null|undefined) => typeof value==='number'&&Number.isFinite(value) ? accountMoney(value) : '—';
-  const statementPanel = <TreasuryAccountMovementStatement key={JSON.stringify([scopeKey,treasuryView])} accounts={accounts} branch={effectiveBranchFilter} view={treasuryView} currency={currency} lang={lang} minIso={history.minIso} />;
+  const statementPanel = <TreasuryAccountMovementStatement key={JSON.stringify([scopeKey,treasuryView])} accounts={accounts} branch={effectiveBranchFilter} view={treasuryView} currency={currency} lang={lang} minIso={history.minIso} initiallyOpen={treasuryView==='branch'} />;
   const earliestRetrieved = dayCloses[dayCloses.length-1];
   const latestRetrieved = dayCloses[0];
   const branchCashRows = localAccounts.filter(account => account.account_type === 'cash');

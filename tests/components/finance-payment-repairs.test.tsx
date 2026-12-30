@@ -225,6 +225,10 @@ describe('finance payment root regressions', () => {
     fireEvent.click(panel.getByRole('button',{name:'Show posted movements'}));
     expect(screen.queryByTestId('treasury-retrieved-direction-totals')).toBeNull();
     expect(panel.queryByRole('button',{name:'Report'})).toBeNull();
+    const posted=within(screen.getByTestId('treasury-posted-movement-statement'));
+    expect(posted.getByRole('combobox')).toHaveValue('');
+    expect(posted.getByRole('button',{name:'Read statement'})).toBeDisabled();
+    expect(posted.queryByRole('button',{name:'Treasury account statement (posted movements)'})).toBeNull();
     fireEvent.click(panel.getByRole('button',{name:'Back to closing statement'}));
     expect(panel.getByRole('table').querySelectorAll('tbody tr')).toHaveLength(3);
     expect(panel.getAllByRole('button',{name:'Report'}).length).toBeGreaterThan(0);
