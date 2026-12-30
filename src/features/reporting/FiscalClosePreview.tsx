@@ -15,10 +15,24 @@ export function proposedMinor(value: string): number | null {
 }
 type CloseResult=NonNullable<Awaited<ReturnType<typeof accounting.getBranchTreasuryFinalCloses>>['data']>;
 type CloseRow=NonNullable<CloseResult['rows']>[number];
-export function savedYearEvidence(data: CloseResult | null, branch: string): CloseRow | null {
-  if (!data?.success || data.branch_id!==branch || !Array.isArray(data.rows)) return null;
-  const matches=data.rows.filter(row=>row.kind==='close'&&row.business_date==='2026-12-31'&&row.daily_close_id);
-  return matches.length===1?matches[0]:null;
+export type ClosePeriodKind = 'month'|'year';
+export function periodBounds(kind:ClosePeriodKind,value:string,currentMonth:string): {start:string;end:string;next:string}|null {
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(currentMonth))return null;
+  if(kind==='year'){
+    if(!/^\d{4}$/.test(value)||Number(value)<1900||value>currentMonth.slice(0,4))return null;
+    return {start:value+'-01-01',end:value+'-12-31',next:String(Number(value)+1)};
+  }
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(value)||Number(value.slice(0,4))<1900||value>currentMonth)return null;
+  const year=Number(value.slice(0,4)),month=Number(value.slice(5,7));
+  const end=new Date(Date.UTC(year,month,0)).getUTCDate();
+  const next=month===12?(year+1)+'-01':year+'-'+String(month+1).padStart(2,'0');
+  return {start:value+'-01',end:value+'-'+String(end).padStart(2,'0'),next};
+}
+export function savedPeriodEvidence(data: CloseResult | null, branch: string, period:{start:string;end:string}|null): CloseRow | null {
+  if(!period||!data?.success||data.branch_id!==branch||!Array.isArray(data.rows))return null;
+  const matches=data.rows.filter(row=>row.kind==='close'&&row.business_date>=period.start&&row.business_date<=period.end&&row.daily_close_id&&/^\d{4}-\d{2}-\d{2}$/.test(row.business_date))
+    .sort((a,b)=>b.business_date.localeCompare(a.business_date));
+  return matches.length&&matches[0].business_date!==matches[1]?.business_date?matches[0]:null;
 }
 const categories=[
  {id:'cash',ar:'نقدي الفرع',en:'Branch cash'},
@@ -52,18 +66,25 @@ function OwnerPreview({branch,userId,ar}:{branch:string|null;userId:string;ar:bo
 }
 function Preview({branch,name,currency,cutoff,mode,ar}:{branch:string|null;name:string|null;currency:string|null;cutoff:string|null;mode:string|null;ar:boolean}){
  const [open,setOpen]=useState(false);const [busy,setBusy]=useState(false);
- const [status,setStatus]=useState<'idle'|'unavailable'|'missing'|'saved'>('idle');
- const [record,setRecord]=useState<CloseRow|null>(null);const [choices,setChoices]=useState<Partial<Record<Category,Choice>>>({});
+ const [status,setStatus]=useState<'idle'|'unavailable'|'loaded'>('idle');
+ const [dataset,setDataset]=useState<CloseResult|null>(null);const [choices,setChoices]=useState<Partial<Record<Category,Choice>>>({});
+ const currentMonth=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit'}).formatToParts(new Date()).filter(p=>p.type==='year'||p.type==='month').reduce((acc,p)=>({...acc,[p.type]:p.value}),{} as {year?:string;month?:string});
+ const current=(currentMonth.year??'')+'-'+(currentMonth.month??'');
+ const [kind,setKind]=useState<ClosePeriodKind>('year');
+ const [month,setMonth]=useState(current);
+ const [year,setYear]=useState(current.slice(0,4));
+ const period=periodBounds(kind,kind==='year'?year:month,current);
+ const record=savedPeriodEvidence(dataset,branch??'',period);
  const revision=useRef(0);
  useEffect(()=>()=>{revision.current++},[]);
  async function load(){
-  if(!branch||busy)return;
-  const token=++revision.current;setBusy(true);setRecord(null);setStatus('idle');
+  if(!branch||busy||dataset||!period)return;
+  const token=++revision.current;setBusy(true);setStatus('idle');
   try {
    const response=await accounting.getBranchTreasuryFinalCloses({p_branch_id:branch,p_limit:365});
    if(token!==revision.current)return;
    if(response.error||!response.data?.success||response.data.branch_id!==branch){setStatus('unavailable');return;}
-   const row=savedYearEvidence(response.data,branch);setRecord(row);setStatus(row?'saved':'missing');
+   setDataset(response.data);setStatus('loaded');
   }catch{if(token===revision.current)setStatus('unavailable');}
   finally{if(token===revision.current)setBusy(false);}
  }
@@ -72,14 +93,21 @@ function Preview({branch,name,currency,cutoff,mode,ar}:{branch:string|null;name:
  return <section className="space-y-3 rounded border border-ui-border bg-ui-surface p-4" data-testid="annual-close-preview">
    <button type="button" className="rounded border border-ui-border px-4 py-2 font-bold" onClick={()=>setOpen(v=>!v)}>{ar?'معاينة إغلاق الفترة وبدء سنة جديدة':'Preview fiscal close and new year'}</button>
    {open&&<>
-    <p role="alert" className="rounded bg-ui-warning-soft p-3">{ar?'معاينة 2026 ← 2027 فقط. لا تُحفظ المقترحات، ولا يمكن إغلاق الفترة من هذه النسخة. لا تُعتبر القفلات القديمة رصيدًا افتتاحيًا مؤكدًا.':'2026 → 2027 preview only. Proposals are not saved and closing is unavailable in this version. Historic closes do not establish a verified opening.'}</p>
+    <p role="alert" className="rounded bg-ui-warning-soft p-3">{ar?'معاينة إغلاق شهر أو سنة فقط. لا تُحفظ المقترحات، ولا يمكن إغلاق الفترة من هذه النسخة. لا تُعتبر القفلات القديمة رصيدًا افتتاحيًا مؤكدًا.':'Month or year preview only. Proposals are not saved and closing is unavailable in this version. Historic closes do not establish a verified opening.'}</p>
+    <div className="flex flex-wrap items-center gap-3">
+     <label>{ar?'نوع الفترة':'Period type'} <select value={kind} onChange={e=>{setKind(e.target.value as ClosePeriodKind);setChoices({});}} className="rounded border border-ui-border bg-ui-surface p-2"><option value="month">{ar?'شهر':'Month'}</option><option value="year">{ar?'سنة':'Year'}</option></select></label>
+     {kind==='month'?<label>{ar?'الشهر':'Month'} <input type="month" value={month} min="1900-01" max={current} onChange={e=>{setMonth(e.target.value);setChoices({});}} className="rounded border border-ui-border p-2"/></label>:<label>{ar?'السنة':'Year'} <input inputMode="numeric" value={year} maxLength={4} onChange={e=>{setYear(e.target.value);setChoices({});}} className="w-24 rounded border border-ui-border p-2"/></label>}
+     {period&&<span>{period.start} — {period.end} · {ar?'افتتاح الفترة التالية:':'Next period opening:'} {period.next}</span>}
+    </div>
+    {!period&&<p role="alert">{ar?'اختر فترة صحيحة لا تتجاوز الشهر أو السنة الحالية.':'Select a valid period no later than the current month or year.'}</p>}
+    <p>{ar?'الفترة الحالية للمعاينة والتحضير فقط حتى اكتمال إقفالها النهائي.':'The current period is preparation-only until its final close is complete.'}</p>
     <p>{ar?'الفرع:':'Branch:'} {name??(ar?'اختر فرعًا مصرحًا به':'Select an authorized branch')} · {ar?'عملة العرض:':'Currency:'} {currency??(ar?'غير متاحة':'Unavailable')}</p>
-    <p>{ar?'نهاية يوم العمل حسب الإعداد الحالي:':'Current configured day cutoff:'} {mode==='fixed_time'&&cutoff?cutoff:(ar?'تحتاج تحقق':'Needs verification')} · {ar?'لا تعتبر التوقيت الحالي دليلاً على قفلة السنة.':'Current cutoff is not year-close evidence.'}</p>
-    <button type="button" onClick={()=>void load()} disabled={!branch||busy} className="rounded border border-ui-border px-4 py-2 font-bold disabled:opacity-50">{busy?(ar?'جارٍ التحميل…':'Loading…'):(ar?'عرض قفلة 31/12/2026 المحفوظة':'Read saved 2026-12-31 close')}</button>
-    {status==='missing'&&<p role="alert">{ar?'لا توجد قفلة 31/12/2026 ضمن النتائج المسترجعة؛ الرصيد غير مؤكد.':'No 2026-12-31 close in returned results; balance is unverified.'}</p>}
+    <p>{ar?'نهاية يوم العمل حسب الإعداد الحالي:':'Current configured day cutoff:'} {mode==='fixed_time'&&cutoff?cutoff:(ar?'تحتاج تحقق':'Needs verification')} · {ar?'لا تعتبر التوقيت الحالي دليلاً على قفلة الفترة.':'Current cutoff is not period-close evidence.'}</p>
+    <button type="button" onClick={()=>void load()} disabled={!branch||busy||!period||!!dataset} className="rounded border border-ui-border px-4 py-2 font-bold disabled:opacity-50">{busy?(ar?'جارٍ التحميل…':'Loading…'):dataset?(ar?'تم تحميل القفلات المتاحة':'Available closes loaded'):(ar?'عرض القفلات المحفوظة المتاحة':'Read available saved closes')}</button>
+    {status==='loaded'&&period&&!record&&<p role="alert">{ar?'لا توجد قفلة يومية مؤكدة المصدر ضمن النتائج المسترجعة للفترة المختارة؛ تغطية الفترة والرصيد غير مؤكدين.':'No uniquely identified daily close in returned results for this period; coverage and balance are unverified.'}</p>}
     {status==='unavailable'&&<p role="alert">{ar?'تعذر قراءة المصدر المصرح به. لا تُستخدم أي أرقام بديلة.':'Authorized source unavailable. No substitute values used.'}</p>}
-    {record&&<div className="rounded border border-ui-border p-3"><p>{ar?'أرقام اليوم المحفوظة (ليست أرصدة افتتاحية معتمدة):':'Saved daily amounts (not verified opening balances):'} {record.business_date}</p><p>{ar?'صافي النقدي':'Net cash'}: {money(record.cash_after_outflows)} · {ar?'الفيزا المسجلة باليوم':'Recorded daily card'}: {money(record.card)}</p></div>}
-    <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-sm"><thead className="bg-ui-page-alt"><tr>{(ar?['البند','الرصيد المؤكد آخر 2026','الاختيار','المقترح أول 2027','الفرق','السبب','مرجع الإثبات']:['Item','Verified 2026 ending','Choice','Proposed 2027 opening','Difference','Reason','Evidence reference']).map(h=><th key={h} className="p-3 text-start">{h}</th>)}</tr></thead>
+    {record&&<div className="rounded border border-ui-border p-3"><p>{ar?'آخر قفلة يومية ضمن النتائج المسترجعة (ليست أرصدة إغلاق الفترة أو افتتاح الفترة التالية):':'Last daily close in returned results (not period ending or verified opening balances):'} {record.business_date}</p><p>{ar?'صافي النقدي':'Net cash'}: {money(record.cash_after_outflows)} · {ar?'الفيزا المسجلة باليوم':'Recorded daily card'}: {money(record.card)}</p>{record.business_date!==period?.end&&<p role="status">{ar?'اليوم المعروض ليس آخر يوم في الفترة؛ لا يوجد إثبات اكتمال الإغلاق.':'Displayed day is not period end; completeness is not established.'}</p>}</div>}
+    <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-sm"><thead className="bg-ui-page-alt"><tr>{(ar?['البند','الرصيد المؤكد آخر الفترة','الاختيار','المقترح أول الفترة التالية','الفرق','السبب','مرجع الإثبات']:['Item','Verified period ending','Choice','Proposed next-period opening','Difference','Reason','Evidence reference']).map(h=><th key={h} className="p-3 text-start">{h}</th>)}</tr></thead>
     <tbody>{categories.map(cat=>{const c=choices[cat.id]??initial;const editable=cat.id==='cash'||cat.id==='bank';const p=c.decision==='zero'?0:c.decision==='revise'?proposedMinor(c.value):null;return <tr key={cat.id} className="border-t border-ui-border"><th scope="row" className="p-3 text-start">{ar?cat.ar:cat.en}</th><td className="p-3">{ar?'غير مؤكد':'Unverified'}</td><td className="p-3"><select aria-label={(ar?cat.ar:cat.en)+' '+(ar?'اختيار':'choice')} value={c.decision} onChange={e=>change(cat.id,{decision:e.target.value as CarryDecision})} className="rounded border border-ui-border bg-ui-surface p-2"><option value="">{ar?'اختر':'Choose'}</option><option value="keep">{ar?'استمرار':'Keep'}</option><option value="revise">{ar?'تعديل':'Revise'}</option><option value="zero">{ar?'بداية بصفر':'Start at zero'}</option></select></td><td className="p-3">{editable&&c.decision==='revise'?<input inputMode="decimal" value={c.value} aria-label={(ar?cat.ar:cat.en)+' '+(ar?'مقترح':'proposal')} onChange={e=>change(cat.id,{value:e.target.value})} aria-invalid={c.value!==''&&p===null} className="w-32 rounded border border-ui-border p-2" />:editable&&p===0?money(0):(ar?'يحتاج تفاصيل المصدر':'Needs source details')}</td><td className="p-3">{ar?'غير متاح دون أصل مؤكد':'Unavailable without verified original'}</td><td className="p-3"><input aria-label={(ar?cat.ar:cat.en)+' '+(ar?'سبب':'reason')} value={c.reason} onChange={e=>change(cat.id,{reason:e.target.value})} className="w-44 rounded border border-ui-border p-2"/></td><td className="p-3"><input aria-label={(ar?cat.ar:cat.en)+' '+(ar?'إثبات':'evidence')} value={c.evidence} onChange={e=>change(cat.id,{evidence:e.target.value})} className="w-44 rounded border border-ui-border p-2"/></td></tr>})}</tbody></table></div>
     <p>{ar?'البدء بصفر أو التعديل مجرد اقتراح. لا يمحو مخزونًا أو دينًا أو حركة بنكية، ويلزم إثبات وتسوية منفصلة.':'Zero or revise is only a proposal; it never erases stock, debt, or bank movements and requires separate reconciled evidence.'}</p>
     <p role="alert">{ar?'الإغلاق الشامل متوقف: يلزم اكتمال إقفالات كل الفروع، إثبات الأرصدة والمخزون والمديونيات والعمليات المفتوحة، والصلاحية الفعلية للإغلاق.':'Full close blocked: all branch closes, verified balances, stock, obligations, outstanding operations and actual close authorization are required.'}</p>
