@@ -105,6 +105,51 @@ describe('finance payment root regressions', () => {
     expect(panel.getAllByText(/Calculated result/).length).toBeGreaterThan(0);
     expect(mocks.transfer).not.toHaveBeenCalled();
   });
+  it('marks only the recorded close-window contradiction and subsequent cumulative amounts, leaving original report and transfers visible', async () => {
+    const rows=[
+      {id:'valid-negative',kind:'close',daily_close_id:'valid-negative',business_date:'2026-01-01',closed_at:'2026-01-02T01:00:00Z',cash_after_outflows:-30,cash_opening:0,cash_closing:-30,card:5,bank_closing:5,close_window_review_reason:null,close_window_before_review:false,close_window_after_review:false},
+      {id:'prestart',kind:'close',daily_close_id:'prestart',business_date:'2026-01-02',closed_at:'2026-01-02T04:00:00Z',cash_after_outflows:0,cash_opening:-30,cash_closing:-30,card:0,bank_closing:5,close_window_review_reason:'FINALIZED_BEFORE_WINDOW_START',close_window_before_review:false,close_window_after_review:true},
+      {id:'mislabeled',kind:'close',daily_close_id:'mislabeled',business_date:'2026-01-03',closed_at:'2026-01-01T23:00:00Z',cash_after_outflows:77,cash_opening:-30,cash_closing:47,card:2,bank_closing:7,close_window_review_reason:'WINDOW_BEFORE_BUSINESS_DATE',close_window_before_review:true,close_window_after_review:true},
+      {id:'transfer',kind:'transfer',business_date:'2026-01-03',closed_at:'2026-01-03T20:00:00Z',reference_number:'QA-WINDOW-CURRENT',transfer_amount:20,from_scope:'branch',to_scope:'main',from_type:'cash',to_type:'cash',cash_opening:47,cash_closing:27,cash_effect:-20,bank_closing:7,close_window_review_reason:null,close_window_before_review:true,close_window_after_review:true},
+    ];
+    mocks.closes.mockResolvedValue({data:{success:true,branch_id:'smouha',rows,totals:{count:3,movement_count:1,first_day:'2026-01-01',last_day:'2026-01-03',cash:27,card:7,bank:7,close_window_review_count:2}},error:null});
+    render(app('treasury'));
+    const panel=within(screen.getByTestId('treasury-day-close-reconciliation-panel'));
+    // DataTable intentionally renders desktop table and mobile cards together.
+    // Validate both renderings and scope row-specific assertions to the table.
+    const prestartWarnings = await panel.findAllByText('Close saved before its recorded window started');
+    expect(prestartWarnings.some(node=>node.closest('tr'))).toBe(true);
+    expect(prestartWarnings.some(node=>!node.closest('tr'))).toBe(true);
+    // Filter menus in the table header also contain the exact raw date values.
+    // Inspect tbody only, then assert each source and movement on its own row.
+    const body=within(prestartWarnings.find(node=>node.closest('tbody'))!.closest('tbody')!);
+    const prestart=body.getByText('Close saved before its recorded window started');
+    const mislabeled=body.getByText('Recorded window precedes the business date');
+    expect(mislabeled).toBeInTheDocument();
+    expect(panel.getAllByText('Recorded window precedes the business date').some(node=>!node.closest('tr'))).toBe(true);
+    expect(panel.getAllByText('Unverified - needs reconciliation').length).toBeGreaterThan(0);
+    expect(panel.getByText(/Original amounts and transfers are unchanged/)).toBeInTheDocument();
+    const validRow=body.getByText('2026-01-01',{exact:true}).closest('tr')!;
+    expect(within(validRow).queryByText('Unverified - needs reconciliation')).toBeNull();
+    expect(within(validRow).getAllByText('-30 EGP',{exact:true}).length).toBeGreaterThan(0);
+    const badRow=prestart.closest('tr')!;
+    expect(within(badRow).getAllByText('Unverified - needs reconciliation').length).toBeGreaterThan(0);
+    const mislabeledRow=mislabeled.closest('tr')!;
+    expect(within(mislabeledRow).getByText('77 EGP',{exact:true})).toBeInTheDocument();
+    expect(within(mislabeledRow).getByText('Calculated result: 47 EGP',{exact:true})).toBeInTheDocument();
+    const transferRow=body.getByText(/QA-WINDOW-CURRENT/).closest('tr')!;
+    expect(within(transferRow).getByText('Transfer 20 EGP',{exact:true})).toBeInTheDocument();
+    expect(within(transferRow).getByText('Calculated result: 27 EGP',{exact:true})).toBeInTheDocument();
+    expect(mocks.dayReport).not.toHaveBeenCalled();
+    mocks.dayReport.mockResolvedValue({snapshot:true,dailyCloseStatus:'closed',branchId:'smouha',businessDate:'2026-01-02',cashAfterOutflows:0,paymentMethods:[{method:'card',salesTotal:0}]});
+    mocks.dayHtml.mockReturnValue('<html>saved report</html>');
+    const popup = vi.spyOn(window,'open').mockReturnValue({document:{write:vi.fn(),close:vi.fn()}} as unknown as Window);
+    fireEvent.click(within(badRow).getByText('Report',{selector:'button'}));
+    await waitFor(()=>expect(mocks.dayReport).toHaveBeenCalledWith('smouha','2026-01-02','prestart'));
+    await waitFor(()=>expect(popup).toHaveBeenCalledTimes(1));
+    popup.mockRestore();
+    expect(mocks.transfer).not.toHaveBeenCalled();
+  });
   it('loads further invoices only on request and keeps earlier selections available', async () => {
     mocks.invoices.mockResolvedValueOnce({rows:[{id:'invoice',invoice_number:'INV',open:3500}],hasMore:true})
       .mockResolvedValueOnce({rows:[{id:'next',invoice_number:'NEXT',open:50}],hasMore:false});
