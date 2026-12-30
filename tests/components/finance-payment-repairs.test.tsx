@@ -145,6 +145,32 @@ describe('finance payment root regressions', () => {
     expect(screen.getByTestId('treasury-cash-source-difference').textContent).toContain('not an opening or adjustment');
     expect(mocks.sources).toHaveBeenCalledTimes(1);expect(mocks.closes).toHaveBeenCalledTimes(1);expect(mocks.transfer).not.toHaveBeenCalled();
   });
+  it('prefers all-source saved category totals and preserves report provenance with a partial retrieved page', async () => {
+    mocks.sources.mockResolvedValue({data:[{...source,balance:800}],error:null});
+    mocks.closes.mockResolvedValue({data:{success:true,branch_id:'smouha',rows:[
+      {id:'final',kind:'close',daily_close_id:'final',business_date:'2026-12-29',closed_at:'2026-12-30T01:00:00Z',gross_sales:1234.56,net_sales:1200.01,cash_sales:700.23,expenses:100.12,cash_expenses:80.12,cash_purchases:20.01,cash_after_outflows:600.10,card:499.78,cash_opening:100,cash_closing:700.10,bank_closing:499.78}
+    ],totals:{count:3,movement_count:2,first_day:'2026-12-27',last_day:'2026-12-29',gross_sales:3000.12,net_sales:2900.42,cash_sales:1900.23,expenses:null,cash_expenses:400.13,cash_purchases:100.01,cash_after_outflows:1400.09,card:1000.19,cash_transfer_effect:-500.09,bank_transfer_effect:-10,cash:900,bank:990.19}},error:null});
+    render(app('treasury'));
+    const total=within(await screen.findByTestId('treasury-all-source-category-totals'));
+    expect(within(screen.getByTestId('treasury-all-total-cash_sales')).getByText('1,900.23 EGP')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-all-total-expenses')).getByText('—')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-all-total-cash_expenses')).getByText('400.13 EGP')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-all-total-cash_after_outflows')).getByText('1,400.09 EGP')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-all-total-cash')).getByText('900.00 EGP')).toBeTruthy();
+    expect(total.queryByText('700.23 EGP')).toBeNull();
+    expect(screen.queryByTestId('treasury-loaded-column-totals')).toBeNull();
+    const panel=within(screen.getByTestId('treasury-day-close-reconciliation-panel'));
+    expect(panel.getAllByText('700.23 EGP',{exact:true}).length).toBeGreaterThan(0);
+    mocks.dayReport.mockResolvedValue({snapshot:true,dailyCloseStatus:'closed',branchId:'smouha',businessDate:'2026-12-29',cashAfterOutflows:600.10,paymentMethods:[{method:'card',salesTotal:499.78}]});
+    mocks.dayHtml.mockReturnValue('<html>saved report</html>');
+    const popup=vi.spyOn(window,'open').mockReturnValue({document:{write:vi.fn(),close:vi.fn()}} as unknown as Window);
+    const reportButtons=panel.getAllByRole('button',{name:'Report'});
+    expect(reportButtons.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(reportButtons[0]);
+    await waitFor(()=>expect(mocks.dayReport).toHaveBeenCalledWith('smouha','2026-12-29','final'));
+    await waitFor(()=>expect(popup).toHaveBeenCalledTimes(1));popup.mockRestore();
+    expect(mocks.sources).toHaveBeenCalledTimes(1);expect(mocks.closes).toHaveBeenCalledTimes(1);expect(mocks.transfer).not.toHaveBeenCalled();
+  });
   it('uses final closing amounts and carry, not the actual treasury balance, in the branch table', async () => {
     mocks.closes.mockResolvedValue({data:{success:true,branch_id:'smouha',rows:[
       {id:'final',kind:'close',daily_close_id:'final',business_date:'2026-12-27',closed_at:'2026-12-28T01:00:00Z',net_sales:1700,cash_purchases:300,cash_expenses:100,cash_after_outflows:1000,card:300,cash_opening:11000,cash_closing:12000,bank_closing:300},

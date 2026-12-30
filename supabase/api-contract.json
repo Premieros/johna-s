@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-29T22:18:25.581Z",
+  "generated_at": "2026-12-30T07:23:59.552Z",
   "source": "scripts/db/gen-contract.js (extracted from src/api/domains + src)",
   "rpcs": [
     {
@@ -1723,6 +1723,7 @@
     "suppliers",
     "system_settings",
     "treasury_accounts",
+    "treasury_transactions",
     "units",
     "users",
     "warehouse_transfer_items",
