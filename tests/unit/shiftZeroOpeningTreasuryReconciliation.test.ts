@@ -49,7 +49,8 @@ describe('shift zero-opening and treasury reconciliation contract', () => {
     expect(migration).toContain('FROM public.journal_entry_lines l');
     expect(migration).not.toContain('INSERT INTO public.treasury_transactions');
     expect(migration).not.toContain('INSERT INTO public.journal_entries');
-    expect(treasuryPage).toContain('إغلاقات الأيام والتحويلات');
+    expect(treasuryPage).toContain('كشف حساب خزينة الفرع');
+    expect(treasuryPage).toContain('صافي الإقفالات والتحويلات النقدية المسجلة');
     expect(treasuryPage).toContain('getBranchTreasuryFinalCloses');
     expect(treasuryPage).toContain("isAr ? 'تقرير' : 'Report'");
   });
