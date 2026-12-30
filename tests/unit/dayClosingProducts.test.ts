@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const m = vi.hoisted(() => ({ rpc: vi.fn(), products: vi.fn(), raw: vi.fn() }));
-vi.mock('@/api', () => ({ supabase: { rpc: m.rpc }, costing: { getRawConsumptionCostBreakdown: m.raw } }));
+const m = vi.hoisted(() => ({ rpc: vi.fn(), products: vi.fn(), raw: vi.fn(), final:vi.fn() }));
+vi.mock('@/api', () => ({ supabase: { rpc: m.rpc }, costing: { getRawConsumptionCostBreakdown: m.raw }, accounting:{getBranchTreasuryFinalCloseReport:m.final} }));
 vi.mock('@/features/trade/services/closingProducts', () => ({ loadClosingProducts: m.products }));
 import { fetchDayClosingReportServer, buildA4DayClosingReportHtml } from '@/features/trade/services/dayClosingReport';
 beforeEach(() => {
@@ -16,5 +16,50 @@ describe('day closing sold products', () => {
     const html = buildA4DayClosingReportHtml(report, 'EGP', 'en');
     expect(html).toContain('Products sold'); expect(html).toContain('&lt;Burger&gt;');
     expect(html).toContain('2 piece'); expect(html).not.toContain('<Burger>');
+  });
+});
+
+describe('original day closing payment methods',()=>{
+  const section=(html:string)=>html.match(/<table data-section="payment-methods">[\s\S]*?<\/table>/)?.[0]??'';
+  it('shows all saved payment methods prominently, without charging credit to cash or changing the original day and shifts',async()=>{
+    m.final.mockResolvedValue({data:{success:true,branch_id:'A',branch_name:'QA branch',business_date:'2026-12-28',daily_close_status:'closed',snapshot:true,net_sales:7517,cash_sales:3543,cash_expenses:1820,cash_after_outflows:1723,
+      payment_methods:[{method:'cash',invoice_count:31,sales_total:3543},{method:'card',invoice_count:15,sales_total:3639},{method:'credit',invoice_count:3,sales_total:335}],
+      shifts:[{shift_id:'a',cashier_name:'QA AM',opened_at:'2026-12-28T08:00:00Z',closed_at:'2026-12-28T14:00:00Z'},{shift_id:'b',cashier_name:'QA PM',opened_at:'2026-12-28T14:00:00Z',closed_at:'2026-12-29T01:00:00Z'}]}});
+    const report=await fetchDayClosingReportServer('A','2026-12-28','qa-close');
+    expect(m.final).toHaveBeenCalledExactlyOnceWith({p_branch_id:'A',p_close_id:'qa-close'});
+    expect(m.rpc).not.toHaveBeenCalled();
+    expect(m.raw).not.toHaveBeenCalled();
+    expect(report.netSales).toBe(7517);
+    expect(report.cashSales).toBe(3543);
+    expect(report.cashAfterOutflows).toBe(1723);
+    expect(report.recordedPaymentMethods).toEqual([{method:'cash',invoiceCount:31,salesTotal:3543},{method:'card',invoiceCount:15,salesTotal:3639},{method:'credit',invoiceCount:3,salesTotal:335}]);
+    const ar=buildA4DayClosingReportHtml(report,'EGP','ar'), en=buildA4DayClosingReportHtml(report,'EGP','en');
+    expect(ar.indexOf('طرق الدفع المسجلة')).toBeLessThan(ar.indexOf('ملخص اليوم بالكامل'));
+    expect(section(ar)).toContain('فيزا / بطاقة'); expect(section(ar)).toContain('آجل (غير محصل)'); expect(section(ar)).toContain('كاش');
+    expect(section(en)).toMatch(/Cash<\/td><td class="num">31<\/td><td class="num strong">3,543.00 EGP/);
+    expect(section(en)).toMatch(/Card<\/td><td class="num">15<\/td><td class="num strong">3,639.00 EGP/);
+    expect(section(en)).toMatch(/Credit \(not collected\)<\/td><td class="num">3<\/td><td class="num strong">335.00 EGP/);
+    expect(en).toContain('QA AM');expect(en).toContain('QA PM');expect(en).toContain('window.print()');
+    expect(m.products).toHaveBeenCalledTimes(1);
+  });
+  it('preserves actual zero, negative and additional method; missing values are dashes, not guessed zero',async()=>{
+    m.rpc.mockResolvedValue({data:{success:true,branch_id:'A',payment_methods:[{method:'wallet',invoice_count:0,sales_total:0},{method:'bank_transfer',invoice_count:2,sales_total:-12.35},{method:'<custom>',invoice_count:null,sales_total:null}]}});
+    const report=await fetchDayClosingReportServer('A','2026-12-28');
+    expect(report.recordedPaymentMethods).toEqual([{method:'wallet',invoiceCount:0,salesTotal:0},{method:'bank_transfer',invoiceCount:2,salesTotal:-12.35},{method:'<custom>',invoiceCount:null,salesTotal:null}]);
+    const html=section(buildA4DayClosingReportHtml(report,'EGP','en'));
+    expect(html).toMatch(/Wallet<\/td><td class="num">0<\/td><td class="num strong">0.00 EGP/);
+    expect(html).toContain('Bank transfer');expect(html).toContain('-12.35 EGP');
+    expect(html).toContain('&lt;custom&gt;</td><td class="num">—</td><td class="num strong">—');
+    expect(html).not.toContain('<custom>');
+  });
+  it('distinguishes absent payment methods from an empty saved list without adding invented cash or card',async()=>{
+    m.rpc.mockResolvedValueOnce({data:{success:true,branch_id:'A',net_sales:500,cash_sales:500}})
+      .mockResolvedValueOnce({data:{success:true,branch_id:'A',payment_methods:[]}});
+    const missing=await fetchDayClosingReportServer('A','2026-12-28');
+    const empty=await fetchDayClosingReportServer('A','2026-12-28');
+    expect(section(buildA4DayClosingReportHtml(missing,'EGP','en'))).toContain('Payment methods are not recorded in this report');
+    const emptySection=section(buildA4DayClosingReportHtml(empty,'EGP','en'));
+    expect(emptySection).toContain('No recorded payment methods');
+    expect(emptySection).not.toContain('0.00 EGP');
   });
 });
