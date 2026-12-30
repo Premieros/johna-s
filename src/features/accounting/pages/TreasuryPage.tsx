@@ -24,6 +24,7 @@ import { buildA4DayClosingReportHtml, fetchDayClosingReportServer } from '@/feat
 
 import { useFinanceScope } from '../hooks/useFinanceScope';
 import { TreasuryAccountMovementStatement } from '../components/TreasuryAccountMovementStatement';
+import { TreasuryCountAnchorPreview } from '../components/TreasuryCountAnchorPreview';
 import { financeRejectionMessage, type FinanceResult } from '../services/financeFeedback';
 import { userFacingErrorMessage } from '@/lib/userFacingError';
 
@@ -440,6 +441,16 @@ export function TreasuryPage() {
               })}
             </div>}
         </DesignPanel>
+        {user?.role==='owner' && user.is_active===true && can('accounts.view') && can('history.unlimited') && can('accounting.reconciliation.manage') && (
+          <TreasuryCountAnchorPreview
+            key={JSON.stringify([scopeKey,loadedScope,daysScope,loading,dayLoading,recordedBranchCash,reportedClosingCash,latestRetrieved?.id,latestRetrieved?.closed_at])}
+            accountName={branchCashRows.length===1?branchCashRows[0].account_name:null}
+            branchName={branchCashRows.length===1?branchCashRows[0].branch_name:null}
+            recordedCash={recordedBranchCash} reportedCash={reportedClosingCash}
+            events={dayCloses} loaded={loadedScope===scopeKey&&daysScope===scopeKey&&!loading&&!dayLoading&&!overviewError&&!dayError}
+            currency={currency} lang={lang}
+          />
+        )}
         {statementPanel}
         <DesignPanel title={isAr ? 'إغلاقات الأيام والتحويلات' : 'Final daily closings and transfers'} testId="treasury-day-close-reconciliation-panel">
           <p className="mb-3 text-sm text-ui-muted">

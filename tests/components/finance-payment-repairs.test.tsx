@@ -1,12 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ branch: 'smouha', lang: 'en' as 'en' | 'ar', denied: new Set<string>(), show: vi.fn(), ap: vi.fn(), ar: vi.fn(), sources: vi.fn(), pay: vi.fn(), collect: vi.fn(), transfer: vi.fn(), invoices: vi.fn(), audit: vi.fn(), refresh: vi.fn(), closes: vi.fn(), dayReport: vi.fn(), dayHtml: vi.fn() }));
+const mocks = vi.hoisted(() => ({ branch: 'smouha', role:'cashier', lang: 'en' as 'en' | 'ar', denied: new Set<string>(), show: vi.fn(), ap: vi.fn(), ar: vi.fn(), sources: vi.fn(), pay: vi.fn(), collect: vi.fn(), transfer: vi.fn(), invoices: vi.fn(), audit: vi.fn(), refresh: vi.fn(), closes: vi.fn(), dayReport: vi.fn(), dayHtml: vi.fn() }));
 vi.mock('@/api', () => ({ accounting: { receivePayment: mocks.collect, getApAging: mocks.ap, getArAging: mocks.ar, getAccessibleTreasuryAccounts: mocks.sources, paySupplierFromTreasury: mocks.pay, processTreasuryTransferV2: mocks.transfer, getBranchTreasuryFinalCloses: mocks.closes } }));
 vi.mock('@/context/LanguageContext', () => ({ useLanguage: () => ({ lang: mocks.lang, t: (key: string) => key }) }));
 vi.mock('@/components/Toast', () => ({ useToast: () => ({ show: mocks.show }) }));
 vi.mock('@/lib/useBranchFilter', () => ({ useBranchFilter: () => mocks.branch }));
-vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'actor', role: 'cashier', branch_id: mocks.branch } }) }));
+vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'actor', role: mocks.role, is_active:true, branch_id: mocks.branch } }) }));
 vi.mock('@/lib/permissions', () => ({ useCan: () => (permission: string) => !mocks.denied.has(permission), isAdminRole: () => false }));
 vi.mock('@/context/SettingsContext', () => ({ useSettings: () => ({ effectiveSettings: () => ({ currency: 'EGP' }) }) }));
 vi.mock('@/lib/useHistoryAccess', () => ({ useHistoryAccess: () => ({ minIso: null }) }));
@@ -17,6 +17,7 @@ vi.mock('@/features/trade/services/dayClosingReport', () => ({ fetchDayClosingRe
 vi.mock('@/features/accounting/services/paymentOpenInvoices', () => ({ fetchOpenSupplierPurchases: mocks.invoices, fetchOpenCustomerInvoices: mocks.invoices }));
 import { PaymentsPage } from '@/features/accounting/pages/PaymentsPage';
 import { TreasuryPage } from '@/features/accounting/pages/TreasuryPage';
+import { countedMinor } from '@/features/accounting/components/TreasuryCountAnchorPreview';
 const party = { supplier_id: 'supplier', name: 'Supplier', open_amount: 5900, bucket_0_30: 5900, bucket_31_60: 0, bucket_61_90: 0, bucket_90_plus: 0 };
 const source = { id: 'cash', branch_id: 'smouha', account_name: 'Branch Cash', branch_name: 'Smouha', kind: 'branch_cash', scope: 'branch', account_type: 'cash', balance: 10000 };
 function app(page: 'payments' | 'treasury' | 'ar' = 'payments') { return <MemoryRouter initialEntries={[page === 'ar' ? '/payments?tab=ar' : '/payments?tab=ap']}>{page !== 'treasury' ? <PaymentsPage /> : <TreasuryPage />}</MemoryRouter>; }
@@ -28,7 +29,7 @@ async function openPayment() {
   return within(dialog);
 }
 beforeEach(() => {
-  vi.resetAllMocks(); mocks.branch = 'smouha'; mocks.lang = 'en'; mocks.denied.clear();
+  vi.resetAllMocks(); mocks.branch = 'smouha'; mocks.role='cashier'; mocks.lang = 'en'; mocks.denied.clear();
   mocks.closes.mockImplementation(async ({p_branch_id}: {p_branch_id: string}) => ({data:{success:true,branch_id:p_branch_id,rows:[]},error:null}));
   mocks.ap.mockResolvedValue({ data: [party], error: null }); mocks.ar.mockResolvedValue({ data: [], error: null });
   mocks.sources.mockResolvedValue({ data: [source, { ...source, id: 'main', scope: 'organization', kind: 'main_cash', account_name: 'Main' }], error: null });
@@ -55,6 +56,39 @@ describe('finance payment root regressions', () => {
     render(app('ar'));await screen.findAllByText('Supplier');
     expect(within(screen.getByTestId('payments-ar-aging-panel')).queryByRole('button',{name:'collect'})).toBeNull();
     expect(mocks.collect).not.toHaveBeenCalled();expect(mocks.invoices).not.toHaveBeenCalled();
+  });
+  it('accepts an explicit physical zero and exact cents, never unknown or negative counts', () => {
+    expect(countedMinor('0')).toBe(0);expect(countedMinor('600.25')).toBe(60025);
+    for (const value of ['', '-1', '1.234', '1e3']) expect(countedMinor(value)).toBeNull();
+  });
+  it('offers owner-only cash reconciliation preview, preserves original data, and never records an opening', async () => {
+    mocks.closes.mockResolvedValue({data:{success:true,branch_id:'smouha',rows:[
+      {id:'final',kind:'close',daily_close_id:'final',business_date:'2026-12-29',closed_at:'2026-12-30T01:00:00Z',cash_after_outflows:50,card:20,cash_opening:-60,cash_closing:-10,effect_verified:true}
+    ],totals:{count:1,movement_count:0,first_day:'2026-12-29',last_day:'2026-12-29',cash:-10,card:20,bank:20,close_window_review_count:1}},error:null});
+    const view=render(app('treasury'));
+    await screen.findByTestId('treasury-recorded-cash');
+    expect(screen.queryByTestId('treasury-count-anchor-preview')).toBeNull();
+    mocks.role='owner';mocks.denied.add('accounting.reconciliation.manage');view.rerender(app('treasury'));
+    expect(screen.queryByTestId('treasury-count-anchor-preview')).toBeNull();
+    mocks.denied.clear();view.rerender(app('treasury'));
+    const anchor=within(await screen.findByTestId('treasury-count-anchor-preview'));
+    fireEvent.click(anchor.getByRole('button',{name:'Reconcile balance'}));
+    expect(anchor.getByText('10,000.00 EGP')).toBeTruthy();
+    expect(anchor.getByText('-10.00 EGP')).toBeTruthy();
+    expect(anchor.getByText(/2026-12-29 · 50.00 EGP/)).toBeTruthy();
+    fireEvent.change(anchor.getByLabelText('Actual counted cash'),{target:{value:'600'}});
+    fireEvent.change(anchor.getByLabelText('Count date and time (Cairo)'),{target:{value:'2026-12-30T03:01'}});
+    fireEvent.change(anchor.getByLabelText('Reconciliation reason'),{target:{value:'Synthetic count'}});
+    fireEvent.change(anchor.getByLabelText('Count evidence reference'),{target:{value:'QA receipt'}});
+    fireEvent.click(anchor.getByLabelText('Reviewed transfers through count time'));
+    fireEvent.click(anchor.getByLabelText('No open shift or movement'));
+    expect(anchor.getByText('600.00 EGP')).toBeTruthy();expect(anchor.getByText('610.00 EGP')).toBeTruthy();
+    expect(anchor.getByRole('button',{name:'Confirm opening (unavailable)'})).toBeDisabled();
+    expect(mocks.sources).toHaveBeenCalledTimes(1);expect(mocks.closes).toHaveBeenCalledTimes(1);
+    expect(mocks.transfer).not.toHaveBeenCalled();expect(mocks.audit).not.toHaveBeenCalled();
+    expect(within(screen.getByTestId('treasury-day-close-reconciliation-panel')).getAllByRole('button',{name:'Report'}).length).toBeGreaterThan(0);
+    mocks.branch='cleopatra';view.rerender(app('treasury'));
+    expect(screen.queryByLabelText('Actual counted cash')).toBeNull();
   });
   it('keeps treasury viewing separate from deposit, withdrawal and transfer actions', async () => {
     mocks.denied.add('accounts.manage');mocks.denied.add('accounting.treasury.transfer');
