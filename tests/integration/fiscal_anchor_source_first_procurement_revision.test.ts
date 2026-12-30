@@ -32,11 +32,11 @@ describe.skipIf(!local)('QA actual procurement order and receiving source-first 
    [ids.rows.supplier_payments.other])).rows[0];
   expect(inherited).toMatchObject({context:ids.rows.supplier_payments.other,payment_id:ids.rows.supplier_payments.other,allocation_mode:'managed',branch_id:ids.branchB,supplier_id:ids.suppB});
   expect(Number(inherited.amount)).toBe(10);
-  const seedPayments=await db.query('SELECT to_jsonb(p) AS payment FROM public.supplier_payments p WHERE id=ANY($1::uuid[]) ORDER BY id',[[ids.rows.supplier_payments.own,ids.rows.supplier_payments.other]]);
-  expect(seedPayments.rows).toHaveLength(2);
+  const seedPayments=await seededPaymentHistory();
+  expect(seedPayments.payments).toHaveLength(2);
   await db.query("SELECT set_config('app.current_supplier_payment_id','',true)");
   expect((await db.query("SELECT current_setting('app.current_supplier_payment_id',true) AS context")).rows[0].context).toBe('');
-  expect((await db.query('SELECT to_jsonb(p) AS payment FROM public.supplier_payments p WHERE id=ANY($1::uuid[]) ORDER BY id',[[ids.rows.supplier_payments.own,ids.rows.supplier_payments.other]])).rows).toEqual(seedPayments.rows);
+  expect(await seededPaymentHistory()).toEqual(seedPayments);
   product=randomUUID();raw=randomUUID();supplier=randomUUID();const unit=randomUUID();
   await db.query('INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active) VALUES($1,$2,$3,10,20,true)',[product,'QA procurement product '+product,ids.branchA]);
   await db.query('INSERT INTO public.suppliers(id,name,branch_id) VALUES($1,$2,$3)',[supplier,'QA procurement supplier '+supplier,ids.branchA]);
@@ -104,6 +104,12 @@ describe.skipIf(!local)('QA actual procurement order and receiving source-first 
   }
  },30000);
  afterAll(async()=>{if(db){await db.query('ROLLBACK').catch(()=>{});await db.end();}});
+ async function seededPaymentHistory(){
+  const seedIds=[ids.rows.supplier_payments.own,ids.rows.supplier_payments.other];
+  const payments=(await db.query('SELECT to_jsonb(p) AS payment FROM public.supplier_payments p WHERE id=ANY($1::uuid[]) ORDER BY id',[seedIds])).rows;
+  const allocations=(await db.query('SELECT to_jsonb(a) AS allocation FROM public.supplier_payment_allocations a WHERE supplier_payment_id=ANY($1::uuid[]) ORDER BY id',[seedIds])).rows;
+  return {payments,allocations};
+ }
  async function revision(branch=ids.branchA){
   return Number((await db.query<{revision:string}>('SELECT revision FROM private.qa_procurement_revision WHERE branch_id=$1',[branch])).rows[0].revision);
  }
@@ -169,7 +175,7 @@ describe.skipIf(!local)('QA actual procurement order and receiving source-first 
  });
  it('cash order final receiving uses canonical stored settlement; draft does not alter stock',async ctx=>{
   if(!available)return ctx.skip();
-  const base=await stock();
+  const base=await stock(),seedHistory=await seededPaymentHistory();
   await db.query('SAVEPOINT qa_procurement_cash');
   try{
    const created=await create('cash','QA cash receiving',false);expect(created.success).toBe(true);
@@ -181,6 +187,7 @@ describe.skipIf(!local)('QA actual procurement order and receiving source-first 
    expect(received,'cash PO receipt result: '+JSON.stringify(received)).toMatchObject({success:true,status:'completed'});
    expect(Number((await source(id)).paid_amount)).toBe(40);
    expect(await stock()).toEqual([base[0]+4,base[1]]);expect(await revision()).toBe(4);
+   expect(await seededPaymentHistory()).toEqual(seedHistory);
   }finally{await db.query('ROLLBACK TO SAVEPOINT qa_procurement_cash');await db.query('RELEASE SAVEPOINT qa_procurement_cash');}
  });
  it('ordinary downstream receipt failure leaves revision, order, stock and receipts unchanged',async ctx=>{
