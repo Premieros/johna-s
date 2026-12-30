@@ -16,7 +16,7 @@ vi.mock('@/hooks/usePaginatedRows', () => ({ usePaginatedRows: () => ({ rows: []
 vi.mock('@/features/trade/services/dayClosingReport', () => ({ fetchDayClosingReportServer: mocks.dayReport, buildA4DayClosingReportHtml: mocks.dayHtml }));
 vi.mock('@/features/accounting/services/paymentOpenInvoices', () => ({ fetchOpenSupplierPurchases: mocks.invoices, fetchOpenCustomerInvoices: mocks.invoices }));
 import { PaymentsPage } from '@/features/accounting/pages/PaymentsPage';
-import { TreasuryPage } from '@/features/accounting/pages/TreasuryPage';
+import { TreasuryPage, safeTreasuryCalculatedValue } from '@/features/accounting/pages/TreasuryPage';
 const party = { supplier_id: 'supplier', name: 'Supplier', open_amount: 5900, bucket_0_30: 5900, bucket_31_60: 0, bucket_61_90: 0, bucket_90_plus: 0 };
 const source = { id: 'cash', branch_id: 'smouha', account_name: 'Branch Cash', branch_name: 'Smouha', kind: 'branch_cash', scope: 'branch', account_type: 'cash', balance: 10000 };
 function app(page: 'payments' | 'treasury' | 'ar' = 'payments') { return <MemoryRouter initialEntries={[page === 'ar' ? '/payments?tab=ar' : '/payments?tab=ap']}>{page !== 'treasury' ? <PaymentsPage /> : <TreasuryPage />}</MemoryRouter>; }
@@ -152,6 +152,8 @@ describe('finance payment root regressions', () => {
     ],totals:{count:3,movement_count:2,first_day:'2026-12-27',last_day:'2026-12-29',gross_sales:3000.12,net_sales:2900.42,cash_sales:1900.23,expenses:null,cash_expenses:400.13,cash_purchases:100.01,cash_after_outflows:1400.09,card:1000.19,cash_transfer_effect:-500.09,bank_transfer_effect:-10,cash:900,bank:990.19}},error:null});
     render(app('treasury'));
     const total=within(await screen.findByTestId('treasury-all-source-category-totals'));
+    expect(screen.getByTestId('treasury-four-summary-cards').querySelectorAll(':scope > div')).toHaveLength(4);
+    expect(within(screen.getByTestId('treasury-saved-line-items')).getByText('Cash expenses')).toBeTruthy();
     expect(within(screen.getByTestId('treasury-all-total-cash_sales')).getByText('1,900.23 EGP')).toBeTruthy();
     expect(within(screen.getByTestId('treasury-all-total-expenses')).getByText('—')).toBeTruthy();
     expect(within(screen.getByTestId('treasury-all-total-cash_expenses')).getByText('400.13 EGP')).toBeTruthy();
@@ -213,7 +215,9 @@ describe('finance payment root regressions', () => {
     const panel=within(screen.getByTestId('treasury-day-close-reconciliation-panel'));
     await panel.findAllByText(/Prior period handover; excluded from closing balance/);
     expect(panel.getByRole('status')).toHaveTextContent(/not actual cash/);
-    expect(panel.getAllByText('Unverified').length).toBeGreaterThan(0);
+    const defaultBody=within(panel.getByRole('table').querySelector('tbody')!);
+    expect(defaultBody.queryByText('Unverified')).toBeNull();
+    expect(defaultBody.getAllByLabelText('Unverified').length).toBeGreaterThan(0);
     expect(panel.getAllByText(/21,000/).length).toBeGreaterThan(0);
     expect(panel.getAllByText(/135,000/).length).toBeGreaterThan(0);
     expect(panel.queryByText(/-19,700/)).toBeNull();
@@ -262,13 +266,13 @@ describe('finance payment root regressions', () => {
     const mislabeled=body.getByText('Recorded window precedes the business date');
     expect(mislabeled).toBeInTheDocument();
     expect(panel.getAllByText('Recorded window precedes the business date').some(node=>!node.closest('tr'))).toBe(true);
-    expect(panel.getAllByText('Unverified').length).toBeGreaterThan(0);
+    expect(panel.getAllByText(/Unverified calculated result/).length).toBeGreaterThan(0);
     expect(panel.getByRole('status')).toHaveTextContent(/Original amounts and transfers are unchanged/);
     const validRow=body.getByText('2026-01-01',{exact:true}).closest('tr')!;
     expect(within(validRow).queryByText('Unverified')).toBeNull();
     expect(within(validRow).getAllByText('-30 EGP',{exact:true}).length).toBeGreaterThan(0);
     const badRow=prestart.closest('tr')!;
-    expect(within(badRow).getAllByText('Unverified').length).toBeGreaterThan(0);
+    expect(within(badRow).getAllByText(/Unverified calculated result/).length).toBeGreaterThan(0);
     const mislabeledRow=mislabeled.closest('tr')!;
     expect(within(mislabeledRow).getByText('77 EGP',{exact:true})).toBeInTheDocument();
     expect(within(mislabeledRow).getByText('Unverified calculated result: 47 EGP',{exact:true})).toBeInTheDocument();
@@ -287,6 +291,12 @@ describe('finance payment root regressions', () => {
     popup.mockRestore();
     expect(mocks.transfer).not.toHaveBeenCalled();
   });
+  it('filter/export calculated value stays non-numeric for a disputed amount and preserves a valid negative',()=>{
+    expect(safeTreasuryCalculatedValue(-30,false,false)).toBe(-30);
+    expect(safeTreasuryCalculatedValue(-30,true,false)).toBe('Unverified');
+    expect(safeTreasuryCalculatedValue(47,false,true)).toBe('Unverified');
+    expect(safeTreasuryCalculatedValue(null,false,false)).toBe('Unavailable');
+  });
   it('uses one Arabic reconciliation notice and reveals uncertain calculations only deliberately', async () => {
     mocks.lang='ar';
     mocks.denied.add('accounts.manage'); mocks.denied.add('accounting.treasury.transfer');
@@ -297,12 +307,17 @@ describe('finance payment root regressions', () => {
     const panel=within(screen.getByTestId('treasury-day-close-reconciliation-panel'));
     const toggle=await panel.findByRole('button',{name:'عرض تفاصيل المطابقة'});
     expect(panel.getAllByRole('status')).toHaveLength(1);
-    expect(panel.getAllByText('غير مؤكد').length).toBeGreaterThan(0);
+    const defaultTable=within(panel.getByRole('table'));
+    expect(defaultTable.queryByRole('columnheader',{name:/رصيد آخر \(كاش\)/})).toBeNull();
+    expect(defaultTable.queryByRole('columnheader',{name:/فيزا \+ حركات البنك/})).toBeNull();
+    expect(within(panel.getByRole('table').querySelector('tbody')!).queryByText('غير مؤكد')).toBeNull();
+    expect(defaultTable.getByRole('columnheader',{name:/رصيد أول \(كاش\)/})).toBeTruthy();
     expect(panel.queryByText(/ناتج الحساب غير المؤكد/)).toBeNull();
     expect(panel.queryByText(/-68495\.5/)).toBeNull();
     expect(panel.getAllByText('صافي الكاش').length).toBeGreaterThan(0);
     expect(panel.getAllByText('صافي الفيزا').length).toBeGreaterThan(0);
     fireEvent.click(toggle);
+    expect(within(panel.getByRole('table')).getByRole('columnheader',{name:/رصيد آخر \(كاش\)/})).toBeTruthy();
     expect(panel.getAllByText(/ناتج الحساب غير المؤكد/).length).toBeGreaterThan(0);
     fireEvent.click(panel.getByRole('button',{name:'إخفاء تفاصيل المطابقة'}));
     expect(panel.queryByText(/ناتج الحساب غير المؤكد/)).toBeNull();
