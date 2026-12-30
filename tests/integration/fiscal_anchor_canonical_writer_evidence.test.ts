@@ -93,4 +93,60 @@ describe.skipIf(!local)('future fiscal/cash boundary canonical writer evidence, 
    VALUES($1,$2,$3,$4,$5,100,0,0,100,0,10,'credit','completed')`,[sale,'QA-ANCHOR-'+sale,ids.custA,ids.branchA,ids.whA]);
   await observe(()=>rpc("SELECT public.receive_payment($1,$2,25,'cash',$3,$4) result",[ids.custA,ids.branchA,sale,notes],ids.users.branch_manager),['sales','receipts']);
  });
+ it('native independent session waits through real canonical writer inside a prospective scoped guard; rollback releases it',async ctx=>{
+  if(!authorized)return ctx.skip();
+  // Test-only external guard wrapper: not a claim that these RPCs already
+  // acquire a shared guard themselves. All actual fixture work is rolled back.
+  // A fresh synthetic key prevents contention with real application namespaces.
+  const waiter=openDb(url!),observer=openDb(url!);
+  await waiter.connect();await observer.connect();
+  const writers:Array<{name:string;act:()=>Promise<unknown>}>= [
+    {name:'deposit',act:()=>rpc('SELECT public.process_treasury_deposit($1,$2,10,$3) result',[ids.branchA,cash,notes])},
+    {name:'transfer',act:()=>rpc('SELECT public.process_treasury_transfer_v2($1,$2,5,$3) result',[cash,ids.treasuryBankA,notes])},
+    {name:'cash expense',act:()=>rpc("SELECT public.post_shift_expense($1,$2,$3,'supplies','QA guard expense',10,'cash',$4,$5,$6::date,$7) result",[randomUUID(),ids.branchA,ids.shiftA,expenseAccount,cash,day,notes])},
+    {name:'collection',act:async()=>{
+      const sale=randomUUID();
+      await client.query(`INSERT INTO public.sales(id,invoice_number,customer_id,branch_id,warehouse_id,subtotal,discount_amount,tax_amount,total,paid_amount,refunded_amount,payment_method,status)
+       VALUES($1,$2,$3,$4,$5,100,0,0,100,0,10,'credit','completed')`,[sale,'QA-ANCHOR-GUARD-'+sale,ids.custA,ids.branchA,ids.whA]);
+      return rpc("SELECT public.receive_payment($1,$2,25,'cash',$3,$4) result",[ids.custA,ids.branchA,sale,notes],ids.users.branch_manager);
+    }},
+  ];
+  try{
+   const pid=(await waiter.query<{pid:number}>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+   for(const writer of writers){
+    const nonce=randomUUID();
+    const sameScope='qa-anchor:'+nonce+':'+ids.branchA,otherScope='qa-anchor:'+nonce+':'+ids.branchB;
+    const before=await capture(client,ids.branchA);
+    await client.query('SAVEPOINT qa_anchor_guarded_writer');
+    await waiter.query('BEGIN');
+    let waiting:Promise<{ok:boolean;error?:unknown}>|null=null;
+    let released=false;
+    try{
+     await waiter.query("SET LOCAL lock_timeout='5s'");
+     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[sameScope]);
+     await writer.act();
+     waiting=waiter.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[sameScope])
+      .then(()=>({ok:true})).catch(error=>({ok:false,error}));
+     let blocked=false;
+     for(let i=0;i<40;i++){
+      const state=await observer.query<{waiting:boolean}>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND wait_event_type='Lock') AS waiting",[pid]);
+      if(state.rows[0].waiting){blocked=true;break;}
+      await new Promise(resolve=>setTimeout(resolve,25));
+     }
+     expect(blocked,writer.name+' must hold prospective scope guard until the writer transaction resolves').toBe(true);
+     const unrelated=await observer.query<{available:boolean}>('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS available',[otherScope]);
+     expect(unrelated.rows[0].available,writer.name+' must not block independent branch scope').toBe(true);
+     await client.query('ROLLBACK TO SAVEPOINT qa_anchor_guarded_writer');
+     released=true;
+     expect(await waiting).toMatchObject({ok:true});
+     expect(await capture(client,ids.branchA),writer.name+' must leave no source mutation after rollback').toEqual(before);
+    }finally{
+     if(!released)await client.query('ROLLBACK TO SAVEPOINT qa_anchor_guarded_writer').catch(()=>{});
+     if(waiting)await waiting;
+     await waiter.query('ROLLBACK').catch(()=>{});
+     await client.query('RELEASE SAVEPOINT qa_anchor_guarded_writer').catch(()=>{});
+    }
+   }
+  }finally{await waiter.end();await observer.end();}
+ },30000);
 });
