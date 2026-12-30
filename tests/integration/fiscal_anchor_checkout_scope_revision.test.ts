@@ -1,0 +1,202 @@
+/**
+ * Actual normal/split idempotent checkout wrappers, scope-first native QA only.
+ * Underlying sale functions and all existing permission/stock/payment rules
+ * remain unchanged. Temporary definitions and synthetic fixtures roll back.
+ */
+import {randomUUID} from 'node:crypto';
+import {afterAll,beforeAll,describe,expect,it} from 'vitest';
+import type pg from 'pg';
+import {getDbUrl,openDb} from './db';
+import {canImpersonate,runAsPersist,seedRlsFixture,type RlsIds} from './rls';
+import {attachRawComponentToUnit} from './componentTestFixtures';
+
+const url=getDbUrl();
+const local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname);
+const scope=(branch:string)=>'qa-source-first-checkout:'+branch;
+type Result={success?:boolean;idempotent_replay?:boolean;sale_id?:string;invoice_number?:string;error?:string;split?:boolean};
+
+describe.skipIf(!local)('QA actual normal and split checkout scope-first revisions, never installed',()=>{
+ let db:pg.Client,ids:RlsIds,available=false;
+ const product=randomUUID(),unit=randomUUID();
+ beforeAll(async()=>{
+  db=openDb(url!);await db.connect();await db.query('BEGIN');
+  ids=await seedRlsFixture(db);available=await canImpersonate(db);if(!available)return;
+  await db.query('UPDATE public.warehouses SET is_default=(id=$1::uuid) WHERE branch_id=$2',[ids.whA,ids.branchA]);
+  await db.query('INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active) VALUES($1,$2,$3,10,20,true)',[product,'QA checkout product',ids.branchA]);
+  await db.query("INSERT INTO public.inventory_units(id,code,name,unit_type,branch_id,cost_price,sale_price,is_active) VALUES($1,$2,'QA checkout unit','ready',$3,10,20,true)",[unit,'QA-CHECKOUT-'+unit,ids.branchA]);
+  await db.query('INSERT INTO public.product_unit_links(product_id,unit_id,quantity) VALUES($1,$2,1)',[product,unit]);
+  await db.query('INSERT INTO public.inventory_unit_batches(unit_id,branch_id,warehouse_id,quantity,unit_cost) VALUES($1,$2,$3,10,10)',[unit,ids.branchA,ids.whA]);
+  await attachRawComponentToUnit(db,unit,ids.branchA,ids.whA,10,10);
+  await db.query('UPDATE public.settings SET tax_enabled=false,tax_rate=0');
+  // An original historical close must remain untouched by new checkout.
+  await db.query(`INSERT INTO public.daily_closes(branch_id,business_date,status,closed_at,report_snapshot)
+   VALUES($1,CURRENT_DATE-7,'closed',now()-interval '7 days',jsonb_build_object('sentinel','QA original close'))`,[ids.branchA]);
+  await db.query(`
+   CREATE TABLE private.qa_checkout_revision(branch_id uuid PRIMARY KEY,revision bigint NOT NULL DEFAULT 0);
+   REVOKE ALL ON TABLE private.qa_checkout_revision FROM PUBLIC,anon,authenticated,service_role;
+   CREATE FUNCTION private.qa_checkout_lock(p_branch uuid) RETURNS void LANGUAGE plpgsql SET search_path=pg_catalog AS $q$
+   BEGIN
+     PERFORM pg_advisory_xact_lock(hashtextextended('qa-source-first-checkout:'||p_branch::text,0));
+     PERFORM 1 FROM private.qa_checkout_revision WHERE branch_id=p_branch FOR UPDATE;
+     IF NOT FOUND THEN RAISE EXCEPTION 'QA_CHECKOUT_SCOPE_NOT_INITIALIZED'; END IF;
+   END;$q$;
+   CREATE FUNCTION private.qa_checkout_touch(p_branch uuid) RETURNS void LANGUAGE plpgsql SET search_path=pg_catalog AS $q$
+   BEGIN
+     UPDATE private.qa_checkout_revision SET revision=revision+1 WHERE branch_id=p_branch;
+     IF NOT FOUND THEN RAISE EXCEPTION 'QA_CHECKOUT_SCOPE_NOT_INITIALIZED'; END IF;
+   END;$q$;
+   REVOKE ALL ON FUNCTION private.qa_checkout_lock(uuid),private.qa_checkout_touch(uuid) FROM PUBLIC,anon,authenticated,service_role;
+  `);
+  await db.query('INSERT INTO private.qa_checkout_revision(branch_id) VALUES($1),($2)',[ids.branchA,ids.branchB]);
+  const specs=[
+   {signature:'public.process_sale_idempotent(text,text,uuid,uuid,uuid,uuid,numeric,numeric,text,numeric,numeric,numeric,numeric,text,text,jsonb,uuid,text,uuid,uuid,integer)',kind:'normal'},
+   {signature:'public.process_sale_split_idempotent(text,text,uuid,uuid,uuid,uuid,numeric,numeric,text,numeric,numeric,numeric,jsonb,text,jsonb,uuid,text,uuid,uuid,integer)',kind:'split'}
+  ];
+  const lock="PERFORM pg_advisory_xact_lock(\n    hashtextextended('pos-sale:'||p_branch_id::text||':'||v_key,0)\n  );";
+  for(const spec of specs){
+   const def=(await db.query<{definition:string}>('SELECT pg_get_functiondef($1::regprocedure) AS definition',[spec.signature])).rows[0].definition;
+   const inserted="p_branch_id,v_key,'"+spec.kind+"',v_request_hash,v_sale_id,v_result,v_uid\n    );";
+   expect(def.split(lock).length,spec.kind+' scope before logical operation lock').toBe(2);
+   expect(def.split(inserted).length,spec.kind+' durable receipt marker').toBe(2);
+   expect(def.indexOf(lock)).toBeGreaterThan(def.indexOf("'pos.payment.take'"));
+   expect(def.indexOf(lock)).toBeLessThan(def.indexOf(inserted));
+   await db.query(def.replace(lock,'PERFORM private.qa_checkout_lock(p_branch_id);\n  '+lock).replace(inserted,inserted+'\n    PERFORM private.qa_checkout_touch(p_branch_id);'));
+  }
+ },30000);
+ afterAll(async()=>{if(db){await db.query('ROLLBACK').catch(()=>{});await db.end();}});
+ async function checkout(key:string,invoice:string,split=false,paid=20){
+  const items=JSON.stringify([{product_id:product,unit_name:'piece',quantity:1,unit_price:20,discount_amount:0,bonus_quantity:0,total:20}]);
+  const tender=split?JSON.stringify([{payment_method:'cash',amount:5},{payment_method:'card',amount:paid-5}]):paid;
+  const fn=split?'process_sale_split_idempotent':'process_sale_idempotent';
+  const args=split?'p_payments := $6::jsonb':"p_paid_amount := $6::numeric,p_payment_method := 'cash'";
+  return runAsPersist(db,ids.users.cashier,`SELECT public.${fn}(
+    p_client_operation_key := $1,p_invoice_number := $2,p_branch_id := $3,p_warehouse_id := $4,
+    p_customer_id := NULL,p_salesperson_id := NULL,p_subtotal := 20,p_discount_amount := 0,
+    p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 20,
+    ${args},p_status := 'completed',p_items := $5::jsonb,p_shift_id := $7,
+    p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL
+  ) AS r`,[key,invoice,ids.branchA,ids.whA,items,tender,ids.shiftA]);
+ }
+ async function pay(key:string,invoice:string,split=false,paid=20){
+  const result=await checkout(key,invoice,split,paid);expect(result.error).toBeUndefined();return result.rows[0].r as Result;
+ }
+ async function revision(branch=ids.branchA){
+  return Number((await db.query<{revision:string}>('SELECT revision FROM private.qa_checkout_revision WHERE branch_id=$1',[branch])).rows[0].revision);
+ }
+ async function qty(){
+  return Number((await db.query<{qty:string}>('SELECT COALESCE(sum(quantity),0)::text AS qty FROM public.inventory_unit_batches WHERE unit_id=$1 AND branch_id=$2 AND warehouse_id=$3',[unit,ids.branchA,ids.whA])).rows[0].qty);
+ }
+ async function history(){
+  return (await db.query('SELECT id,report_snapshot,closed_at FROM public.daily_closes WHERE branch_id=$1 ORDER BY business_date,id',[ids.branchA])).rows;
+ }
+ async function paymentEvidence(id:string){
+  const sale=(await db.query('SELECT total::float8 AS total,paid_amount::float8 AS paid,payment_method FROM public.sales WHERE id=$1',[id])).rows;
+  const shift=(await db.query('SELECT payment_method,amount::float8 AS amount FROM public.shift_operations WHERE shift_id=$1 AND reference_type=\'sale\' AND reference_id=$2 ORDER BY payment_method',[ids.shiftA,id])).rows;
+  const journal=(await db.query<{n:number}>("SELECT count(*)::int AS n FROM public.journal_entries WHERE reference_type='sale' AND reference_id=$1",[id])).rows[0].n;
+  const payments=(await db.query('SELECT payment_method,amount::float8 AS amount FROM public.sale_payments WHERE sale_id=$1 ORDER BY payment_method',[id])).rows;
+  return {sale,shift,journal,payments};
+ }
+ async function operations(key:string,invoice:string){
+  return (await db.query<{sale:number;receipt:number}>(`SELECT
+   (SELECT count(*)::int FROM public.sales WHERE branch_id=$1 AND invoice_number=$3) AS sale,
+   (SELECT count(*)::int FROM private.pos_sale_idempotency WHERE branch_id=$1 AND operation_key=$2) AS receipt`,[ids.branchA,key,invoice])).rows[0];
+ }
+ it('actual normal and split payments persist one sale and stock issue per new operation; replay is unchanged',async ctx=>{
+  if(!available)return ctx.skip();
+  const base=await qty(),closed=await history();
+  await db.query('SAVEPOINT qa_checkout_success');
+  try{
+   const k1='normal:'+randomUUID(),n1='QA-N-'+randomUUID();
+   const first=await pay(k1,n1);expect(first,JSON.stringify(first)).toMatchObject({success:true,idempotent_replay:false});
+   const normal=await paymentEvidence(first.sale_id!);
+   expect(normal.sale).toEqual([{total:20,paid:20,payment_method:'cash'}]);expect(normal.shift).toEqual([{payment_method:'cash',amount:20}]);expect(normal.journal).toBe(1);
+   expect(await qty()).toBe(base-1);expect(await revision()).toBe(1);
+   expect(await pay(k1,'QA-RETRY-'+randomUUID())).toMatchObject({success:true,idempotent_replay:true,sale_id:first.sale_id,invoice_number:first.invoice_number});
+   expect(await paymentEvidence(first.sale_id!)).toEqual(normal);expect(await revision()).toBe(1);expect(await qty()).toBe(base-1);
+   const k2='split:'+randomUUID(),n2='QA-S-'+randomUUID();
+   const second=await pay(k2,n2,true);expect(second,JSON.stringify(second)).toMatchObject({success:true,idempotent_replay:false,split:true});
+   const split=await paymentEvidence(second.sale_id!);
+   expect(split.sale).toEqual([{total:20,paid:20,payment_method:'split'}]);
+   const tenders=[{payment_method:'card',amount:15},{payment_method:'cash',amount:5}];
+   expect(split.shift).toEqual(tenders);expect(split.payments).toEqual(tenders);expect(split.journal).toBe(1);
+   expect(await pay(k2,'QA-RETRY-'+randomUUID(),true)).toMatchObject({success:true,idempotent_replay:true,sale_id:second.sale_id});
+   expect(await paymentEvidence(second.sale_id!)).toEqual(split);
+   expect(await qty()).toBe(base-2);expect(await revision()).toBe(2);expect(await revision(ids.branchB)).toBe(0);expect(await history()).toEqual(closed);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT qa_checkout_success');await db.query('RELEASE SAVEPOINT qa_checkout_success');}
+  expect(await qty()).toBe(base);expect(await revision()).toBe(0);expect(await history()).toEqual(closed);
+ });
+ it('ordinary mismatched tender and a closed shift cannot create sale or advance revision',async ctx=>{
+  if(!available)return ctx.skip();
+  const base=await qty(),salesBefore=(await db.query('SELECT count(*)::int AS n FROM public.sales WHERE branch_id=$1',[ids.branchA])).rows[0].n;
+  await db.query('SAVEPOINT qa_checkout_invalid');
+  try{
+   const key='bad-split:'+randomUUID(),invoice='QA-BAD-'+randomUUID();
+   expect(await pay(key,invoice,true,19)).toMatchObject({success:false});
+   expect(await operations(key,invoice)).toEqual({sale:0,receipt:0});expect(await qty()).toBe(base);expect(await revision()).toBe(0);
+   await db.query("UPDATE public.shifts SET status='closed',closed_at=now() WHERE id=$1",[ids.shiftA]);
+   const key2='closed:'+randomUUID(),invoice2='QA-CLOSED-'+randomUUID();
+   expect(await pay(key2,invoice2)).toMatchObject({success:false});
+   expect(await operations(key2,invoice2)).toEqual({sale:0,receipt:0});expect(await qty()).toBe(base);expect(await revision()).toBe(0);
+   expect((await db.query('SELECT count(*)::int AS n FROM public.sales WHERE branch_id=$1',[ids.branchA])).rows[0].n).toBe(salesBefore);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT qa_checkout_invalid');await db.query('RELEASE SAVEPOINT qa_checkout_invalid');}
+ });
+ it('revision persistence fault rolls back actual payment, stock, durable operation receipt and revision',async ctx=>{
+  if(!available)return ctx.skip();
+  const base=await qty(),closed=await history();
+  await db.query('SAVEPOINT qa_checkout_fault');
+  try{
+   await db.query(`CREATE FUNCTION private.qa_checkout_revision_failure() RETURNS trigger LANGUAGE plpgsql AS $q$
+    BEGIN RAISE EXCEPTION 'QA_CHECKOUT_REVISION_WRITE_FAILED'; END;$q$;
+    CREATE TRIGGER qa_checkout_revision_failure BEFORE UPDATE ON private.qa_checkout_revision FOR EACH ROW EXECUTE FUNCTION private.qa_checkout_revision_failure();`);
+   const key='fault:'+randomUUID(),invoice='QA-FAULT-'+randomUUID();
+   const prior=(await db.query("SELECT count(*)::int AS n FROM public.shift_operations WHERE shift_id=$1",[ids.shiftA])).rows[0].n;
+   const journals=(await db.query("SELECT count(*)::int AS n FROM public.journal_entries WHERE branch_id=$1",[ids.branchA])).rows[0].n;
+   await db.query('SAVEPOINT qa_checkout_request');
+   const result=await checkout(key,invoice,true);
+   await db.query('ROLLBACK TO SAVEPOINT qa_checkout_request');await db.query('RELEASE SAVEPOINT qa_checkout_request');
+   expect(result.error).toContain('QA_CHECKOUT_REVISION_WRITE_FAILED');
+   expect(await operations(key,invoice)).toEqual({sale:0,receipt:0});
+   expect(await qty()).toBe(base);expect(await history()).toEqual(closed);expect(await revision()).toBe(0);
+   expect((await db.query("SELECT count(*)::int AS n FROM public.shift_operations WHERE shift_id=$1",[ids.shiftA])).rows[0].n).toBe(prior);
+   expect((await db.query("SELECT count(*)::int AS n FROM public.journal_entries WHERE branch_id=$1",[ids.branchA])).rows[0].n).toBe(journals);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT qa_checkout_fault');await db.query('RELEASE SAVEPOINT qa_checkout_fault');}
+ });
+ it('actual checkout waits behind held prospective scope, unrelated branch stays independent, payment rolls back with scope',async ctx=>{
+  if(!available)return ctx.skip();
+  const waiter=openDb(url!),observer=openDb(url!);await waiter.connect();await observer.connect();
+  const dbPid=(await db.query<{pid:number}>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+  const waiterPid=(await waiter.query<{pid:number}>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+  const base=await qty();const key='wait:'+randomUUID(),invoice='QA-WAIT-'+randomUUID();
+  async function waitForLock(pid:number){
+   for(let i=0;i<40;i++){
+    const state=await observer.query<{waiting:boolean}>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND wait_event_type='Lock') AS waiting",[pid]);
+    if(state.rows[0].waiting)return true;
+    await new Promise(resolve=>setTimeout(resolve,25));
+   }return false;
+  }
+  await db.query('SAVEPOINT qa_checkout_wait');await db.query("SET LOCAL lock_timeout='5s'");
+  await waiter.query('BEGIN');await waiter.query("SET LOCAL lock_timeout='5s'");
+  let writing:Promise<Result>|null=null,waiting:Promise<{ok:boolean;error?:unknown}>|null=null,released=false;
+  try{
+   await waiter.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[scope(ids.branchA)]);
+   writing=pay(key,invoice);void writing.catch(()=>{});
+   expect(await waitForLock(dbPid)).toBe(true);
+   expect((await observer.query<{available:boolean}>('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS available',[scope(ids.branchB)])).rows[0].available).toBe(true);
+   await waiter.query('ROLLBACK');
+   expect(await writing).toMatchObject({success:true,idempotent_replay:false});
+   expect(await revision()).toBe(1);expect(await qty()).toBe(base-1);
+   await waiter.query('BEGIN');await waiter.query("SET LOCAL lock_timeout='5s'");
+   waiting=waiter.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[scope(ids.branchA)]).then(()=>({ok:true})).catch(error=>({ok:false,error}));
+   expect(await waitForLock(waiterPid)).toBe(true);
+   await db.query('ROLLBACK TO SAVEPOINT qa_checkout_wait');released=true;
+   expect(await waiting).toMatchObject({ok:true});
+   expect(await revision()).toBe(0);expect(await qty()).toBe(base);expect(await operations(key,invoice)).toEqual({sale:0,receipt:0});
+  }finally{
+   if(writing&&!waiting){await waiter.query('ROLLBACK').catch(()=>{});await writing.catch(()=>{});}
+   if(!released)await db.query('ROLLBACK TO SAVEPOINT qa_checkout_wait').catch(()=>{});
+   if(waiting)await waiting;
+   await waiter.query('ROLLBACK').catch(()=>{});await db.query('RELEASE SAVEPOINT qa_checkout_wait').catch(()=>{});
+   await waiter.end();await observer.end();
+  }
+ },30000);
+});
