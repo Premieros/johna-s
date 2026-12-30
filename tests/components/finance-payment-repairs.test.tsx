@@ -120,19 +120,26 @@ describe('finance payment root regressions', () => {
     const prestartWarnings = await panel.findAllByText('Close saved before its recorded window started');
     expect(prestartWarnings.some(node=>node.closest('tr'))).toBe(true);
     expect(prestartWarnings.some(node=>!node.closest('tr'))).toBe(true);
-    const table=within(prestartWarnings.find(node=>node.closest('tr'))!.closest('table')!);
-    const prestart=table.getByText('Close saved before its recorded window started');
-    expect(table.getByText('Recorded window precedes the business date')).toBeInTheDocument();
+    // Filter menus in the table header also contain the exact raw date values.
+    // Inspect tbody only, then assert each source and movement on its own row.
+    const body=within(prestartWarnings.find(node=>node.closest('tbody'))!.closest('tbody')!);
+    const prestart=body.getByText('Close saved before its recorded window started');
+    const mislabeled=body.getByText('Recorded window precedes the business date');
+    expect(mislabeled).toBeInTheDocument();
     expect(panel.getAllByText('Recorded window precedes the business date').some(node=>!node.closest('tr'))).toBe(true);
     expect(panel.getAllByText('Unverified - needs reconciliation').length).toBeGreaterThan(0);
     expect(panel.getByText(/Original amounts and transfers are unchanged/)).toBeInTheDocument();
-    const validRow=table.getByText('2026-01-01',{exact:true}).closest('tr')!;
+    const validRow=body.getByText('2026-01-01',{exact:true}).closest('tr')!;
     expect(within(validRow).queryByText('Unverified - needs reconciliation')).toBeNull();
-    expect(within(validRow).getAllByText(/-30/).length).toBeGreaterThan(0);
+    expect(within(validRow).getAllByText('-30 EGP',{exact:true}).length).toBeGreaterThan(0);
     const badRow=prestart.closest('tr')!;
     expect(within(badRow).getAllByText('Unverified - needs reconciliation').length).toBeGreaterThan(0);
-    expect(panel.getAllByText(/Transfer.*20/).length).toBeGreaterThan(0);
-    expect(table.getByText(/QA-WINDOW-CURRENT/)).toBeInTheDocument();
+    const mislabeledRow=mislabeled.closest('tr')!;
+    expect(within(mislabeledRow).getByText('77 EGP',{exact:true})).toBeInTheDocument();
+    expect(within(mislabeledRow).getByText('Calculated result: 47 EGP',{exact:true})).toBeInTheDocument();
+    const transferRow=body.getByText(/QA-WINDOW-CURRENT/).closest('tr')!;
+    expect(within(transferRow).getByText('Transfer 20 EGP',{exact:true})).toBeInTheDocument();
+    expect(within(transferRow).getByText('Calculated result: 27 EGP',{exact:true})).toBeInTheDocument();
     expect(mocks.dayReport).not.toHaveBeenCalled();
     mocks.dayReport.mockResolvedValue({snapshot:true,dailyCloseStatus:'closed',branchId:'smouha',businessDate:'2026-01-02',cashAfterOutflows:0,paymentMethods:[{method:'card',salesTotal:0}]});
     mocks.dayHtml.mockReturnValue('<html>saved report</html>');
