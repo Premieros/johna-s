@@ -63,6 +63,114 @@ describe('finance payment root regressions', () => {
     expect(screen.queryByRole('button',{name:'deposit'})).toBeNull();expect(screen.queryByRole('button',{name:'withdrawal'})).toBeNull();expect(screen.queryByRole('button',{name:'transfer'})).toBeNull();
     expect(mocks.transfer).not.toHaveBeenCalled();
   });
+  it('shows selected branch recorded account balances from the same picker load, not main or sibling accounts', async () => {
+    mocks.sources.mockResolvedValue({data:[
+      {...source,balance:12345.67},
+      {...source,id:'branch-bank',kind:'bank',account_type:'bank',account_name:'Branch Bank',balance:-42.50},
+      {...source,id:'sibling',branch_id:'cleopatra',branch_name:'Cleopatra',balance:987654},
+      {...source,id:'main-cash',scope:'organization',kind:'main_cash',account_name:'Main',balance:22222},
+      {...source,id:'main-bank',scope:'organization',kind:'bank',account_type:'bank',account_name:'Main',balance:33333},
+    ],error:null});
+    render(app('treasury'));
+    const header=within(screen.getByTestId('treasury-recorded-branch-balances'));
+    const cash=within(await screen.findByTestId('treasury-recorded-cash'));
+    const bank=within(screen.getByTestId('treasury-recorded-bank'));
+    expect(cash.getByText(/12,345.67/)).toBeTruthy();
+    expect(bank.getByText(/42.50/).textContent).toMatch(/-/);
+    expect(bank.getByText(/42.50/).className).toContain('text-ui-danger');
+    expect(header.queryByText(/987,654|22,222|33,333/)).toBeNull();
+    expect(header.getByText(/not physical cash or a closing-derived amount/)).toBeTruthy();
+    expect(mocks.sources).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button',{name:'transfer'}));
+    const picker=within(screen.getByRole('dialog')).getByLabelText('fromAccount') as HTMLSelectElement;
+    expect(Array.from(picker.options).find(o=>o.value==='cash')?.textContent).toContain(cash.getByText(/12,345.67/).textContent);
+    expect(Array.from(picker.options).find(o=>o.value==='branch-bank')?.textContent).toContain(bank.getByText(/42.50/).textContent);
+    expect(Array.from(picker.options).find(o=>o.value==='main-cash')?.textContent).toContain('Main Treasury - Cash');
+    expect(Array.from(picker.options).find(o=>o.value==='main-bank')?.textContent).toContain('Main Treasury - Bank');
+    expect(mocks.sources).toHaveBeenCalledTimes(1);
+    expect(mocks.transfer).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'cancel'}));
+    fireEvent.click(screen.getByRole('button',{name:'Main Treasury'}));
+    expect(screen.queryByTestId('treasury-recorded-branch-balances')).toBeNull();
+    const main=within(screen.getByTestId('treasury-balances-panel'));
+    expect(main.getAllByText(/22,222/).length).toBeGreaterThan(0);
+    expect(main.getAllByText(/33,333/).length).toBeGreaterThan(0);
+    expect(main.queryByText(/12,345|987,654/)).toBeNull();
+    expect(mocks.sources).toHaveBeenCalledTimes(1);
+  });
+  it('clears stale branch balances on switch and never substitutes zero for unavailable or failed reads', async () => {
+    let resolveNext: (value:unknown)=>void=()=>{};
+    mocks.sources.mockResolvedValueOnce({data:[{...source,balance:12345}],error:null});
+    mocks.sources.mockImplementationOnce(()=>new Promise(resolve=>{resolveNext=resolve;}));
+    const view=render(app('treasury'));
+    await within(screen.getByTestId('treasury-recorded-branch-balances')).findByText(/12,345/);
+    mocks.branch='cleopatra';view.rerender(app('treasury'));
+    const header=within(screen.getByTestId('treasury-recorded-branch-balances'));
+    expect(header.queryByText(/12,345/)).toBeNull();
+    expect(header.getByText(/Loading recorded balance/)).toBeTruthy();
+    await act(async()=>{resolveNext({data:[{...source,branch_id:'cleopatra',branch_name:'Cleopatra',balance:null}],error:null});});
+    const cash=within(await screen.findByTestId('treasury-recorded-cash'));
+    expect(cash.getByText('Unavailable')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-recorded-bank')).getByText('Unavailable')).toBeTruthy();
+    expect(header.queryByText(/12,345|0.00/)).toBeNull();
+    mocks.sources.mockResolvedValueOnce({data:null,error:new Error('QA unavailable')});
+    fireEvent.click(header.getByRole('button',{name:'Refresh recorded balance'}));
+    await header.findByText(/Recorded balance unavailable/);
+    expect(header.queryByText(/12,345|0.00/)).toBeNull();
+    expect(mocks.sources).toHaveBeenCalledTimes(3);
+    expect(mocks.closes).toHaveBeenCalledTimes(2);
+    expect(mocks.transfer).not.toHaveBeenCalled();
+  });
+  it('shows pre-filter retrieved column subtotals and first/last balances without inventing missing amounts', async () => {
+    mocks.sources.mockResolvedValue({data:[{...source,balance:800}],error:null});
+    mocks.closes.mockResolvedValue({data:{success:true,branch_id:'smouha',rows:[
+      {id:'latest',kind:'transfer',business_date:'2026-12-28',closed_at:'2026-12-29T01:00:00Z',transfer_amount:200,from_scope:'branch',to_scope:'main',from_type:'cash',to_type:'cash',cash_effect:-200,bank_effect:0,cash_opening:1100,cash_closing:900,effect_verified:true},
+      {id:'close2',kind:'close',business_date:'2026-12-28',daily_close_id:'close2',closed_at:'2026-12-29T00:30:00Z',net_sales:650,cash_purchases:50,cash_expenses:null,cash_after_outflows:400,card:200,cash_opening:700,cash_closing:1100},
+      {id:'close1',kind:'close',business_date:'2026-12-27',daily_close_id:'close1',closed_at:'2026-12-28T00:30:00Z',net_sales:500,cash_purchases:100,cash_expenses:50,cash_after_outflows:300,card:50,cash_opening:400,cash_closing:700}
+    ],totals:{count:3,movement_count:2,first_day:'2026-12-26',last_day:'2026-12-28',cash:900,card:250,bank:250}},error:null});
+    render(app('treasury'));
+    const summary=within(await screen.findByTestId('treasury-loaded-column-totals'));
+    expect(summary.getByText(/3 \/ 5/)).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-subtotal-net_sales')).getByText('1,150.00 EGP')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-subtotal-cash_purchases')).getByText('150.00 EGP')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-subtotal-cash_expenses')).getByText('Unavailable')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-subtotal-cash_after_outflows')).getByText('700.00 EGP')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-subtotal-card')).getByText('250.00 EGP')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-subtotal-cash_effect')).getByText('-200.00 EGP')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-subtotal-bank_effect')).getByText('0.00 EGP')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-subtotal-net-cash-movement')).getByText('500.00 EGP')).toBeTruthy();
+    expect(summary.getByText('First retrieved calculated opening cash').parentElement?.textContent).toContain('400.00 EGP');
+    expect(summary.getByText('Last retrieved calculated closing cash').parentElement?.textContent).toContain('900.00 EGP');
+    await waitFor(()=>expect(screen.getByTestId('treasury-cash-source-difference').textContent).toContain('-100.00 EGP'));
+    expect(screen.getByTestId('treasury-cash-source-difference').textContent).toContain('not an opening or adjustment');
+    expect(mocks.sources).toHaveBeenCalledTimes(1);expect(mocks.closes).toHaveBeenCalledTimes(1);expect(mocks.transfer).not.toHaveBeenCalled();
+  });
+  it('prefers all-source saved category totals and preserves report provenance with a partial retrieved page', async () => {
+    mocks.sources.mockResolvedValue({data:[{...source,balance:800}],error:null});
+    mocks.closes.mockResolvedValue({data:{success:true,branch_id:'smouha',rows:[
+      {id:'final',kind:'close',daily_close_id:'final',business_date:'2026-12-29',closed_at:'2026-12-30T01:00:00Z',gross_sales:1234.56,net_sales:1200.01,cash_sales:700.23,expenses:100.12,cash_expenses:80.12,cash_purchases:20.01,cash_after_outflows:600.10,card:499.78,cash_opening:100,cash_closing:700.10,bank_closing:499.78}
+    ],totals:{count:3,movement_count:2,first_day:'2026-12-27',last_day:'2026-12-29',gross_sales:3000.12,net_sales:2900.42,cash_sales:1900.23,expenses:null,cash_expenses:400.13,cash_purchases:100.01,cash_after_outflows:1400.09,card:1000.19,cash_transfer_effect:-500.09,bank_transfer_effect:-10,cash:900,bank:990.19}},error:null});
+    render(app('treasury'));
+    const total=within(await screen.findByTestId('treasury-all-source-category-totals'));
+    expect(within(screen.getByTestId('treasury-all-total-cash_sales')).getByText('1,900.23 EGP')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-all-total-expenses')).getByText('—')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-all-total-cash_expenses')).getByText('400.13 EGP')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-all-total-cash_after_outflows')).getByText('1,400.09 EGP')).toBeTruthy();
+    expect(within(screen.getByTestId('treasury-all-total-cash')).getByText('900.00 EGP')).toBeTruthy();
+    expect(total.queryByText('700.23 EGP')).toBeNull();
+    expect(screen.queryByTestId('treasury-loaded-column-totals')).toBeNull();
+    const panel=within(screen.getByTestId('treasury-day-close-reconciliation-panel'));
+    expect(panel.getAllByText('700.23 EGP',{exact:true}).length).toBeGreaterThan(0);
+    mocks.dayReport.mockResolvedValue({snapshot:true,dailyCloseStatus:'closed',branchId:'smouha',businessDate:'2026-12-29',cashAfterOutflows:600.10,paymentMethods:[{method:'card',salesTotal:499.78}]});
+    mocks.dayHtml.mockReturnValue('<html>saved report</html>');
+    const popup=vi.spyOn(window,'open').mockReturnValue({document:{write:vi.fn(),close:vi.fn()}} as unknown as Window);
+    const reportButtons=panel.getAllByRole('button',{name:'Report'});
+    expect(reportButtons.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(reportButtons[0]);
+    await waitFor(()=>expect(mocks.dayReport).toHaveBeenCalledWith('smouha','2026-12-29','final'));
+    await waitFor(()=>expect(popup).toHaveBeenCalledTimes(1));popup.mockRestore();
+    expect(mocks.sources).toHaveBeenCalledTimes(1);expect(mocks.closes).toHaveBeenCalledTimes(1);expect(mocks.transfer).not.toHaveBeenCalled();
+  });
   it('uses final closing amounts and carry, not the actual treasury balance, in the branch table', async () => {
     mocks.closes.mockResolvedValue({data:{success:true,branch_id:'smouha',rows:[
       {id:'final',kind:'close',daily_close_id:'final',business_date:'2026-12-27',closed_at:'2026-12-28T01:00:00Z',net_sales:1700,cash_purchases:300,cash_expenses:100,cash_after_outflows:1000,card:300,cash_opening:11000,cash_closing:12000,bank_closing:300},
@@ -76,7 +184,13 @@ describe('finance payment root regressions', () => {
     expect(panel.getAllByText('Net cash').length).toBeGreaterThan(0);
     expect(panel.getAllByText('Net card').length).toBeGreaterThan(0);
     expect(panel.getAllByText(/12,000/).length).toBeGreaterThan(0);
-    expect(panel.queryByText(/10,000/)).toBeNull();
+    // Recorded account balance and the diagnostic difference are labelled separately;
+    // the original closing table must still not treat either as a closing amount.
+    expect(within(panel.getByRole('table')).queryByText(/10,000/)).toBeNull();
+    const diagnostic=await screen.findByTestId('treasury-cash-source-difference');
+    expect(diagnostic).toHaveTextContent(/not an opening or adjustment/);
+    expect(diagnostic).toHaveTextContent('10,000.00 EGP');
+    expect(within(screen.getByTestId('treasury-recorded-branch-balances')).getByText('10,000.00 EGP')).toBeTruthy();
     expect(screen.queryByTestId('treasury-balances-panel')).toBeNull();
     expect(panel.getAllByText(/Transfer.*12,000/).length).toBeGreaterThan(0);
     mocks.dayReport.mockResolvedValue({snapshot:true,dailyCloseStatus:'closed',branchId:'smouha',businessDate:'2026-12-27',cashAfterOutflows:1000,paymentMethods:[{method:'card',salesTotal:300}]});
