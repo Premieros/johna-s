@@ -1,7 +1,7 @@
 import { loadClosingProducts } from './closingProducts';
 import type { ShiftClosingSummary } from './shiftClosingReport';
 import { supabase, costing as costingApi, accounting as accountingApi } from '@/api';
-import { escapeHtml, formatCurrency, formatDateTime } from '@/lib/format';
+import { escapeHtml, formatCurrency, formatDateTime, formatFinancialCurrency } from '@/lib/format';
 import type { Language } from '@/lib/types';
 
 export interface DayClosingReport {
@@ -33,6 +33,8 @@ export interface DayClosingReport {
   invoiceCount: number;
   shiftCount: number;
   paymentMethods: Array<{ method: string; invoiceCount: number; salesTotal: number }>;
+  /** Exact payment fields from the existing report response; missing is not zero. */
+  recordedPaymentMethods?: Array<{ method: string; invoiceCount: number | null; salesTotal: number | null }> | null;
   shifts: Array<{
     shiftId: string; cashierId: string; cashierName: string; openedAt: string; closedAt: string | null;
     openingAmount: number; expectedAmount: number; actualAmount: number; difference: number; status: string;
@@ -66,6 +68,32 @@ export interface DayClosingReport {
 
 const n = (v: unknown) => Number(v || 0);
 const s = (v: unknown) => String(v || '');
+
+const recordedNumber = (value:unknown):number|null => {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^-?\d+(\.\d+)?$/.test(value.trim()))) return null;
+  const parsed=Number(value);
+  return Number.isFinite(parsed)?parsed:null;
+};
+function recordedPaymentRows(raw:unknown):NonNullable<DayClosingReport['recordedPaymentMethods']>|null {
+  if (!Array.isArray(raw)) return null;
+  return raw.map(item=>{
+    const row=item && typeof item==='object' ? item as Record<string,unknown> : {};
+    const count=recordedNumber(row.invoice_count);
+    return {
+      method:typeof row.method==='string'?row.method:'',
+      invoiceCount:count!==null&&Number.isSafeInteger(count)&&count>=0?count:null,
+      salesTotal:recordedNumber(row.sales_total),
+    };
+  });
+}
+function paymentMethodLabel(method:string, isAr:boolean):string {
+  const known:Record<string,[string,string]>={
+    cash:['كاش','Cash'], card:['فيزا / بطاقة','Card'], credit:['آجل (غير محصل)','Credit (not collected)'],
+    bank:['بنك','Bank'], bank_transfer:['تحويل بنكي','Bank transfer'], transfer:['تحويل','Transfer'],
+    wallet:['محفظة إلكترونية','Wallet'], online:['دفع إلكتروني','Online'], mixed:['دفع مختلط','Mixed'],
+  };
+  return known[method]?.[isAr?0:1] ?? (method || (isAr?'غير محدد':'Unspecified'));
+}
 
 export async function fetchDayClosingReportServer(branchId: string, businessDate: string, finalCloseId?: string): Promise<DayClosingReport> {
   const { data, error } = finalCloseId
@@ -107,6 +135,7 @@ export async function fetchDayClosingReportServer(branchId: string, businessDate
     }
   }
 
+  const recordedPaymentMethods=recordedPaymentRows(raw.payment_methods);
   return {
     productsSold,
     branchId: s(raw.branch_id),
@@ -140,6 +169,7 @@ export async function fetchDayClosingReportServer(branchId: string, businessDate
       const r = x as Record<string, unknown>;
       return { method: s(r.method), invoiceCount: n(r.invoice_count), salesTotal: n(r.sales_total) };
     }) : [],
+    recordedPaymentMethods,
     shifts: Array.isArray(raw.shifts) ? raw.shifts.map((x) => {
       const r = x as Record<string, unknown>;
       return {
@@ -190,6 +220,8 @@ export function buildA4DayClosingReportHtml(report: DayClosingReport, currency =
   const latestRawPricing = report.rawMaterials.some(m => m.pricingBasis === 'latest_approved');
   const dir = isAr ? 'rtl' : 'ltr';
   const money = (v: number) => formatCurrency(v, currency, lang);
+  const methods = report.recordedPaymentMethods === undefined ? report.paymentMethods : report.recordedPaymentMethods;
+  const recordedMoney=(value:number|null)=>value===null||!Number.isFinite(value)?'—':formatFinancialCurrency(value,currency,lang);
   return `<!doctype html><html dir="${dir}" lang="${isAr ? 'ar' : 'en'}"><head><meta charset="utf-8">
 <title>${isAr ? 'تقرير إغلاق اليوم' : 'Day Closing Report'}</title>
 <style>
@@ -216,6 +248,9 @@ ${report.historicalReconciled ? `<div style="margin-top:10px;padding:10px;border
 <div class="card"><div class="label">${isAr ? 'مشتريات الكاش' : 'Cash purchases'}</div><div class="value negative">-${money(report.cashPurchases)}</div></div>
 <div class="card"><div class="label">${isAr ? 'الصافي بعد كل الخارج' : 'Net after outflows'}</div><div class="value">${money(report.netAfterExpensesAndCashPurchases)}</div></div>
 </div>
+<h2>${isAr ? 'طرق الدفع المسجلة' : 'Recorded payment methods'}</h2>
+<table data-section="payment-methods"><thead><tr><th>${isAr?'طريقة الدفع':'Payment method'}</th><th class="num">${isAr?'عدد الفواتير':'Invoices'}</th><th class="num">${isAr?'المبلغ المسجل':'Recorded amount'}</th></tr></thead>
+<tbody>${methods?.length ? methods.map(row=>`<tr><td>${escapeHtml(paymentMethodLabel(row.method,isAr))}</td><td class="num">${row.invoiceCount===null||!Number.isSafeInteger(row.invoiceCount)||row.invoiceCount<0?'—':row.invoiceCount}</td><td class="num strong">${recordedMoney(row.salesTotal)}</td></tr>`).join('') : `<tr><td colspan="3">${methods===null?(isAr?'طرق الدفع غير محفوظة في التقرير':'Payment methods are not recorded in this report'):(isAr?'لا توجد طرق دفع مسجلة':'No recorded payment methods')}</td></tr>`}</tbody></table>
 <h2>${isAr ? 'ملخص اليوم بالكامل' : 'Full day summary'}</h2>
 <table><tbody>
 <tr><td>${isAr ? 'إجمالي المبيعات' : 'Gross sales'}</td><td class="num">${money(report.grossSales)}</td></tr>
