@@ -62,6 +62,19 @@ describe.skipIf(!local)('QA actual normal and split checkout scope-first revisio
    expect(def.indexOf(lock)).toBeLessThan(def.indexOf(inserted));
    await db.query(def.replace(lock,'PERFORM private.qa_checkout_lock(p_branch_id);\n  '+lock).replace(inserted,inserted+'\n    PERFORM private.qa_checkout_touch(p_branch_id);'));
   }
+  // Normal refund wrapper delegates to this existing core. Acquire after
+  // its existing initiation permission check and before approval-row lock.
+  // The prospective guard is limited to the legitimate scoped actor; all
+  // canonical approval/branch checks remain in place.
+  const refundCore=(await db.query<{definition:string}>('SELECT pg_get_functiondef($1::regprocedure) AS definition',['public._process_refund_single_core(uuid,jsonb,text)'])).rows[0].definition;
+  const approval="IF NOT is_pos_admin() AND NOT can_permission('refunds.approve') THEN";
+  const returned="RETURN jsonb_build_object('success', true, 'sale_id', p_sale_id,";
+  expect(refundCore.split(approval).length).toBe(2);
+  expect(refundCore.split(returned).length).toBe(2);
+  expect(refundCore.indexOf(approval)).toBeGreaterThan(refundCore.indexOf("'sales.refund.create'"));
+  await db.query(refundCore
+    .replace(approval,"IF auth.uid() IS NOT NULL AND public.user_may_access_branch(v_sale.branch_id) THEN PERFORM private.qa_checkout_lock(v_sale.branch_id); END IF;\n    "+approval)
+    .replace(returned,"IF v_refund_total>0 THEN PERFORM private.qa_checkout_touch(v_sale.branch_id); END IF;\n    "+returned));
  },30000);
  afterAll(async()=>{if(db){await db.query('ROLLBACK').catch(()=>{});await db.end();}});
  async function checkout(key:string,invoice:string,split=false,paid=20){
@@ -79,6 +92,19 @@ describe.skipIf(!local)('QA actual normal and split checkout scope-first revisio
  }
  async function pay(key:string,invoice:string,split=false,paid=20){
   const result=await checkout(key,invoice,split,paid);expect(result.error).toBeUndefined();return result.rows[0].r as Result;
+ }
+ async function refund(sale:string,item:string,quantity=1){
+  const result=await runAsPersist(db,ids.users.cashier,'SELECT public.process_refund($1,$2::jsonb,$3) AS r',[sale,JSON.stringify([{sale_item_id:item,quantity}]),'QA normal refund']);
+  expect(result.error).toBeUndefined();return result.rows[0].r as Result;
+ }
+ async function approveRefund(sale:string,item:string){
+  const invoice=(await db.query<{invoice_number:string}>('SELECT invoice_number FROM public.sales WHERE id=$1',[sale])).rows[0].invoice_number;
+  const req=await runAsPersist(db,ids.users.cashier,'SELECT public.request_manager_approval($1,$2,$3,$4::jsonb,$5) AS r',['refund','sale',sale,JSON.stringify({items:[{sale_item_id:item,quantity:1}],reason:'QA normal refund',refund_total:20,invoice_number:invoice}),'QA normal refund']);
+  expect(req.error).toBeUndefined();expect(req.rows[0].r).toMatchObject({success:true});
+  const id=(req.rows[0].r as {request_id:string}).request_id;
+  const decision=await runAsPersist(db,ids.users.branch_manager,'SELECT public.decide_manager_approval($1,true,$2) AS r',[id,'QA normal approval']);
+  expect(decision.error).toBeUndefined();expect(decision.rows[0].r).toMatchObject({success:true,status:'approved'});
+  return id;
  }
  async function revision(branch=ids.branchA){
   return Number((await db.query<{revision:string}>('SELECT revision FROM private.qa_checkout_revision WHERE branch_id=$1',[branch])).rows[0].revision);
@@ -161,6 +187,96 @@ describe.skipIf(!local)('QA actual normal and split checkout scope-first revisio
    expect((await db.query("SELECT count(*)::int AS n FROM public.journal_entries WHERE branch_id=$1",[ids.branchA])).rows[0].n).toBe(journals);
   }finally{await db.query('ROLLBACK TO SAVEPOINT qa_checkout_fault');await db.query('RELEASE SAVEPOINT qa_checkout_fault');}
  });
+ it('ordinary approved cash refund restores exact stock and financial movement once, denied/duplicate refund do not advance',async ctx=>{
+  if(!available)return ctx.skip();
+  const base=await qty(),closed=await history();
+  await db.query('SAVEPOINT qa_normal_refund');
+  try{
+   const first=await pay('refund-sale:'+randomUUID(),'QA-REFUND-'+randomUUID());
+   expect(first,JSON.stringify(first)).toMatchObject({success:true,idempotent_replay:false});
+   const sale=first.sale_id!;
+   const item=(await db.query<{id:string}>('SELECT id FROM public.sale_items WHERE sale_id=$1',[sale])).rows[0].id;
+   expect(await qty()).toBe(base-1);expect(await revision()).toBe(1);
+   expect(await refund(sale,item)).toMatchObject({success:false,error:'APPROVAL_REQUIRED'});
+   expect(await revision()).toBe(1);expect(await qty()).toBe(base-1);
+   const approval=await approveRefund(sale,item);
+   // An ordinary downstream fault after the actual refund/approval consumption
+   // must leave both the original sale and the still-approved request intact.
+   await db.query('SAVEPOINT qa_refund_fault');
+   try{
+    await db.query(`CREATE FUNCTION private.qa_refund_revision_failure() RETURNS trigger LANGUAGE plpgsql AS $q$
+     BEGIN RAISE EXCEPTION 'QA_REFUND_REVISION_WRITE_FAILED'; END;$q$;
+     CREATE TRIGGER qa_refund_revision_failure BEFORE UPDATE ON private.qa_checkout_revision FOR EACH ROW EXECUTE FUNCTION private.qa_refund_revision_failure();`);
+    expect(await refund(sale,item)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'QA_REFUND_REVISION_WRITE_FAILED'});
+    expect(await revision()).toBe(1);expect(await qty()).toBe(base-1);
+    expect((await db.query('SELECT status FROM public.approval_requests WHERE id=$1',[approval])).rows[0].status).toBe('approved');
+    expect((await db.query('SELECT refunded_quantity::float8 AS qty FROM public.sale_items WHERE id=$1',[item])).rows[0].qty).toBe(0);
+   }finally{await db.query('ROLLBACK TO SAVEPOINT qa_refund_fault');await db.query('RELEASE SAVEPOINT qa_refund_fault');}
+   const returned=await refund(sale,item);
+   expect(returned,JSON.stringify(returned)).toMatchObject({success:true,refunded_amount:20,fully_refunded:true});
+   expect((await db.query('SELECT status FROM public.approval_requests WHERE id=$1',[approval])).rows[0].status).toBe('consumed');
+   expect((await db.query('SELECT status,refunded_amount::float8 AS amount FROM public.sales WHERE id=$1',[sale])).rows[0]).toEqual({status:'returned',amount:20});
+   expect((await db.query("SELECT payment_method,amount::float8 AS amount FROM public.shift_operations WHERE reference_type='refund' AND reference_id=$1 ORDER BY id",[sale])).rows).toEqual([{payment_method:'cash',amount:20}]);
+   expect(await qty()).toBe(base);expect(await revision()).toBe(2);
+   const replay=await refund(sale,item);expect(replay).toMatchObject({success:false,error:'ALREADY_RETURNED'});
+   expect(await revision()).toBe(2);expect(await qty()).toBe(base);expect(await history()).toEqual(closed);expect(await revision(ids.branchB)).toBe(0);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT qa_normal_refund');await db.query('RELEASE SAVEPOINT qa_normal_refund');}
+  expect(await qty()).toBe(base);expect(await revision()).toBe(0);
+ });
+ it('actual normal refund waits on the same checkout scope before its approval lock and rolls back with stock',async ctx=>{
+  if(!available)return ctx.skip();
+  const base=await qty();
+  await db.query('SAVEPOINT qa_refund_wait_setup');
+  const waiter=openDb(url!),observer=openDb(url!);await waiter.connect();await observer.connect();
+  let refunding:Promise<Result>|null=null,waiting:Promise<{ok:boolean;error?:unknown}>|null=null,released=false,requestStarted=false;
+  try{
+   // Existing ordinary non-wrapper entrypoint supplies the synthetic sale
+   // without acquiring the prospective wrapper scope before this refund.
+   const items=JSON.stringify([{product_id:product,unit_name:'piece',quantity:1,unit_price:20,discount_amount:0,bonus_quantity:0,total:20}]);
+   const created=await runAsPersist(db,ids.users.cashier,`SELECT public.process_sale(
+    p_invoice_number := $1,p_branch_id := $2,p_warehouse_id := $3,p_customer_id := NULL,p_salesperson_id := NULL,
+    p_subtotal := 20,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,
+    p_total := 20,p_paid_amount := 20,p_payment_method := 'cash',p_status := 'completed',p_items := $4::jsonb,
+    p_shift_id := $5,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) AS r`,
+    ['QA-REFUND-WAIT-'+randomUUID(),ids.branchA,ids.whA,items,ids.shiftA]);
+   expect(created.error).toBeUndefined();expect(created.rows[0].r).toMatchObject({success:true});
+   const sale=(created.rows[0].r as Result).sale_id!;
+   const item=(await db.query<{id:string}>('SELECT id FROM public.sale_items WHERE sale_id=$1',[sale])).rows[0].id;
+   const approval=await approveRefund(sale,item);
+   expect(await revision()).toBe(0);expect(await qty()).toBe(base-1);
+   const dbPid=(await db.query<{pid:number}>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+   const waiterPid=(await waiter.query<{pid:number}>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+   async function waitForLock(pid:number){
+    for(let i=0;i<40;i++){
+     const state=await observer.query<{waiting:boolean}>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND wait_event_type='Lock') AS waiting",[pid]);
+     if(state.rows[0].waiting)return true;
+     await new Promise(resolve=>setTimeout(resolve,25));
+    }return false;
+   }
+   await db.query('SAVEPOINT qa_refund_wait');requestStarted=true;await db.query("SET LOCAL lock_timeout='5s'");
+   await waiter.query('BEGIN');await waiter.query("SET LOCAL lock_timeout='5s'");
+   await waiter.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[scope(ids.branchA)]);
+   refunding=refund(sale,item);void refunding.catch(()=>{});
+   expect(await waitForLock(dbPid)).toBe(true);
+   expect((await observer.query<{available:boolean}>('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS available',[scope(ids.branchB)])).rows[0].available).toBe(true);
+   await waiter.query('ROLLBACK');
+   expect(await refunding).toMatchObject({success:true,refunded_amount:20});expect(await revision()).toBe(1);expect(await qty()).toBe(base);
+   await waiter.query('BEGIN');await waiter.query("SET LOCAL lock_timeout='5s'");
+   waiting=waiter.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[scope(ids.branchA)]).then(()=>({ok:true})).catch(error=>({ok:false,error}));
+   expect(await waitForLock(waiterPid)).toBe(true);
+   await db.query('ROLLBACK TO SAVEPOINT qa_refund_wait');released=true;
+   expect(await waiting).toMatchObject({ok:true});
+   expect(await revision()).toBe(0);expect(await qty()).toBe(base-1);
+   expect((await db.query('SELECT status FROM public.approval_requests WHERE id=$1',[approval])).rows[0].status).toBe('approved');
+  }finally{
+   if(refunding&&!waiting){await waiter.query('ROLLBACK').catch(()=>{});await refunding.catch(()=>{});}
+   if(requestStarted&&!released)await db.query('ROLLBACK TO SAVEPOINT qa_refund_wait').catch(()=>{});
+   if(waiting)await waiting;
+   await waiter.query('ROLLBACK').catch(()=>{});await waiter.end();await observer.end();
+   await db.query('ROLLBACK TO SAVEPOINT qa_refund_wait_setup');await db.query('RELEASE SAVEPOINT qa_refund_wait_setup');
+  }
+  expect(await qty()).toBe(base);expect(await revision()).toBe(0);
+ },30000);
  it('actual checkout waits behind held prospective scope, unrelated branch stays independent, payment rolls back with scope',async ctx=>{
   if(!available)return ctx.skip();
   const waiter=openDb(url!),observer=openDb(url!);await waiter.connect();await observer.connect();
