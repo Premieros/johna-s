@@ -50,6 +50,7 @@ export function TreasuryPage() {
   const [storedDayCloses, setDayCloses] = useState<TreasuryDayCloseRow[]>([]);
   const [storedTotals, setTotals] = useState<NonNullable<FinalClosesPayload['totals']> | null>(null);
   const [treasuryView, setTreasuryView] = useState<TreasuryScopeView>('branch');
+  const [showReconciliationDetails, setShowReconciliationDetails] = useState(false);
   useEffect(() => {
     if (!isAdminRole(user?.role) || adminBranchFilter || branches.length === 0) return;
     const preferred = user?.branch_id && branches.some((b) => b.id === user.branch_id)
@@ -135,7 +136,7 @@ export function TreasuryPage() {
 
   useEffect(() => { void loadOverview(); }, [loadOverview]);
 
-  useEffect(() => { setModal(null); setOutcomeUnconfirmed(false); }, [scopeKey]);
+  useEffect(() => { setModal(null); setOutcomeUnconfirmed(false); setShowReconciliationDetails(false); }, [scopeKey]);
 
   const openDayCloseDetail = async (row: TreasuryDayCloseRow) => {
     if (!effectiveBranchFilter || row.kind !== 'close' || !row.daily_close_id) return;
@@ -242,12 +243,20 @@ export function TreasuryPage() {
   const closeMoney = (amount: number | null) => amount === null || !Number.isFinite(amount)
     ? (isAr ? 'غير متاح' : 'Unavailable')
     : formatCurrency(amount, currency, lang);
+  const unverifiedLabel = isAr ? 'غير مؤكد' : 'Unverified';
+  const unavailableLabel = isAr ? 'غير متاح' : 'Unavailable';
+  // Keep speculative amounts out of the ordinary view AND the filter/export values.
+  // An explicit reconciliation-detail action reveals the original calculation only.
+  const reviewedValue = (amount: number | null, requiresReview?: boolean, requiresCloseWindowReview?: boolean) =>
+    requiresReview || requiresCloseWindowReview ? unverifiedLabel : amount !== null && Number.isFinite(amount) ? amount : unavailableLabel;
   const reviewedBalance = (amount: number | null, requiresReview?: boolean, requiresCloseWindowReview?: boolean) => (requiresReview || requiresCloseWindowReview) ? (
     <span className="block">
-      <span className="font-semibold text-ui-danger">{requiresCloseWindowReview ? (isAr ? 'غير مؤكد - يحتاج مطابقة' : 'Unverified - needs reconciliation') : (isAr ? 'غير مطابق' : 'Needs review')}</span>
-      {amount !== null && Number.isFinite(amount) && <span className="block text-xs text-ui-muted">{isAr ? 'ناتج الحساب' : 'Calculated result'}: {closeMoney(amount)}</span>}
+      <span className="font-medium text-ui-muted">{unverifiedLabel}</span>
+      {showReconciliationDetails && amount !== null && Number.isFinite(amount) && <span className="block text-xs text-ui-muted">{isAr ? 'ناتج الحساب غير المؤكد' : 'Unverified calculated result'}: {closeMoney(amount)}</span>}
     </span>
   ) : closeMoney(amount);
+  const hasReconciliationIssue = !!(totals?.cash_review_count || totals?.bank_review_count || totals?.close_window_review_count)
+    || dayCloses.some(row => row.cash_before_review || row.cash_after_review || row.bank_after_review || row.cash_review_required || row.bank_review_required || row.close_window_review_reason || row.close_window_before_review || row.close_window_after_review);
   const sourceLabel = (scope: string | null, type: string | null) => {
     if (!scope) return isAr ? 'خارج الخزائن' : 'Outside treasury';
     const location = scope === 'main' ? (isAr ? 'الرئيسية' : 'Main') : scope === 'branch' ? (isAr ? 'الفرع' : 'Branch') : (isAr ? 'فرع آخر' : 'Another branch');
@@ -255,12 +264,15 @@ export function TreasuryPage() {
     return `${location} (${method})`;
   };
   const closeOnly = (row: TreasuryDayCloseRow, key: 'net_sales' | 'cash_purchases' | 'cash_expenses' | 'cash_after_outflows' | 'card') => row.kind === 'close' ? closeMoney(row[key]) : '—';
+  const closeValue = (row: TreasuryDayCloseRow, key: 'net_sales' | 'cash_purchases' | 'cash_expenses' | 'cash_after_outflows' | 'card') =>
+    row.kind === 'close' ? reviewedValue(row[key]) : '—';
   const dailyColumns: Column<TreasuryDayCloseRow>[] = [
-    { key: 'business_date', header: isAr ? 'التاريخ' : 'Date', render: (row) => <span className="font-semibold text-ui-text">{row.business_date}</span> },
-    { key: 'kind', header: isAr ? 'الحركة' : 'Movement', render: (row) => row.kind === 'close' ? <div>
+    { key: 'business_date', mobilePriority: true, header: isAr ? 'التاريخ' : 'Date', render: (row) => <span className="font-semibold text-ui-text">{row.business_date}</span> },
+    { key: 'kind', mobilePriority: true, header: isAr ? 'الحركة' : 'Movement', render: (row) => row.kind === 'close' ? <div>
       <div>{isAr ? 'إغلاق اليوم' : 'Day close'}</div>
-      {row.close_window_review_reason && <div className="text-xs text-ui-danger font-semibold">
-        {row.close_window_review_reason === 'FINALIZED_BEFORE_WINDOW_START'
+      {row.close_window_review_reason && <div className="text-xs text-ui-muted">
+        {!showReconciliationDetails ? (isAr ? 'توقيت يحتاج مطابقة' : 'Timing needs reconciliation')
+          : row.close_window_review_reason === 'FINALIZED_BEFORE_WINDOW_START'
           ? (isAr ? 'الإغلاق محفوظ قبل بداية الفترة المسجلة' : 'Close saved before its recorded window started')
           : (isAr ? 'الفترة المحفوظة تسبق تاريخ الإغلاق' : 'Recorded window precedes the business date')}
       </div>}
@@ -269,25 +281,26 @@ export function TreasuryPage() {
       <div className="text-xs text-ui-muted">{sourceLabel(row.from_scope,row.from_type)} {isAr ? '←' : '→'} {sourceLabel(row.to_scope,row.to_type)}</div>
       <div className="text-xs text-ui-muted">{formatDateTime(row.closed_at,lang)} {row.reference_number || ''}</div>
       {row.prior_period && <div className="text-xs font-semibold text-ui-info">{isAr ? 'ترحيل فترة سابقة؛ لا يؤثر على رصيد القفلات' : 'Prior period handover; excluded from closing balance'} {row.period_start} – {row.period_end}</div>}
-      {(row.cash_review_required || row.bank_review_required) && <div className="text-xs text-ui-danger font-semibold">{isAr ? 'التحويل أكبر من رصيد القفلات؛ يلزم تحديد الفترة' : 'Transfer exceeds recorded balance; check its period'}</div>}
+      {(showReconciliationDetails || row.effect_verified) && row.cash_effect != null && row.cash_effect !== 0 && <div className="text-xs text-ui-muted">{isAr ? 'أثر الكاش' : 'Cash effect'}: {closeMoney(row.cash_effect)}</div>}
+      {(showReconciliationDetails || row.effect_verified) && row.bank_effect != null && row.bank_effect !== 0 && <div className="text-xs text-ui-muted">{isAr ? 'أثر البنك' : 'Bank effect'}: {closeMoney(row.bank_effect)}</div>}
+      {(row.cash_review_required || row.bank_review_required) && <div className="text-xs text-ui-muted">{showReconciliationDetails
+        ? (isAr ? 'التحويل أكبر من رصيد القفلات؛ يلزم تحديد الفترة' : 'Transfer exceeds recorded balance; check its period')
+        : (isAr ? 'فترة تحتاج مطابقة' : 'Period needs reconciliation')}</div>}
       {row.date_source === 'configured' && <div className="text-xs text-ui-muted">{isAr ? 'حسب إعدادات اليوم' : 'By day settings'}</div>}
     </div> },
-    { key: 'cash_opening', header: isAr ? 'رصيد أول (كاش)' : 'Opening cash', render: (row) => reviewedBalance(row.cash_opening,row.cash_before_review,row.close_window_before_review) },
-    { key: 'net_sales', header: isAr ? 'صافي المبيعات' : 'Net sales', render: (row) => closeOnly(row,'net_sales') },
-    { key: 'cash_purchases', header: isAr ? 'المشتريات النقدية' : 'Cash purchases', render: (row) => closeOnly(row,'cash_purchases') },
-    { key: 'cash_expenses', header: isAr ? 'المصروفات النقدية' : 'Cash expenses', render: (row) => closeOnly(row,'cash_expenses') },
-    { key: 'cash_after_outflows', header: isAr ? 'صافي الكاش' : 'Net cash', render: (row) => <b>{row.kind === 'close' ? closeMoney(row.cash_after_outflows) : closeMoney(row.cash_effect)}</b> },
-    { key: 'card', header: isAr ? 'صافي الفيزا' : 'Net card', render: (row) => <b>{closeOnly(row,'card')}</b> },
-    { key: 'cash_closing', header: isAr ? 'رصيد آخر (كاش)' : 'Closing cash', render: (row) => <b>{reviewedBalance(row.cash_closing,row.cash_after_review,row.close_window_after_review)}</b> },
-    { key: 'bank_closing', header: isAr ? 'فيزا + حركات البنك' : 'Card + bank movements', render: (row) => <div>
-      {row.kind !== 'close' && row.bank_effect !== 0 && <div className="text-xs">{closeMoney(row.bank_effect)}</div>}
-      <b>{reviewedBalance(row.bank_closing,row.bank_after_review,row.close_window_after_review)}</b>
-    </div> },
-    { key: 'report', header: isAr ? 'التقرير' : 'Report', render: (row) => row.kind === 'close' ? (
+    { key: 'cash_after_outflows', mobilePriority: true, header: isAr ? 'صافي الكاش' : 'Net cash', filterValue: row => closeValue(row,'cash_after_outflows'), exportValue: row => closeValue(row,'cash_after_outflows'), render: (row) => <b>{closeOnly(row,'cash_after_outflows')}</b> },
+    { key: 'card', mobilePriority: true, header: isAr ? 'صافي الفيزا' : 'Net card', filterValue: row => closeValue(row,'card'), exportValue: row => closeValue(row,'card'), render: (row) => <b>{closeOnly(row,'card')}</b> },
+    { key: 'report', mobilePriority: true, header: isAr ? 'التقرير' : 'Report', render: (row) => row.kind === 'close' ? (
       <Button size="sm" variant="outline" onClick={() => { void openDayCloseDetail(row); }}>
         <FileText className="h-4 w-4" /> {isAr ? 'تقرير' : 'Report'}
       </Button>
     ) : '—' },
+    { key: 'cash_opening', header: isAr ? 'رصيد أول (كاش)' : 'Opening cash', filterValue: row => reviewedValue(row.cash_opening,row.cash_before_review,row.close_window_before_review), exportValue: row => reviewedValue(row.cash_opening,row.cash_before_review,row.close_window_before_review), render: (row) => reviewedBalance(row.cash_opening,row.cash_before_review,row.close_window_before_review) },
+    { key: 'net_sales', header: isAr ? 'صافي المبيعات' : 'Net sales', filterValue: row => closeValue(row,'net_sales'), exportValue: row => closeValue(row,'net_sales'), render: (row) => closeOnly(row,'net_sales') },
+    { key: 'cash_purchases', header: isAr ? 'المشتريات النقدية' : 'Cash purchases', filterValue: row => closeValue(row,'cash_purchases'), exportValue: row => closeValue(row,'cash_purchases'), render: (row) => closeOnly(row,'cash_purchases') },
+    { key: 'cash_expenses', header: isAr ? 'المصروفات النقدية' : 'Cash expenses', filterValue: row => closeValue(row,'cash_expenses'), exportValue: row => closeValue(row,'cash_expenses'), render: (row) => closeOnly(row,'cash_expenses') },
+    { key: 'cash_closing', header: isAr ? 'رصيد آخر (كاش)' : 'Closing cash', filterValue: row => reviewedValue(row.cash_closing,row.cash_after_review,row.close_window_after_review), exportValue: row => reviewedValue(row.cash_closing,row.cash_after_review,row.close_window_after_review), render: (row) => <b>{reviewedBalance(row.cash_closing,row.cash_after_review,row.close_window_after_review)}</b> },
+    { key: 'bank_closing', header: isAr ? 'فيزا + حركات البنك' : 'Card + bank movements', filterValue: row => reviewedValue(row.bank_closing,row.bank_after_review,row.close_window_after_review), exportValue: row => reviewedValue(row.bank_closing,row.bank_after_review,row.close_window_after_review), render: (row) => <b>{reviewedBalance(row.bank_closing,row.bank_after_review,row.close_window_after_review)}</b> },
   ];
 
   return (
@@ -340,12 +353,16 @@ export function TreasuryPage() {
           <p className="mb-3 text-sm text-ui-muted">
             {isAr ? 'قفلة كل يوم من التقرير المحفوظ، والتحويلات منذ أول قفلة منفصلة. لا تُضاف مبيعات قديمة أو أرصدة افتراضية. الفيزا وحركات البنك مجموع مستقل، وليس رصيد كشف البنك.' : 'Saved closing figures and transfers since the first close are separate. No prior sales or assumed opening amounts are added. Card plus bank movements is a separate running total, not a bank statement.'}
           </p>
+          {hasReconciliationIssue && <div className="mb-3 rounded-lg border border-ui-border bg-ui-page-alt p-3 text-sm">
+            <p role="status" className="text-ui-text">{isAr ? 'توجد إغلاقات أو تحويلات تاريخية تحتاج مطابقة. الأرقام الأصلية والتحويلات لم تتغير؛ الحساب التراكمي غير المؤكد ليس رصيدًا نقديًا فعليًا.' : 'Some historical closings or transfers need reconciliation. Original amounts and transfers are unchanged; an unverified running calculation is not actual cash.'}</p>
+            <Button size="sm" variant="outline" aria-expanded={showReconciliationDetails} onClick={() => setShowReconciliationDetails(value => !value)}>
+              {showReconciliationDetails ? (isAr ? 'إخفاء تفاصيل المطابقة' : 'Hide reconciliation details') : (isAr ? 'عرض تفاصيل المطابقة' : 'Show reconciliation details')}
+            </Button>
+          </div>}
           {totals && totals.count > 0 && <div className="mb-3 flex flex-wrap gap-4 text-sm">
             <span>{isAr ? 'رصيد الكاش من القفلات والتحويلات' : 'Cash after closings and transfers'}: <b>{reviewedBalance(totals.cash,!!totals.cash_review_count,!!totals.close_window_review_count)}</b></span>
             <span>{isAr ? 'إجمالي الفيزا من القفلات' : 'Cumulative closing card'}: <b>{reviewedBalance(totals.card,false,!!totals.close_window_review_count)}</b></span>
             <span>{isAr ? 'صافي الفيزا وحركات البنك' : 'Card and bank movements'}: <b>{reviewedBalance(totals.bank,!!totals.bank_review_count,!!totals.close_window_review_count)}</b></span>
-            {((totals.cash_review_count || 0)+(totals.bank_review_count || 0)>0) && <p className="w-full text-ui-danger" role="status">{isAr ? 'يوجد تحويل غير مطابق لرصيد الإغلاقات. راجع سطر التحويل المميز قبل اعتبار الناتج رصيدًا فعليًا.' : 'A transfer exceeds the recorded closings. Review its marked row before treating the result as physical cash.'}</p>}
-            {!!totals.close_window_review_count && <p className="w-full text-ui-danger" role="status">{isAr ? 'توقيت بعض الإغلاقات المحفوظة لا يطابق فترتها. الأرقام الأصلية والتحويلات لم تتغير؛ يلزم مطابقة التقارير قبل اعتبار الرصيد التراكمي فعليًا.' : 'Some saved closing timestamps contradict their recorded windows. Original amounts and transfers are unchanged; reconcile the reports before treating the running balance as verified.'}</p>}
             <span className="text-ui-muted">{totals.first_day} – {totals.last_day} ({totals.count} + {totals.movement_count})</span>
           </div>}
           <DataTable columns={dailyColumns} data={dayCloses} loading={dayLoading} error={dayError} emptyMessage={isAr ? 'لا توجد إغلاقات نهائية' : 'No final closings'} />
