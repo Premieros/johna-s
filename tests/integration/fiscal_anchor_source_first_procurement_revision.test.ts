@@ -161,7 +161,9 @@ describe.skipIf(!local)('QA actual procurement order and receiving source-first 
    const id=created.purchase_id!;expect(await stock()).toEqual(base);expect(Number((await source(id)).paid_amount)).toBe(0);
    expect(await change(id,'submitted')).toMatchObject({success:true});expect(await change(id,'approved')).toMatchObject({success:true});
    const [p]=await items(id);
-   expect(await receive(id,[{purchase_item_id:p.id,quantity_received:4}])).toMatchObject({success:true,status:'completed'});
+   const received=await receive(id,[{purchase_item_id:p.id,quantity_received:4}]);
+   // Synthetic fixture only: retain the canonical detail in failure diagnostics.
+   expect(received,'cash PO receipt result: '+JSON.stringify(received)).toMatchObject({success:true,status:'completed'});
    expect(Number((await source(id)).paid_amount)).toBe(40);
    expect(await stock()).toEqual([base[0]+4,base[1]]);expect(await revision()).toBe(4);
   }finally{await db.query('ROLLBACK TO SAVEPOINT qa_procurement_cash');await db.query('RELEASE SAVEPOINT qa_procurement_cash');}
