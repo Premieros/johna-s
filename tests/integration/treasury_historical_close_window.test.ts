@@ -26,7 +26,8 @@ describe.skipIf(!dbUrl)('treasury historical close window evidence', () => {
     if (!impersonation) return;
     await client.query(`UPDATE public.roles SET permissions = permissions || '["reports.view"]'::jsonb
       WHERE role='cashier'`);
-    await client.query(`UPDATE public.roles SET permissions = permissions || '["reports.view","history.unlimited"]'::jsonb
+    await client.query(`UPDATE public.roles SET permissions =
+      (permissions - 'shifts.day_close' - 'shifts.report.shift') || '["reports.view","history.unlimited"]'::jsonb
       WHERE role='branch_manager'`);
     const source = async (branch: string, day: string, cash: number, mode: string | null, kind: 'normal'|'prestart'|'mislabeled'|'early'|'missing') => {
       const target = await client.query<{ws: string; we: string; saved: string}>(`
@@ -92,8 +93,19 @@ describe.skipIf(!dbUrl)('treasury historical close window evidence', () => {
     expect(result.totals).toMatchObject({cash:104,card:40,bank:40,close_window_review_count:2,prior_period_count:1,cash_review_count:0});
     const limited=await runAs(client,ids.users.branch_manager,reportSql,[ids.branchA,1]);
     expect(limited.rows[0].result).toMatchObject({totals:result.totals,rows:[{close_window_before_review:true,close_window_after_review:true}]});
-    const exact = await runAs(client,ids.users.branch_manager,'SELECT public.get_branch_treasury_final_close_report($1::uuid,$2::uuid) AS r',[ids.branchA,c(2)?.daily_close_id]);
+    const closeReportSql='SELECT public.get_branch_treasury_final_close_report($1::uuid,$2::uuid) AS r';
+    const closeReportArgs=[ids.branchA,c(2)?.daily_close_id];
+    // Viewing treasury history is not the same as permission to open the
+    // saved shift/day report. Preserve and exercise that independent guard.
+    const missingShiftReportPermission=await runAs(client,ids.users.branch_manager,closeReportSql,closeReportArgs);
+    expect(missingShiftReportPermission.error).toBeUndefined();
+    expect(missingShiftReportPermission.rows[0].r).toMatchObject({success:false,error:'NOT_ALLOWED'});
+    await client.query(`UPDATE public.roles SET permissions=permissions || '["shifts.report.shift"]'::jsonb WHERE role='branch_manager'`);
+    const exact=await runAs(client,ids.users.branch_manager,closeReportSql,closeReportArgs);
+    expect(exact.error).toBeUndefined();
     expect(exact.rows[0].r).toMatchObject({success:true,snapshot:true,cash_after_outflows:0,business_day_mode:'fixed_time'});
+    const wrongCloseBranch=await runAs(client,ids.users.branch_manager,closeReportSql,[ids.branchB,c(2)?.daily_close_id]);
+    expect(wrongCloseBranch.rows[0].r).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
     const denied=await runAs(client,ids.users.cashier,reportSql,[ids.branchA,365]);
     expect(denied.rows[0].result).toMatchObject({success:false,error:'HISTORY_PERMISSION_DENIED'});
     const wrong=await runAs(client,ids.users.branch_manager,reportSql,[ids.branchB,365]);

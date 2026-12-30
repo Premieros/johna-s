@@ -115,22 +115,29 @@ describe('finance payment root regressions', () => {
     mocks.closes.mockResolvedValue({data:{success:true,branch_id:'smouha',rows,totals:{count:3,movement_count:1,first_day:'2026-01-01',last_day:'2026-01-03',cash:27,card:7,bank:7,close_window_review_count:2}},error:null});
     render(app('treasury'));
     const panel=within(screen.getByTestId('treasury-day-close-reconciliation-panel'));
-    const prestart = await panel.findByText('Close saved before its recorded window started');
-    expect(panel.getByText('Recorded window precedes the business date')).toBeInTheDocument();
+    // DataTable intentionally renders desktop table and mobile cards together.
+    // Validate both renderings and scope row-specific assertions to the table.
+    const prestartWarnings = await panel.findAllByText('Close saved before its recorded window started');
+    expect(prestartWarnings.some(node=>node.closest('tr'))).toBe(true);
+    expect(prestartWarnings.some(node=>!node.closest('tr'))).toBe(true);
+    const table=within(prestartWarnings.find(node=>node.closest('tr'))!.closest('table')!);
+    const prestart=table.getByText('Close saved before its recorded window started');
+    expect(table.getByText('Recorded window precedes the business date')).toBeInTheDocument();
+    expect(panel.getAllByText('Recorded window precedes the business date').some(node=>!node.closest('tr'))).toBe(true);
     expect(panel.getAllByText('Unverified - needs reconciliation').length).toBeGreaterThan(0);
     expect(panel.getByText(/Original amounts and transfers are unchanged/)).toBeInTheDocument();
-    const validRow=panel.getByText('2026-01-01',{exact:true}).closest('tr')!;
+    const validRow=table.getByText('2026-01-01',{exact:true}).closest('tr')!;
     expect(within(validRow).queryByText('Unverified - needs reconciliation')).toBeNull();
     expect(within(validRow).getAllByText(/-30/).length).toBeGreaterThan(0);
     const badRow=prestart.closest('tr')!;
     expect(within(badRow).getAllByText('Unverified - needs reconciliation').length).toBeGreaterThan(0);
     expect(panel.getAllByText(/Transfer.*20/).length).toBeGreaterThan(0);
-    expect(panel.getByText(/QA-WINDOW-CURRENT/)).toBeInTheDocument();
+    expect(table.getByText(/QA-WINDOW-CURRENT/)).toBeInTheDocument();
     expect(mocks.dayReport).not.toHaveBeenCalled();
     mocks.dayReport.mockResolvedValue({snapshot:true,dailyCloseStatus:'closed',branchId:'smouha',businessDate:'2026-01-02',cashAfterOutflows:0,paymentMethods:[{method:'card',salesTotal:0}]});
     mocks.dayHtml.mockReturnValue('<html>saved report</html>');
     const popup = vi.spyOn(window,'open').mockReturnValue({document:{write:vi.fn(),close:vi.fn()}} as unknown as Window);
-    fireEvent.click(within(badRow).getByRole('button',{name:'Report'}));
+    fireEvent.click(within(badRow).getByText('Report',{selector:'button'}));
     await waitFor(()=>expect(mocks.dayReport).toHaveBeenCalledWith('smouha','2026-01-02','prestart'));
     await waitFor(()=>expect(popup).toHaveBeenCalledTimes(1));
     popup.mockRestore();
