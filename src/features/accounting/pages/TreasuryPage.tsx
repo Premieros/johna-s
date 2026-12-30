@@ -23,6 +23,7 @@ import type { TreasurySource, TreasuryTransaction } from '@/lib/types';
 import { buildA4DayClosingReportHtml, fetchDayClosingReportServer } from '@/features/trade/services/dayClosingReport';
 
 import { useFinanceScope } from '../hooks/useFinanceScope';
+import { TreasuryAccountMovementStatement } from '../components/TreasuryAccountMovementStatement';
 import { financeRejectionMessage, type FinanceResult } from '../services/financeFeedback';
 import { userFacingErrorMessage } from '@/lib/userFacingError';
 
@@ -322,6 +323,8 @@ export function TreasuryPage() {
           </div>
         )}
       />
+
+      <TreasuryAccountMovementStatement key={JSON.stringify([scopeKey,treasuryView])} accounts={accounts} branch={effectiveBranchFilter} view={treasuryView} currency={currency} lang={lang} minIso={history.minIso} />
 
       {overviewError && <p role="alert" className="text-ui-danger">{overviewError}<Button onClick={() => void loadOverview()}>{t('refresh')}</Button></p>}
       {isAdminRole(user?.role) && branches.length > 0 && (
