@@ -87,6 +87,12 @@ BEGIN
   OR l.before_qty IS DISTINCT FROM opening_qty OR l.after_qty IS DISTINCT FROM f.counted_quantity
   OR (SELECT count(*) FROM public.inventory_ledger WHERE reference_type='stock_count' AND reference_id=f.stock_count_id)<>1
   THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PRODUCT_REPORT_LEDGER_UNVERIFIED'); END IF;
+  IF (SELECT count(*) FROM public.stock_transactions st WHERE st.branch_id=p_branch AND st.warehouse_id=p_warehouse AND st.product_id=p_product AND st.created_at>=old_cutoff)<>1
+  OR NOT EXISTS(SELECT 1 FROM public.stock_transactions st WHERE st.branch_id=p_branch AND st.warehouse_id=p_warehouse AND st.product_id=p_product
+   AND st.reference_type='stock_count' AND st.reference_id=f.stock_count_id AND st.transaction_type='adjustment' AND NOT st.component_flow
+   AND st.quantity=increase_qty AND st.before_quantity=opening_qty AND st.after_quantity=f.counted_quantity AND st.unit_cost=cost
+   AND st.created_at>=old_cutoff AND st.created_at<new_cutoff)
+  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PRODUCT_REPORT_TRANSACTION_UNVERIFIED'); END IF;
   SELECT * INTO h FROM public.stock_counts WHERE id=f.stock_count_id AND branch_id=p_branch AND warehouse_id=p_warehouse AND status='applied';
   IF NOT FOUND OR h.created_at IS DISTINCT FROM f.counted_at OR h.applied_at IS DISTINCT FROM f.applied_at
   OR h.approved_at IS NULL OR h.approved_at<h.created_at OR h.approved_at>h.applied_at
@@ -117,6 +123,8 @@ BEGIN
   OR v_fg IS DISTINCT FROM v_expected_value OR v_variance IS DISTINCT FROM v_expected_value
   THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PRODUCT_REPORT_JOURNAL_UNVERIFIED'); END IF;
  END IF;
+ IF n=0 AND EXISTS(SELECT 1 FROM public.stock_transactions st WHERE st.branch_id=p_branch AND st.warehouse_id=p_warehouse AND st.product_id=p_product AND st.created_at>=old_cutoff)
+ THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PRODUCT_REPORT_TRANSACTION_UNVERIFIED'); END IF;
  ending_qty:=opening_qty+increase_qty;
  SELECT quantity INTO operational_qty FROM public.inventory WHERE branch_id=p_branch AND warehouse_id=p_warehouse AND product_id=p_product;
  IF NOT FOUND OR operational_qty IS DISTINCT FROM ending_qty
