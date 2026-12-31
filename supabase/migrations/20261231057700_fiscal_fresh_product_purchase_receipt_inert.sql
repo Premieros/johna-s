@@ -1,0 +1,177 @@
+-- Private false-by-default single finished ready-product purchase.
+-- Shared raw/cash purchase operation receipt namespace is unchanged.
+BEGIN;
+CREATE FUNCTION private.fiscal_fresh_product_purchase_ready(p_org uuid)
+RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$ SELECT false $$;
+ALTER TABLE private.fiscal_fresh_purchase_receipt
+ ADD COLUMN product_batch_ids jsonb,
+ ADD COLUMN product_stock_transaction_ids jsonb,
+ ADD CONSTRAINT fiscal_fresh_product_effect_pair CHECK((product_batch_ids IS NULL)=(product_stock_transaction_ids IS NULL));
+CREATE FUNCTION private.fiscal_execute_fresh_product_purchase(p_operation uuid,p_branch uuid,p_date date,
+ p_supplier uuid,p_warehouse uuid,p_treasury uuid,p_invoice text,p_product uuid,p_unit uuid,p_quantity numeric,p_unit_cost numeric,p_payment text)
+RETURNS jsonb LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE actor uuid:=auth.uid(); org uuid; locked jsonb; work_date date; req jsonb;
+ old private.fiscal_fresh_purchase_receipt%ROWTYPE; amount numeric; resolved_unit_name text;
+ outcome jsonb; pid uuid; jid uuid; journal_ids uuid[]; ledger_ids jsonb; revision bigint; affected integer;
+ net numeric; funding_credit numeric; inventory numeric; cash_account uuid; counterpart uuid; inventory_account uuid; started timestamptz; cutoff timestamptz;
+ prior_qty numeric; prior_batch_digest text; batch_ids jsonb; stock_ids jsonb; projected_paid numeric; expected_cost numeric;
+BEGIN
+ IF actor IS NULL OR NOT EXISTS(SELECT 1 FROM public.users u WHERE u.id=actor AND u.is_active)
+ OR NOT public.can_permission('purchases.manage') THEN RETURN jsonb_build_object('success',false,'error','NOT_ALLOWED'); END IF;
+ IF p_branch IS NULL OR NOT public.user_may_access_branch(p_branch) THEN RETURN jsonb_build_object('success',false,'error','BRANCH_MISMATCH'); END IF;
+ SELECT b.organization_id INTO org FROM public.branches b JOIN public.organizations o ON o.id=b.organization_id
+  WHERE b.id=p_branch AND b.is_active AND o.is_active;
+ IF NOT FOUND THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SCOPE_UNKNOWN'); END IF;
+ IF NOT private.fiscal_stage_ready(org) OR NOT private.fiscal_fresh_product_purchase_ready(org)
+ THEN RETURN jsonb_build_object('success',false,'error','FISCAL_FRESH_PRODUCT_PURCHASE_NOT_READY'); END IF;
+ IF p_operation IS NULL OR p_date IS NULL OR p_unit IS NULL THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PURCHASE_INTENT_REQUIRED'); END IF;
+ IF p_payment IS NULL OR p_payment NOT IN ('cash','credit') OR (p_payment='cash') IS DISTINCT FROM (p_treasury IS NOT NULL)
+ OR p_invoice IS NULL OR btrim(p_invoice)='' OR length(p_invoice)>100 OR p_quantity IS NULL OR p_quantity<=0 OR p_quantity>1000000
+  OR p_quantity<>round(p_quantity,4) OR p_unit_cost IS NULL OR p_unit_cost<=0 OR p_unit_cost>1000000
+  OR p_unit_cost<>round(p_unit_cost,2) OR p_quantity*p_unit_cost<>round(p_quantity*p_unit_cost,2)
+  OR p_quantity*p_unit_cost>=10000000000
+ THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PURCHASE_INPUT_UNSUPPORTED'); END IF;
+ amount:=p_quantity*p_unit_cost; projected_paid:=CASE WHEN p_payment='cash' THEN amount ELSE 0 END;
+ req:=jsonb_build_object('date',p_date,'supplier',p_supplier,'warehouse',p_warehouse,'invoice',p_invoice,
+  'product',p_product,'unit',p_unit,'quantity',p_quantity,'unit_cost',p_unit_cost,'method',p_payment,'treasury',p_treasury);
+ locked:=private.fiscal_scope_revisions(org,ARRAY[p_branch]);
+ IF locked IS NULL THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SCOPE_UNKNOWN'); END IF;
+ PERFORM 1 FROM public.branch_settings WHERE branch_id=p_branch FOR SHARE;
+ PERFORM 1 FROM public.business_day_state WHERE branch_id=p_branch FOR SHARE;
+ work_date:=private.fiscal_stage_current_fixed_date(org,p_branch);
+ IF work_date IS NULL OR work_date IS DISTINCT FROM CURRENT_DATE OR work_date IS DISTINCT FROM p_date
+ THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PURCHASE_DATE_UNVERIFIED'); END IF;
+ PERFORM private.fiscal_assert_open_date(org,p_branch,work_date);
+ SELECT s.started_at INTO started FROM public.business_day_state s WHERE s.branch_id=p_branch AND s.business_date=work_date;
+ cutoff:=private.business_day_fixed_cutoff(p_branch,work_date);
+ IF started IS NULL OR cutoff IS NULL OR now()<started OR now()>=cutoff THEN
+ RETURN jsonb_build_object('success',false,'error','FISCAL_PURCHASE_DATE_UNVERIFIED'); END IF;
+ IF NOT public.user_may_access_branch(p_branch) OR NOT public.can_permission('purchases.manage')
+ OR NOT EXISTS(SELECT 1 FROM public.users u WHERE u.id=actor AND u.is_active)
+ OR NOT EXISTS(SELECT 1 FROM public.branches b JOIN public.organizations o ON o.id=b.organization_id
+ WHERE b.id=p_branch AND b.organization_id=org AND b.is_active AND o.is_active)
+ OR NOT private.fiscal_stage_ready(org) OR NOT private.fiscal_fresh_product_purchase_ready(org)
+ THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SCOPE_CHANGED'); END IF;
+ SELECT * INTO old FROM private.fiscal_fresh_purchase_receipt WHERE operation_id=p_operation;
+ IF FOUND THEN
+ IF old.actor_id=actor AND old.organization_id=org AND old.branch_id=p_branch AND old.request=req AND old.funding_treasury_id IS NOT DISTINCT FROM p_treasury THEN
+ RETURN jsonb_build_object('success',true,'replay',true,'operation_id',p_operation,'purchase_id',old.purchase_id,'journal_id',old.journal_id,
+ 'ledger_ids',old.ledger_ids,'committed_revision',old.committed_revision,'result',old.result,'funding_treasury_id',old.funding_treasury_id,'funding_account_id',old.funding_account_id,'batch_ids',old.product_batch_ids,'stock_transaction_ids',old.product_stock_transaction_ids); END IF;
+ RETURN jsonb_build_object('success',false,'error','FISCAL_PURCHASE_OPERATION_CONFLICT'); END IF;
+ -- Exact selected active same-branch primary cash source; never infer bank, main, or fallback.
+ IF p_payment='cash' THEN
+ SELECT t.account_id INTO cash_account FROM public.treasury_accounts t JOIN public.chart_of_accounts a ON a.id=t.account_id
+ JOIN public.account_mappings m ON m.account_id=a.id AND m.branch_id=p_branch AND m.semantic_key='cash'
+ WHERE t.id=p_treasury AND t.branch_id=p_branch AND t.organization_id=org AND t.scope='branch'
+ AND t.kind='branch_cash' AND t.account_type='cash' AND t.is_primary AND t.is_active
+ AND a.branch_id=p_branch AND a.code='1000' AND a.is_active AND a.account_type='asset'
+ FOR UPDATE OF t FOR SHARE OF a,m;
+ IF NOT FOUND OR cash_account IS DISTINCT FROM public.resolve_account_key(p_branch,'cash')
+ THEN RETURN jsonb_build_object('success',false,'error','FISCAL_CASH_FUNDING_SOURCE_UNVERIFIED'); END IF;
+ counterpart:=cash_account;
+ ELSE counterpart:=public.resolve_account_key(p_branch,'ap'); END IF;
+ inventory_account:=public.resolve_account_key(p_branch,'inventory_fg');
+ PERFORM 1 FROM public.chart_of_accounts a JOIN public.account_mappings m ON m.account_id=a.id
+ WHERE a.id=inventory_account AND a.branch_id=p_branch AND a.is_active AND a.code='1200' AND a.account_type='asset'
+ AND m.branch_id=p_branch AND m.semantic_key='inventory_fg' FOR SHARE OF a,m;
+ IF NOT FOUND THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PRODUCT_PURCHASE_ACCOUNT_UNVERIFIED'); END IF;
+ IF p_payment='credit' THEN
+ PERFORM 1 FROM public.chart_of_accounts a JOIN public.account_mappings m ON m.account_id=a.id
+ WHERE a.id=counterpart AND a.branch_id=p_branch AND a.is_active AND a.code='2000' AND a.account_type='liability'
+ AND m.branch_id=p_branch AND m.semantic_key='ap' FOR SHARE OF a,m;
+ IF NOT FOUND THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PRODUCT_PURCHASE_ACCOUNT_UNVERIFIED'); END IF;
+ END IF;
+ IF counterpart IS NULL OR inventory_account IS NULL OR counterpart=inventory_account THEN
+ RETURN jsonb_build_object('success',false,'error','FISCAL_PRODUCT_PURCHASE_ACCOUNT_UNVERIFIED'); END IF;
+ IF EXISTS(SELECT 1 FROM public.purchases WHERE branch_id=p_branch AND invoice_number=p_invoice)
+ OR EXISTS(SELECT 1 FROM public.supplier_payments sp WHERE sp.supplier_id=p_supplier AND sp.branch_id=p_branch
+ AND sp.allocation_mode='managed' AND round(sp.amount-public._supplier_payment_net_allocated(sp.id),2)>0)
+ OR NOT EXISTS(SELECT 1 FROM public.suppliers WHERE id=p_supplier AND branch_id=p_branch)
+ OR NOT EXISTS(SELECT 1 FROM public.warehouses WHERE id=p_warehouse AND branch_id=p_branch AND is_active)
+ THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PURCHASE_SOURCE_UNSUPPORTED'); END IF;
+ -- A genuine ready product and its exact configured base unit (factor 1).
+ SELECT u.unit_name INTO resolved_unit_name FROM public.products p JOIN public.product_units u ON u.product_id=p.id
+ WHERE p.id=p_product AND p.branch_id=p_branch AND p.is_active AND p.product_type='ready'
+ AND u.id=p_unit AND u.is_base AND u.conversion_factor=1 FOR UPDATE OF p FOR SHARE OF u;
+ IF NOT FOUND OR resolved_unit_name IS NULL OR btrim(resolved_unit_name)='' OR (SELECT count(*) FROM public.product_units WHERE product_id=p_product AND is_base)<>1
+ THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PRODUCT_BASE_UNIT_UNVERIFIED'); END IF;
+ IF EXISTS(SELECT 1 FROM public.inventory WHERE product_id=p_product AND branch_id IS DISTINCT FROM p_branch)
+ OR EXISTS(SELECT 1 FROM public.inventory_batches WHERE product_id=p_product AND branch_id IS DISTINCT FROM p_branch)
+ THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PRODUCT_STOCK_SCOPE_UNVERIFIED'); END IF;
+ PERFORM 1 FROM public.inventory WHERE product_id=p_product AND warehouse_id=p_warehouse FOR UPDATE;
+ PERFORM 1 FROM public.inventory_batches WHERE product_id=p_product FOR UPDATE;
+ SELECT COALESCE(sum(quantity),0) INTO prior_qty FROM public.inventory WHERE product_id=p_product AND warehouse_id=p_warehouse AND branch_id=p_branch;
+ IF prior_qty<0 OR prior_qty IS DISTINCT FROM (SELECT COALESCE(sum(quantity),0) FROM public.inventory_batches WHERE product_id=p_product AND warehouse_id=p_warehouse AND branch_id=p_branch)
+ THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PRODUCT_STOCK_SCOPE_UNVERIFIED'); END IF;
+ SELECT md5(COALESCE(jsonb_agg(to_jsonb(b) ORDER BY b.id)::text,'[]')) INTO prior_batch_digest FROM public.inventory_batches b WHERE b.product_id=p_product;
+ IF NOT EXISTS(SELECT 1 FROM pg_proc a,pg_proc b
+ WHERE a.oid='public.process_purchase(text,uuid,uuid,uuid,numeric,numeric,numeric,numeric,numeric,text,text,text,jsonb)'::regprocedure
+ AND b.oid='private.fiscal_fresh_purchase_leaf(text,uuid,uuid,uuid,numeric,numeric,numeric,numeric,numeric,text,text,text,jsonb)'::regprocedure
+ AND a.prosrc=b.prosrc AND a.prosecdef=b.prosecdef AND a.proconfig IS NOT DISTINCT FROM b.proconfig)
+ OR position('CURRENT_DATE' IN pg_get_functiondef('public._post_journal_entry(uuid,text,uuid,text,text,jsonb)'::regprocedure))=0
+ THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PURCHASE_CANONICAL_SOURCE_DRIFT'); END IF;
+ outcome:=private.fiscal_fresh_purchase_leaf(p_invoice,p_supplier,p_branch,p_warehouse,amount,0,0,amount,projected_paid,p_payment,'completed',NULL,
+ jsonb_build_array(jsonb_build_object('product_id',p_product,'unit_name',resolved_unit_name,'quantity',p_quantity,'unit_cost',p_unit_cost)));
+ IF outcome->>'success' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'FISCAL_PURCHASE_CANONICAL_FAILURE:%',outcome->>'error'; END IF;
+ pid:=(outcome->>'purchase_id')::uuid;
+ IF NOT EXISTS(SELECT 1 FROM public.purchases p WHERE id=pid AND branch_id=p_branch AND warehouse_id=p_warehouse
+ AND supplier_id=p_supplier AND invoice_number=p_invoice AND buyer_id=actor AND total=amount AND paid_amount=projected_paid AND COALESCE(returned_amount,0)=0
+ AND payment_method=p_payment AND status='completed' AND created_at>=started AND created_at<cutoff)
+ OR (SELECT count(*) FROM public.purchase_items WHERE purchase_id=pid)<>1
+ OR NOT EXISTS(SELECT 1 FROM public.purchase_items WHERE purchase_id=pid AND product_id=p_product AND raw_material_id IS NULL AND public.purchase_items.unit_name=resolved_unit_name
+ AND quantity=p_quantity AND unit_cost=p_unit_cost AND total=amount)
+ THEN RAISE EXCEPTION 'FISCAL_PURCHASE_DOCUMENT_UNVERIFIED'; END IF;
+ SELECT array_agg(j.id ORDER BY j.id) INTO journal_ids FROM public.journal_entries j
+ WHERE j.branch_id=p_branch AND j.reference_type='purchase' AND j.reference_id=pid;
+ IF cardinality(journal_ids) IS DISTINCT FROM 1 THEN RAISE EXCEPTION 'FISCAL_PURCHASE_JOURNAL_UNVERIFIED'; END IF;
+ jid:=journal_ids[1];
+ IF NOT EXISTS(SELECT 1 FROM public.journal_entries j WHERE id=jid AND entry_date=work_date)
+ OR private.fiscal_stage_current_fixed_date(org,p_branch) IS DISTINCT FROM work_date THEN RAISE EXCEPTION 'FISCAL_PURCHASE_DATE_CHANGED'; END IF;
+ SELECT round(COALESCE(sum(debit-credit),0),2),
+ round(COALESCE(sum(credit-debit) FILTER(WHERE account_id=counterpart),0),2),
+ round(COALESCE(sum(debit-credit) FILTER(WHERE account_id=inventory_account),0),2)
+ INTO net,funding_credit,inventory FROM public.journal_entry_lines WHERE journal_entry_id=jid;
+ IF net<>0 OR funding_credit<>amount OR inventory<>amount OR EXISTS(SELECT 1 FROM public.journal_entry_lines WHERE journal_entry_id=jid
+ AND account_id NOT IN(counterpart,inventory_account))
+ THEN RAISE EXCEPTION 'FISCAL_PURCHASE_JOURNAL_UNVERIFIED'; END IF;
+ -- Canonical fresh product purchase posts either exact cash or exact payable, never an extra withdrawal or allocated historic credit.
+ IF EXISTS(SELECT 1 FROM public.treasury_transactions t WHERE t.reference_type='purchase' AND t.reference_id=pid)
+ OR EXISTS(SELECT 1 FROM public.supplier_payment_allocations x WHERE x.purchase_id=pid)
+ THEN RAISE EXCEPTION 'FISCAL_PURCHASE_DUPLICATE_FUNDING_EFFECT'; END IF;
+ SELECT COALESCE(jsonb_agg(l.id::text ORDER BY l.id),'[]'::jsonb) INTO ledger_ids FROM public.inventory_ledger l WHERE l.branch_id=p_branch
+ AND l.reference_type='purchase' AND l.reference_id=pid;
+ IF jsonb_array_length(ledger_ids)=0 OR EXISTS(SELECT 1 FROM public.inventory_ledger l WHERE ledger_ids ? l.id::text
+ AND (l.warehouse_id IS DISTINCT FROM p_warehouse OR l.product_id IS DISTINCT FROM p_product OR l.raw_material_id IS NOT NULL OR l.quantity<=0))
+ OR (SELECT COALESCE(sum(l.quantity),0) FROM public.inventory_ledger l WHERE ledger_ids ? l.id::text)<>p_quantity
+ THEN RAISE EXCEPTION 'FISCAL_PURCHASE_STOCK_UNVERIFIED'; END IF;
+ SELECT COALESCE(jsonb_agg(b.id::text ORDER BY b.id),'[]'::jsonb) INTO batch_ids FROM public.inventory_batches b
+ WHERE b.source_type='purchase' AND b.source_id=pid;
+ SELECT COALESCE(jsonb_agg(s.id::text ORDER BY s.id),'[]'::jsonb) INTO stock_ids FROM public.stock_transactions s
+ WHERE s.reference_type='purchase' AND s.reference_id=pid;
+ IF jsonb_array_length(batch_ids)<>1 OR jsonb_array_length(stock_ids)<>1 OR jsonb_array_length(ledger_ids)<>1
+ OR NOT EXISTS(SELECT 1 FROM public.inventory_batches b WHERE batch_ids ? b.id::text AND b.product_id=p_product AND b.branch_id=p_branch
+ AND b.warehouse_id=p_warehouse AND b.quantity=p_quantity AND b.unit_cost=p_unit_cost)
+ OR NOT EXISTS(SELECT 1 FROM public.stock_transactions s WHERE stock_ids ? s.id::text AND s.product_id=p_product AND s.branch_id=p_branch
+ AND s.warehouse_id=p_warehouse AND s.quantity=p_quantity AND s.unit_cost=p_unit_cost AND s.transaction_type='purchase'
+ AND s.before_quantity=prior_qty AND s.after_quantity=prior_qty+p_quantity)
+ OR NOT EXISTS(SELECT 1 FROM public.inventory_ledger l WHERE ledger_ids ? l.id::text AND l.entry_type='purchase'
+ AND l.unit_cost=p_unit_cost AND l.total_cost=amount AND l.before_qty=prior_qty AND l.after_qty=prior_qty+p_quantity)
+ OR (SELECT COALESCE(sum(i.quantity),0) FROM public.inventory i WHERE i.product_id=p_product AND i.branch_id=p_branch AND i.warehouse_id=p_warehouse) IS DISTINCT FROM prior_qty+p_quantity
+ OR (SELECT md5(COALESCE(jsonb_agg(to_jsonb(b) ORDER BY b.id)::text,'[]')) FROM public.inventory_batches b WHERE b.product_id=p_product AND NOT batch_ids ? b.id::text) IS DISTINCT FROM prior_batch_digest
+ THEN RAISE EXCEPTION 'FISCAL_PRODUCT_PURCHASE_BATCH_UNVERIFIED'; END IF;
+ SELECT round(sum(quantity*unit_cost)/NULLIF(sum(quantity),0),2) INTO expected_cost FROM public.inventory_batches WHERE product_id=p_product;
+ IF NOT EXISTS(SELECT 1 FROM public.products p WHERE id=p_product AND cost_price=expected_cost) THEN
+ RAISE EXCEPTION 'FISCAL_PRODUCT_PURCHASE_COST_UNVERIFIED'; END IF;
+ revision:=(locked->>p_branch::text)::bigint;
+ UPDATE private.fiscal_period_registry r SET evidence_revision=evidence_revision+1
+ WHERE r.organization_id=org AND r.branch_id=p_branch AND r.evidence_revision=revision;
+ GET DIAGNOSTICS affected=ROW_COUNT;
+ IF affected<>1 THEN RAISE EXCEPTION 'FISCAL_PURCHASE_REVISION_CHANGED'; END IF;
+ INSERT INTO private.fiscal_fresh_purchase_receipt(operation_id,organization_id,branch_id,actor_id,purchase_id,work_date,request,journal_id,ledger_ids,result,committed_revision,funding_treasury_id,funding_account_id,product_batch_ids,product_stock_transaction_ids)
+ VALUES(p_operation,org,p_branch,actor,pid,work_date,req,jid,ledger_ids,outcome,revision+1,p_treasury,cash_account,batch_ids,stock_ids);
+ RETURN jsonb_build_object('success',true,'replay',false,'operation_id',p_operation,'purchase_id',pid,'journal_id',jid,'ledger_ids',ledger_ids,
+ 'committed_revision',revision+1,'result',outcome,'funding_treasury_id',p_treasury,'funding_account_id',cash_account,'batch_ids',batch_ids,'stock_transaction_ids',stock_ids);
+END $$;
+REVOKE ALL ON FUNCTION private.fiscal_execute_fresh_product_purchase(uuid,uuid,date,uuid,uuid,uuid,text,uuid,uuid,numeric,numeric,text),
+ private.fiscal_fresh_product_purchase_ready(uuid) FROM PUBLIC,anon,authenticated,service_role;
+COMMIT;
