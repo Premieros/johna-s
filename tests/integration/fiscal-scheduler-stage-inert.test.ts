@@ -39,7 +39,7 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   return (await observer.query<{d:string|null}>('SELECT private.fiscal_stage_current_fixed_date($1,$2)::text d',[org[branch],branch])).rows[0].d;
  }
  async function state(branch:string){
-  return (await observer.query<{day:string}>('SELECT business_date::text day FROM public.business_day_state WHERE branch_id=$1',[branch])).rows[0].day;
+  return (await observer.query<{work_date:string}>('SELECT business_date::text AS work_date FROM public.business_day_state WHERE branch_id=$1',[branch])).rows[0].work_date;
  }
  beforeAll(async()=>{
   if(!/^qa_stage_scheduler_[a-f0-9]{32}$/.test(database))throw Error('Invalid disposable database name');
