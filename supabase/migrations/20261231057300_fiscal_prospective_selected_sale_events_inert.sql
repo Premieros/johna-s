@@ -105,8 +105,8 @@ BEGIN
  INTO journal_snapshot,dr,cr,cash_effect,bank_effect,cogs
  FROM public.journal_entry_lines l WHERE l.journal_entry_id=j.id;
  IF journal_snapshot IS NULL OR dr IS DISTINCT FROM cr OR cogs IS NULL
- OR cash_effect IS DISTINCT FROM CASE WHEN p_kind='sale' THEN COALESCE(cash,0) ELSE -COALESCE(cash,0) END
- OR COALESCE(bank_effect,0) IS DISTINCT FROM CASE WHEN p_kind='sale' THEN COALESCE(card,0) ELSE -COALESCE(card,0) END
+ OR cash_effect IS DISTINCT FROM (CASE WHEN p_kind='sale' THEN COALESCE(cash,0) ELSE -COALESCE(cash,0) END)
+ OR COALESCE(bank_effect,0) IS DISTINCT FROM (CASE WHEN p_kind='sale' THEN COALESCE(card,0) ELSE -COALESCE(card,0) END)
  OR (p_kind='sale' AND cogs<=0) OR (p_kind='refund' AND cogs>=0)
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SALES_JOURNAL_UNVERIFIED'); END IF;
  SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) INTO stock_snapshot FROM public.inventory_ledger l
