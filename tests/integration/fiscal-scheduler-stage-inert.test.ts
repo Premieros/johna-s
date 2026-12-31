@@ -935,6 +935,124 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   expect((await observer.query('SELECT * FROM private.fiscal_shift_open_source WHERE shift_id=$1',[shiftId])).rows).toEqual(openingProof);
   expect((await observer.query('SELECT * FROM private.fiscal_sale_source WHERE sale_id=$1',[saleId])).rows).toEqual(saleProof);
  },35000);
+
+ it('trusted isolated one-branch worker dispatch commits independently from a pending and failed sibling at actual cutoff',async()=>{
+  // Two new synthetic branches, no live scheduler or cron is invoked.
+  // One has an actual counted shift; the other deliberately retains an open
+  // shift. Neither worker result is automatically owner period evidence.
+  const actor=ids.users.super_admin,orgId=org[ids.branchB];
+  const fixture:Array<{branch:string;wh:string;product:string;unit:string;counted:boolean;day?:string;cutoff?:Date;shift?:string;sale?:string}>=[];
+  for(const counted of [true,false]){
+   const branch=(await observer.query<{id:string}>("INSERT INTO public.branches(name,organization_id) VALUES($1,$2) RETURNING id",[counted?'QA dispatch counted':'QA dispatch open',orgId])).rows[0].id;
+   await observer.query('SELECT public.seed_account_mappings($1)',[branch]);await observer.query('SELECT public.seed_treasury_accounts($1)',[branch]);
+   const wh=(await observer.query<{id:string}>("INSERT INTO public.warehouses(name,branch_id,is_active,is_default) VALUES('QA dispatch warehouse',$1,true,true) RETURNING id",[branch])).rows[0].id;
+   const product=randomUUID(),unit=randomUUID();
+   await observer.query('INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active) VALUES($1,$2,$3,10,20,true)',[product,'QA dispatch product',branch]);
+   await observer.query("INSERT INTO public.inventory_units(id,code,name,unit_type,branch_id,cost_price,sale_price,is_active) VALUES($1,$2,'QA dispatch unit','ready',$3,10,20,true)",[unit,'QA-DISPATCH-'+unit,branch]);
+   await observer.query('INSERT INTO public.product_unit_links(product_id,unit_id,quantity) VALUES($1,$2,1)',[product,unit]);
+   await observer.query('INSERT INTO public.inventory_unit_batches(unit_id,branch_id,warehouse_id,quantity,unit_cost) VALUES($1,$2,$3,10,10)',[unit,branch,wh]);
+   await attachRawComponentToUnit(observer,unit,branch,wh,10,10);
+   fixture.push({branch,wh,product,unit,counted});
+  }
+  // Configure the identical real near-future cutoff only after setup;
+  // no clock override or past timestamp reconstruction.
+  await observer.query(`INSERT INTO public.branch_settings(branch_id,business_day_mode,business_day_start,business_day_end)
+   SELECT x,'fixed_time',((now()-interval '30 minutes') AT TIME ZONE 'Africa/Cairo')::time,((now()+interval '10 seconds') AT TIME ZONE 'Africa/Cairo')::time
+   FROM unnest($1::uuid[]) x ON CONFLICT(branch_id) DO UPDATE SET business_day_mode=EXCLUDED.business_day_mode,business_day_start=EXCLUDED.business_day_start,business_day_end=EXCLUDED.business_day_end`,[fixture.map(f=>f.branch)]);
+  for(const f of fixture){
+   f.day=(await observer.query<{d:string}>('SELECT private.current_fixed_business_date($1,now())::text d',[f.branch])).rows[0].d;
+   f.cutoff=(await observer.query<{cutoff:Date}>('SELECT private.business_day_fixed_cutoff($1,$2) cutoff',[f.branch,f.day])).rows[0].cutoff;
+   await observer.query(`INSERT INTO public.business_day_state(branch_id,business_date,started_at,updated_at)
+     VALUES($1,$2::date,($2::date+(SELECT business_day_start FROM public.branch_settings WHERE branch_id=$1)) AT TIME ZONE 'Africa/Cairo',now())`,[f.branch,f.day]);
+   await observer.query('INSERT INTO private.fiscal_period_registry(branch_id,organization_id,sealed_through,first_period_start,evidence_revision) VALUES($1,$2,$3::date-1,$3,0)',[f.branch,orgId,f.day]);
+   expect((await observer.query<{d:string|null}>('SELECT private.fiscal_stage_current_fixed_date($1,$2)::text d',[orgId,f.branch])).rows[0].d).toBe(f.day);
+   await a.query('BEGIN');const opened=await runAsPersist(a,actor,"SELECT public.open_shift($1,0,'QA scheduler source opening') r",[f.branch]);
+   expect(opened.error).toBeUndefined();expect(opened.rows[0].r,JSON.stringify(opened.rows[0].r)).toMatchObject({success:true,already_open:false});
+   f.shift=(opened.rows[0].r as {shift_id:string}).shift_id;await a.query('COMMIT');
+   const items=JSON.stringify([{product_id:f.product,unit_name:'piece',quantity:1,unit_price:20,discount_amount:0,bonus_quantity:0,total:20}]);
+   await a.query('BEGIN');const sale=await runAsPersist(a,actor,`SELECT public.process_sale(
+    p_invoice_number := $1,p_branch_id := $2,p_warehouse_id := $3,p_customer_id := NULL,p_salesperson_id := NULL,
+    p_subtotal := 20,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 20,p_paid_amount := 20,
+    p_payment_method := 'cash',p_status := 'completed',p_items := $4::jsonb,p_shift_id := $5,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) r`,
+    ['QA-DISPATCH-'+randomUUID(),f.branch,f.wh,items,f.shift]);
+   expect(sale.error).toBeUndefined();expect(sale.rows[0].r,JSON.stringify(sale.rows[0].r)).toMatchObject({success:true});f.sale=(sale.rows[0].r as {sale_id:string}).sale_id;await a.query('COMMIT');
+   if(f.counted){
+    await a.query('BEGIN');const close=await runAsPersist(a,actor,"SELECT public.close_shift($1,22,'QA scheduler counted source') r",[f.shift]);
+    expect(close.error).toBeUndefined();expect(close.rows[0].r,JSON.stringify(close.rows[0].r)).toMatchObject({success:true,expected:20,actual:22,difference:2});await a.query('COMMIT');
+   }
+  }
+  const [counted,open]=fixture;
+  expect(counted.cutoff).toEqual(open.cutoff);expect(await revision(counted.branch)).toBe(3);expect(await revision(open.branch)).toBe(2);
+  async function dispatchSources(f:typeof counted){
+   return {
+    shift:(await observer.query('SELECT to_jsonb(s) AS shift_row FROM public.shifts s WHERE id=$1',[f.shift])).rows,
+    opening:(await observer.query('SELECT * FROM private.fiscal_shift_open_source WHERE shift_id=$1',[f.shift])).rows,
+    counted:(await observer.query('SELECT * FROM private.fiscal_shift_close_source WHERE shift_id=$1',[f.shift])).rows,
+    sale:(await observer.query('SELECT * FROM private.fiscal_sale_source WHERE sale_id=$1',[f.sale])).rows
+   };
+  }
+  const countedSources=await dispatchSources(counted),openSources=await dispatchSources(open);
+  expect(countedSources.opening).toHaveLength(1);expect(countedSources.counted).toHaveLength(1);expect(countedSources.sale).toHaveLength(1);
+  expect(openSources.opening).toHaveLength(1);expect(openSources.counted).toHaveLength(0);expect(openSources.sale).toHaveLength(1);
+  const countState=(await observer.query('SELECT to_jsonb(s) state FROM public.business_day_state s WHERE branch_id=$1',[counted.branch])).rows;
+  const openState=(await observer.query('SELECT to_jsonb(s) state FROM public.business_day_state s WHERE branch_id=$1',[open.branch])).rows;
+  // The real legacy all-branch worker remains unchanged. The test-only
+  // dispatcher enumerates only the dedicated branches in a separate query,
+  // then uses one owned postgres connection/transaction per branch.
+  const hints=(await observer.query<{branch_id:string;work_date:string}>(`SELECT s.branch_id,s.business_date::text work_date FROM public.business_day_state s
+   JOIN public.branches b ON b.id=s.branch_id AND b.is_active
+   JOIN public.branch_settings bs ON bs.branch_id=s.branch_id AND bs.business_day_mode='fixed_time'
+   WHERE s.branch_id=ANY($1::uuid[]) AND private.business_day_fixed_cutoff(s.branch_id,s.business_date)<=now()
+   ORDER BY s.branch_id LIMIT 2`,[fixture.map(f=>f.branch)])).rows;
+  expect(hints).toHaveLength(0);
+  await observer.query('SELECT pg_sleep(GREATEST(0,extract(epoch FROM ($1::timestamptz-clock_timestamp()))+0.15)::float8)',[counted.cutoff]);
+  const dueHints=(await observer.query<{branch_id:string;work_date:string}>(`SELECT s.branch_id,s.business_date::text work_date FROM public.business_day_state s
+   JOIN public.branches b ON b.id=s.branch_id AND b.is_active
+   JOIN public.branch_settings bs ON bs.branch_id=s.branch_id AND bs.business_day_mode='fixed_time'
+   WHERE s.branch_id=ANY($1::uuid[]) AND private.business_day_fixed_cutoff(s.branch_id,s.business_date)<=now()
+   ORDER BY s.branch_id LIMIT 2`,[fixture.map(f=>f.branch)])).rows;
+  expect(dueHints).toHaveLength(2);for(const f of fixture)expect(dueHints).toContainEqual({branch_id:f.branch,work_date:f.day});
+  await observer.query("CREATE OR REPLACE FUNCTION private.fiscal_scheduler_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT false $qa$");
+  await a.query('BEGIN');expect(await stagedBranch(a,counted.branch)).toMatchObject({success:false,error:'FISCAL_SCHEDULER_NOT_READY'});await a.query('ROLLBACK');
+  await observer.query("CREATE OR REPLACE FUNCTION private.fiscal_scheduler_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
+  // Actual native worker transactions are independent. A returns success
+  // in its pending transaction, but a dispatcher must not report that as
+  // committed; B must be able to commit while A still holds its scope.
+  await a.query('BEGIN');expect((await a.query('SELECT auth.uid() actor')).rows[0].actor).toBeNull();
+  const pendingCounted=await stagedBranch(a,counted.branch);expect(pendingCounted,JSON.stringify(pendingCounted)).toMatchObject({success:true,kind:'snapshot',business_date:counted.day});
+  await b.query('BEGIN');await b.query("SET LOCAL lock_timeout='3s'");expect((await b.query('SELECT auth.uid() actor')).rows[0].actor).toBeNull();
+  const committedOpen=await stagedBranch(b,open.branch);expect(committedOpen,JSON.stringify(committedOpen)).toMatchObject({success:true,kind:'snapshot',business_date:open.day});await b.query('COMMIT');
+  expect(await saved(observer,counted.branch,counted.day!)).toHaveLength(0);expect(await revision(counted.branch)).toBe(3);
+  const openSaved=await saved(observer,open.branch,open.day!);expect(openSaved).toHaveLength(1);expect(openSaved[0].id).toBe(committedOpen.daily_close_id);
+  expect(await revision(open.branch)).toBe(3);expect((await observer.query('SELECT to_jsonb(s) state FROM public.business_day_state s WHERE branch_id=$1',[open.branch])).rows).not.toEqual(openState);
+  await a.query('ROLLBACK');
+  expect(await saved(observer,counted.branch,counted.day!)).toHaveLength(0);expect((await observer.query('SELECT to_jsonb(s) state FROM public.business_day_state s WHERE branch_id=$1',[counted.branch])).rows).toEqual(countState);expect(await revision(counted.branch)).toBe(3);
+  // One branch-specific terminal failure, installed only in the disposable
+  // database and removed before retry. B's committed outcome is preserved.
+  await observer.query(`CREATE FUNCTION private.qa_dispatch_branch_failure() RETURNS trigger LANGUAGE plpgsql AS $q$
+    BEGIN IF NEW.branch_id='${counted.branch}'::uuid THEN RAISE EXCEPTION 'QA_DISPATCH_BRANCH_FAILED'; END IF;RETURN NEW;END;$q$;
+    CREATE TRIGGER qa_dispatch_branch_failure BEFORE UPDATE ON private.fiscal_period_registry FOR EACH ROW EXECUTE FUNCTION private.qa_dispatch_branch_failure();`);
+  await a.query('BEGIN');const failed=await stagedBranch(a,counted.branch);expect(failed).toMatchObject({success:false,error:'FISCAL_SCHEDULER_WRITE_FAILED'});await a.query('ROLLBACK');
+  expect(await saved(observer,counted.branch,counted.day!)).toHaveLength(0);expect((await observer.query('SELECT to_jsonb(s) state FROM public.business_day_state s WHERE branch_id=$1',[counted.branch])).rows).toEqual(countState);expect(await revision(counted.branch)).toBe(3);
+  expect(await saved(observer,open.branch,open.day!)).toEqual(openSaved);expect(await revision(open.branch)).toBe(3);
+  await observer.query('DROP TRIGGER qa_dispatch_branch_failure ON private.fiscal_period_registry;DROP FUNCTION private.qa_dispatch_branch_failure();');
+  await a.query('BEGIN');const committedCounted=await stagedBranch(a,counted.branch);expect(committedCounted,JSON.stringify(committedCounted)).toMatchObject({success:true,kind:'snapshot',business_date:counted.day});await a.query('COMMIT');
+  const countedSaved=await saved(observer,counted.branch,counted.day!);expect(countedSaved).toHaveLength(1);expect(countedSaved[0].id).toBe(committedCounted.daily_close_id);expect(await revision(counted.branch)).toBe(4);
+  // Replaying stale candidate hints revalidates actual next state in each
+  // branch; no extra report or revision. System close actor is NULL and the
+  // configured boundary is not an owner cash count.
+  for(const f of fixture){
+   const expected=f.counted?4:3;
+   const next=(await observer.query<{d:string}>('SELECT ($1::date+1)::text d',[f.day])).rows[0].d;expect(await state(f.branch)).toBe(next);
+   await a.query('BEGIN');expect(await stagedBranch(a,f.branch)).toMatchObject({success:false,error:'FISCAL_DAY_NOT_DUE'});await a.query('ROLLBACK');expect(await revision(f.branch)).toBe(expected);
+   const packet=(await observer.query('SELECT id,closed_at,closed_by,report_snapshot FROM public.daily_closes WHERE branch_id=$1 AND business_date=$2',[f.branch,f.day])).rows;
+   expect(packet).toHaveLength(1);expect(packet[0]).toMatchObject({closed_at:f.cutoff,closed_by:null,report_snapshot:expect.objectContaining({cash_sales:20,net_sales:20,shifts:[expect.objectContaining({shift_id:f.shift,status:f.counted?'closed':'open'})],sales_details:[expect.objectContaining({sale_id:f.sale,paid_amount:20})]})});
+   expect((await observer.query('SELECT daily_close_id FROM private.fiscal_manual_day_close_source WHERE daily_close_id=$1',[packet[0].id])).rows).toHaveLength(0);
+   expect((await observer.query('SELECT daily_close_id FROM private.fiscal_rollover_source WHERE daily_close_id=$1',[packet[0].id])).rows).toHaveLength(0);
+  }
+  expect(await dispatchSources(counted)).toEqual(countedSources);expect(await dispatchSources(open)).toEqual(openSources);
+  expect(await saved(observer,open.branch,open.day!)).toEqual(openSaved);expect(await saved(observer,counted.branch,counted.day!)).toEqual(countedSaved);
+ },40000);
  it('catalogue exact installed workflow candidates and trigger bindings for remaining integration review',async()=>{
   // Metadata only from the owned synthetic schema; source text is not printed.
   const inventory=(await observer.query<{schema:string;name:string;signature:string;mutation_candidate:boolean;dynamic_candidate:boolean}>(`SELECT n.nspname schema,p.proname name,pg_get_function_identity_arguments(p.oid) signature,
