@@ -183,7 +183,10 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive stan
     const publicSig='public.process_purchase_return(uuid,jsonb,text)',leafSig='private.fiscal_standalone_return_leaf(uuid,jsonb,text)';
     const definition=async(sig:string)=>(await q<{d:string}>("SELECT pg_get_functiondef($1::regprocedure) d",[sig]))[0].d;
     const originalDef=await definition(publicSig),cloneDef=await definition(leafSig);
-    expect(cloneDef.replace("CREATE OR REPLACE FUNCTION private.fiscal_standalone_return_leaf(","CREATE OR REPLACE FUNCTION public.process_purchase_return(")).toBe(originalDef);
+    // Exact pinned original private leaf remains unchanged; public now has only the verified inactive routing transformation.
+    expect((await q("SELECT md5(pg_get_functiondef($1::regprocedure)) d",[leafSig]))[0].d).toBe('0b17abba231d69be106b6c255c189565');
+    expect(cloneDef.replace("CREATE OR REPLACE FUNCTION private.fiscal_standalone_return_leaf(","CREATE OR REPLACE FUNCTION public.process_purchase_return(")).not.toBe(originalDef);
+    expect((await q('SELECT private.fiscal_standalone_return_route_source_current() ok'))[0]).toEqual({ok:true});
     for(const sig of [leafSig,'private.fiscal_execute_standalone_return(uuid,uuid,jsonb,text)','private.fiscal_standalone_return_ready(uuid)']){
       expect((await q("SELECT has_function_privilege('authenticated',$1,'EXECUTE') auth,has_function_privilege('anon',$1,'EXECUTE') anon,has_function_privilege('service_role',$1,'EXECUTE') service",[sig]))[0]).toEqual({auth:false,anon:false,service:false});
     }
