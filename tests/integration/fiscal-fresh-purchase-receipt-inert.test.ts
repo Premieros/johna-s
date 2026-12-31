@@ -22,7 +22,7 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive fres
   const rawAId = randomUUID();
   const rawBId = randomUUID();
   const orgId=randomUUID(),otherOrgId=randomUUID();
-  const oldStamp='2026-09-01T09:30:00Z',oldDate='2026-09-01';
+  const oldDate='2026-09-01';
   const manageRole = `qa_purchase_manage_${randomUUID().slice(0, 8)}`;
   const viewRole = `qa_purchase_view_${randomUUID().slice(0, 8)}`;
 
@@ -39,15 +39,6 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive fres
     }
   }
 
-  async function asUser<T>(actorId: string, fn: () => Promise<T>): Promise<T> {
-    await client.query(`SELECT set_config('app.user_id', $1, true)`, [actorId]);
-    await client.query(`SET LOCAL ROLE authenticated`);
-    try { return await fn(); }
-    finally {
-      await client.query('RESET ROLE').catch(() => {});
-      await client.query('RESET app.user_id').catch(() => {});
-    }
-  }
 
   async function rawQty(rawId: string): Promise<number> {
     const rows = await q<{ quantity: string }>(
@@ -131,7 +122,6 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive fres
      ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at`,[branchId,d.d,start]);
     return (await q<{d:string|null}>('SELECT private.fiscal_stage_current_fixed_date($1,$2)::text d',[orgId,branchId]))[0].d;
   }
-  async function rev(){return Number((await q<{n:string}>('SELECT evidence_revision::text n FROM private.fiscal_period_registry WHERE branch_id=$1',[branchId]))[0].n);}
 
   type R={success:boolean;error?:string;replay?:boolean;purchase_id?:string;journal_id?:string;ledger_ids?:string[];committed_revision?:number;result?:unknown};
   async function issue(key:string|null,invoice:string,date:string,qty=2,actor=manageUserId){
