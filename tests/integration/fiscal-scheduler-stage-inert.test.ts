@@ -199,7 +199,7 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
     let blocked=false;
     for(let i=0;i<60;i++){
      const r=(await observer.query<{blocked:boolean}>('SELECT $1::int=ANY(pg_blocking_pids($2::int)) blocked',[pidA,pidB])).rows[0];
-     if(r.blocked){blocked=true;relations=(await observer.query<{relation:string}>("SELECT COALESCE(c.relname,'waiting:'+l.locktype) relation FROM pg_locks l LEFT JOIN pg_class c ON c.oid=l.relation WHERE l.pid=$1 AND (l.locktype='tuple' OR NOT l.granted) ORDER BY relation",[pidB])).rows.map(x=>x.relation);break;}
+     if(r.blocked){blocked=true;relations=(await observer.query<{relation:string}>("SELECT COALESCE(c.relname,'waiting:'||l.locktype) relation FROM pg_locks l LEFT JOIN pg_class c ON c.oid=l.relation WHERE l.pid=$1 AND (l.locktype='tuple' OR NOT l.granted) ORDER BY relation",[pidB])).rows.map(x=>x.relation);break;}
      await new Promise(resolve=>setTimeout(resolve,25));
     }
     expect(blocked,'native branch B currently waits behind branch A').toBe(true);
