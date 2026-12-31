@@ -7,7 +7,7 @@ import { activateApprovedRawFixture, installApprovedRawWriterFixture } from './a
 const dbUrl = getDbUrl();
 const skip = !dbUrl || !['localhost','127.0.0.1','[::1]'].includes(new URL(dbUrl).hostname);
 
-describe.skipIf(skip).each(['legacy','approved'] as const)('QA prospective correction guard, rollback-only (%s)', (engine) => {
+describe.skipIf(skip).each(['legacy','approved'] as const)('Actual staged prospective correction guard, rollback-only (%s)', (engine) => {
   let client: pg.Client;
   const branchId = randomUUID();
   const warehouseId = randomUUID();
@@ -141,7 +141,7 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('QA prospective corre
       (SELECT md5(jsonb_agg(to_jsonb(c) ORDER BY id)::text) FROM public.daily_closes c WHERE branch_id=$1) saved,
       (SELECT md5(jsonb_agg(to_jsonb(p) ORDER BY id)::text) FROM public.purchases p WHERE branch_id=$2) other`,[branchId,otherBranchId]))[0];
   }
-  it('uses actual original-date correction path, shared registry guard, immutable old snapshot and same-day valid correction',async()=>{
+  it('uses installed actual original-date correction guard, immutable old snapshot, rollback and same-day valid correction',async()=>{
     const oldId=await purchase('QA-OLD-'+randomUUID());
     // Same synthetic original-date fixture used by existing canonical correction test.
     await q("UPDATE public.purchases SET created_at=$2 WHERE id=$1",[oldId,oldStamp]);
@@ -170,25 +170,20 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('QA prospective corre
     // Synthetic private metadata, not a trusted owner confirmation. The #749
     // separate actual receipt test proves that transaction independently.
     await q("INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start,evidence_revision) VALUES($1,$2,$3,0),($4,$5,$3,0)",[branchId,orgId,oldDate,otherBranchId,otherOrgId]);
-    // Overlay is rollback-only test feasibility, never installed by migrations.
-    // Common ordered registry lock before any invoice row lock, then recheck
-    // original journal date and receipt boundary before reversal.
-    const patched=d.replace("  v_purchase public.purchases%ROWTYPE;","  v_purchase public.purchases%ROWTYPE;\n  qa_org uuid; qa_branch uuid; qa_locked jsonb;")
-      .replace(lockMarker,`  qa_branch:=v_purchase.branch_id;
-  SELECT organization_id INTO qa_org FROM public.branches WHERE id=qa_branch;
-  qa_locked:=private.fiscal_scope_revisions(qa_org,ARRAY[v_purchase.branch_id]);
-  IF qa_locked IS NULL THEN RAISE EXCEPTION 'QA_CORRECTION_SCOPE_UNKNOWN'; END IF;
-`+lockMarker)
-      .replace(sourceMarker,`  IF v_purchase.branch_id IS DISTINCT FROM qa_branch THEN RAISE EXCEPTION 'QA_CORRECTION_SCOPE_CHANGED'; END IF;
-  IF v_original_entry_date IS NULL AND EXISTS(SELECT 1 FROM private.fiscal_prospective_receipt r WHERE r.organization_id=qa_org)
-  THEN RAISE EXCEPTION 'QA_CORRECTION_ORIGINAL_DATE_UNKNOWN'; END IF;
-`+sourceMarker+`
-  PERFORM private.fiscal_assert_open_date(qa_org,v_purchase.branch_id,v_original_entry_date);
-  IF EXISTS(SELECT 1 FROM private.fiscal_prospective_receipt r WHERE r.organization_id=qa_org
-      AND r.final_boundaries ? v_purchase.branch_id::text
-      AND v_original_created_at < (r.final_boundaries->v_purchase.branch_id::text->>'window_end')::timestamptz)
-  THEN RAISE EXCEPTION 'FISCAL_PROSPECTIVE_PERIOD_FROZEN'; END IF;`);
-    await client.query(patched);
+    // Actual installed inert binding, no patched runtime overlay in this test.
+    // The isolated fixture explicitly enables only the stage and resolves the
+    // real current branch work date; the old journal remains authoritative.
+    expect(d.indexOf('v_fiscal_purchase_scope:=private.fiscal_purchase_correction_enter')).toBeLessThan(d.indexOf(lockMarker));
+    expect(d.indexOf('v_fiscal_purchase_context:=private.fiscal_purchase_correction_validate')).toBeLessThan(d.indexOf(sourceMarker));
+    expect((await q<{ready:boolean}>('SELECT private.fiscal_purchase_correction_ready($1) ready',[orgId]))[0].ready).toBe(false);
+    await client.query("SET LOCAL TIME ZONE 'Africa/Cairo'");
+    await q("INSERT INTO public.branch_settings(branch_id,business_day_mode,business_day_start,business_day_end) VALUES($1,'fixed_time','00:00','00:00') ON CONFLICT(branch_id) DO UPDATE SET business_day_mode=EXCLUDED.business_day_mode,business_day_start=EXCLUDED.business_day_start,business_day_end=EXCLUDED.business_day_end",[branchId]);
+    const currentDay=(await q<{d:string}>('SELECT private.current_fixed_business_date($1,now())::text d',[branchId]))[0].d;
+    await q("INSERT INTO public.business_day_state(branch_id,business_date,started_at) VALUES($1,$2,$2::date::timestamp AT TIME ZONE 'Africa/Cairo') ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at",[branchId,currentDay]);
+    expect((await q<{d:string|null}>('SELECT private.fiscal_stage_current_fixed_date($1,$2)::text d',[orgId,branchId]))[0].d).toBe(currentDay);
+    await client.query("CREATE OR REPLACE FUNCTION private.fiscal_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
+    await client.query("CREATE OR REPLACE FUNCTION private.fiscal_purchase_correction_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
+    const revision=async()=>Number((await q<{n:string}>('SELECT evidence_revision::text n FROM private.fiscal_period_registry WHERE branch_id=$1',[branchId]))[0].n);
     const request=randomUUID(),capture=randomUUID(),receipt=randomUUID(),boundary={[branchId]:{window_end:'2026-09-02T01:00:00Z'}};
     await q("INSERT INTO private.fiscal_prospective_capture(id,organization_id,request_id,owner_id,through_date,branch_revisions,boundaries) VALUES($1,$2,$3,$4,$5,$6,$7)",[capture,orgId,request,userId,oldDate,{[branchId]:0},boundary]);
     await q("INSERT INTO private.fiscal_prospective_receipt(id,organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'{}','{}')",[receipt,orgId,capture,request,userId,oldDate,{[branchId]:0},boundary]);
@@ -200,10 +195,57 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('QA prospective corre
     try{await expect(correction(oldId,manageUserId)).rejects.toThrow(/FISCAL_PROSPECTIVE_PERIOD_FROZEN/);}
     finally{await client.query('ROLLBACK TO SAVEPOINT refused_old');await client.query('RELEASE SAVEPOINT refused_old');}
     expect(await state()).toEqual(frozen);expect(await rawQty(rawAId)).toBe(qty);
+    expect(await revision()).toBe(0);
+    // Explicit synthetic old-timestamp/new-journal-date contradiction is not
+    // accepted merely because the accounting date happens to be newer.
+    await client.query('SAVEPOINT contradictory_source');
+    try{
+      const contradiction=await purchase('QA-CONTRADICT-'+randomUUID());
+      await q("UPDATE public.purchases SET created_at=$2 WHERE id=$1",[contradiction,oldStamp]);
+      await q("UPDATE public.journal_entries SET created_at=$2,entry_date=$3 WHERE reference_type='purchase' AND reference_id=$1",[contradiction,oldStamp,currentDay]);
+      const unchanged=await state();
+      await client.query('SAVEPOINT refused_contradiction');
+      try{await expect(correction(contradiction,manageUserId)).rejects.toThrow(/FISCAL_PROSPECTIVE_PERIOD_FROZEN/);}
+      finally{await client.query('ROLLBACK TO SAVEPOINT refused_contradiction');await client.query('RELEASE SAVEPOINT refused_contradiction');}
+      expect(await state()).toEqual(unchanged);expect(await revision()).toBe(0);
+    }finally{await client.query('ROLLBACK TO SAVEPOINT contradictory_source');await client.query('RELEASE SAVEPOINT contradictory_source');}
+    // Missing original journal in a disposable synthetic fixture must never
+    // fall back to guessed calendar date while the stage is enabled.
+    await client.query('SAVEPOINT missing_source');
+    try{
+      const missing=(await q<{id:string}>("INSERT INTO public.purchases(branch_id,warehouse_id,supplier_id,invoice_number,subtotal,total,paid_amount,payment_method,status) VALUES($1,$2,$3,$4,100,100,100,'cash','completed') RETURNING id",[branchId,warehouseId,supplierId,'QA-MISSING-'+randomUUID()]))[0].id;
+      const unchanged=await state();
+      await client.query('SAVEPOINT refused_missing');
+      try{await expect(correction(missing,manageUserId)).rejects.toThrow(/FISCAL_PURCHASE_CORRECTION_ORIGINAL_DATE_UNKNOWN/);}
+      finally{await client.query('ROLLBACK TO SAVEPOINT refused_missing');await client.query('RELEASE SAVEPOINT refused_missing');}
+      expect(await state()).toEqual(unchanged);expect(await revision()).toBe(0);
+    }finally{await client.query('ROLLBACK TO SAVEPOINT missing_source');await client.query('RELEASE SAVEPOINT missing_source');}
+    expect(await state()).toEqual(frozen);
     const newer=await purchase('QA-NEW-'+randomUUID());
-    const afterPurchase=await rawQty(rawAId);
+    const original=(await q<{created_at:Date}>('SELECT created_at FROM public.purchases WHERE id=$1',[newer]))[0];
+    const originalJ=await q<{id:string;d:string}>("SELECT id,entry_date::text d FROM public.journal_entries WHERE branch_id=$2 AND reference_type='purchase' AND reference_id=$1 ORDER BY id",[newer,branchId]);
+    expect(originalJ).toHaveLength(1);expect(originalJ[0].d).toBe(currentDay);
+    const afterPurchase=await rawQty(rawAId),beforeCorrection=await state();
+    await client.query('SAVEPOINT stage_fault');
+    try{
+      await client.query(`CREATE FUNCTION private.qa_purchase_correction_touch_failure() RETURNS trigger LANGUAGE plpgsql AS $q$
+        BEGIN RAISE EXCEPTION 'QA_PURCHASE_CORRECTION_TOUCH_FAILED'; END;$q$;
+        CREATE TRIGGER qa_purchase_correction_touch_failure BEFORE UPDATE ON private.fiscal_period_registry FOR EACH ROW EXECUTE FUNCTION private.qa_purchase_correction_touch_failure();`);
+      await client.query('SAVEPOINT fault_request');
+      try{await expect(correction(newer,manageUserId)).rejects.toThrow(/QA_PURCHASE_CORRECTION_TOUCH_FAILED/);}
+      finally{await client.query('ROLLBACK TO SAVEPOINT fault_request');await client.query('RELEASE SAVEPOINT fault_request');}
+      expect(await state()).toEqual(beforeCorrection);expect(await rawQty(rawAId)).toBe(afterPurchase);expect(await revision()).toBe(0);
+      expect(await q('SELECT previous_purchase_id FROM private.fiscal_purchase_correction_source WHERE previous_purchase_id=$1',[newer])).toHaveLength(0);
+    }finally{await client.query('ROLLBACK TO SAVEPOINT stage_fault');await client.query('RELEASE SAVEPOINT stage_fault');}
     const result=await correction(newer,manageUserId);expect(result[0].r).toMatchObject({success:true});
-    expect(await rawQty(rawAId)).toBe(afterPurchase+1000);
+    const replacement=result[0].r.purchase_id!;
+    expect(await rawQty(rawAId)).toBe(afterPurchase+1000);expect(await revision()).toBe(1);
+    const proof=(await q('SELECT previous_purchase_id,replacement_purchase_id,branch_id,effective_date::text effective_date,original_created_at,original_journal_ids,replacement_journal_id,reversal_journal_id FROM private.fiscal_purchase_correction_source WHERE previous_purchase_id=$1',[newer]))[0];
+    expect(proof).toMatchObject({previous_purchase_id:newer,replacement_purchase_id:replacement,branch_id:branchId,effective_date:currentDay,original_created_at:original.created_at,original_journal_ids:[originalJ[0].id],replacement_journal_id:expect.any(String),reversal_journal_id:expect.any(String)});
+    expect(await q("SELECT reference_type,entry_date::text d,created_at FROM public.journal_entries WHERE id=ANY($1::uuid[]) ORDER BY reference_type",[[proof.replacement_journal_id,proof.reversal_journal_id]])).toEqual([{reference_type:'purchase',d:currentDay,created_at:original.created_at},{reference_type:'purchase_return',d:currentDay,created_at:original.created_at}]);
+    expect((await correction(newer,manageUserId))[0].r).toMatchObject({success:false,error:'PURCHASE_EDIT_STATUS_NOT_ALLOWED'});
+    expect(await revision()).toBe(1);expect(await rawQty(rawAId)).toBe(afterPurchase+1000);
     expect((await state()).saved).toBe(frozen.saved);expect((await state()).other).toBe(frozen.other);
+    expect((await q<{n:string}>('SELECT evidence_revision::text n FROM private.fiscal_period_registry WHERE branch_id=$1',[otherBranchId]))[0].n).toBe('0');
   });
 });
