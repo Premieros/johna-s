@@ -22,7 +22,7 @@ CREATE TRIGGER fiscal_prospective_sale_event_pin_immutable BEFORE UPDATE OR DELE
 CREATE FUNCTION private.fiscal_observe_selected_sale_event(p_org uuid,p_branch uuid,p_sale uuid,p_kind text,p_day date,p_old boolean)
 RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
 DECLARE s public.sales%ROWTYPE; j public.journal_entries%ROWTYPE; source_shift uuid; source_date date;
- line_snapshot jsonb; tender_snapshot jsonb; drawer_snapshot jsonb; journal_snapshot jsonb; stock_snapshot jsonb;
+ line_snapshot jsonb; v_tender_snapshot jsonb; drawer_snapshot jsonb; journal_snapshot jsonb; stock_snapshot jsonb;
  cash numeric; card numeric; gross numeric; line_total numeric; dr numeric; cr numeric; cogs numeric;
  cash_gl uuid; bank_gl uuid; cost_gl uuid; cash_effect numeric; bank_effect numeric; journal_count int;
  new_tenders jsonb; res jsonb; n int;
@@ -44,7 +44,7 @@ BEGIN
    IF s.payment_method='cash' THEN
     SELECT shift_id,effective_date INTO source_shift,source_date FROM private.fiscal_sale_source WHERE sale_id=p_sale AND branch_id=p_branch;
    ELSE
-    SELECT shift_id,effective_date,tender_snapshot INTO source_shift,source_date,new_tenders FROM private.fiscal_split_sale_source WHERE sale_id=p_sale AND branch_id=p_branch;
+    SELECT f.shift_id,f.effective_date,f.tender_snapshot INTO source_shift,source_date,new_tenders FROM private.fiscal_split_sale_source f WHERE f.sale_id=p_sale AND f.branch_id=p_branch;
    END IF;
    IF NOT FOUND OR source_date IS DISTINCT FROM p_day THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SALES_EVENT_DATE_UNVERIFIED'); END IF;
  ELSE
@@ -72,16 +72,16 @@ BEGIN
  -- Split original tender rows' amounts are immutable witness values; ignore
  -- subsequent refunded_amount and current invoice paid/refunded totals.
  IF s.payment_method='split' THEN
-  SELECT jsonb_agg(jsonb_build_object('id',id,'payment_method',payment_method,'amount',amount) ORDER BY id) INTO tender_snapshot
+  SELECT jsonb_agg(jsonb_build_object('id',id,'payment_method',payment_method,'amount',amount) ORDER BY id) INTO v_tender_snapshot
   FROM public.sale_payments WHERE sale_id=p_sale AND branch_id=p_branch;
-  IF tender_snapshot IS NULL OR jsonb_array_length(tender_snapshot)<>2
-  OR (NOT p_old AND tender_snapshot IS DISTINCT FROM new_tenders)
-  OR (SELECT sum((x->>'amount')::numeric) FROM jsonb_array_elements(tender_snapshot) x WHERE x->>'payment_method'='cash') IS DISTINCT FROM cash
-  OR (SELECT sum((x->>'amount')::numeric) FROM jsonb_array_elements(tender_snapshot) x WHERE x->>'payment_method'='card') IS DISTINCT FROM card
+  IF v_tender_snapshot IS NULL OR jsonb_array_length(v_tender_snapshot)<>2
+  OR (NOT p_old AND v_tender_snapshot IS DISTINCT FROM new_tenders)
+  OR (SELECT sum((x->>'amount')::numeric) FROM jsonb_array_elements(v_tender_snapshot) x WHERE x->>'payment_method'='cash') IS DISTINCT FROM cash
+  OR (SELECT sum((x->>'amount')::numeric) FROM jsonb_array_elements(v_tender_snapshot) x WHERE x->>'payment_method'='card') IS DISTINCT FROM card
   THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SALES_TENDER_UNVERIFIED'); END IF;
  ELSE
   IF EXISTS(SELECT 1 FROM public.sale_payments WHERE sale_id=p_sale) THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SALES_TENDER_UNVERIFIED'); END IF;
-  tender_snapshot:=jsonb_build_array(jsonb_build_object('payment_method','cash','amount',gross));
+  v_tender_snapshot:=jsonb_build_array(jsonb_build_object('payment_method','cash','amount',gross));
  END IF;
  SELECT count(*)::int INTO journal_count FROM public.journal_entries je WHERE je.branch_id=p_branch AND je.reference_type=p_kind
  AND ((p_kind='sale' AND je.reference_id=p_sale) OR (p_kind='refund' AND je.reference_number=s.invoice_number));
@@ -91,7 +91,7 @@ BEGIN
  AND je.entry_date=p_day;
  IF NOT FOUND THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SALES_JOURNAL_UNVERIFIED'); END IF;
  IF NOT p_old AND p_kind='refund' AND s.payment_method='split' AND NOT EXISTS(
- SELECT 1 FROM private.fiscal_split_refund_source f WHERE f.sale_id=p_sale AND f.branch_id=p_branch AND f.shift_id=source_shift AND f.effective_date=p_day AND f.refund_journal_id=j.id AND f.tender_snapshot=tender_snapshot)
+ SELECT 1 FROM private.fiscal_split_refund_source f WHERE f.sale_id=p_sale AND f.branch_id=p_branch AND f.shift_id=source_shift AND f.effective_date=p_day AND f.refund_journal_id=j.id AND f.tender_snapshot=v_tender_snapshot)
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SALES_REFUND_SOURCE_UNVERIFIED'); END IF;
  SELECT account_id INTO cash_gl FROM public.account_mappings WHERE branch_id=p_branch AND semantic_key='cash';
  SELECT account_id INTO bank_gl FROM public.account_mappings WHERE branch_id=p_branch AND semantic_key='bank';
@@ -114,7 +114,7 @@ BEGIN
  IF stock_snapshot IS NULL THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SALES_COST_SOURCE_UNVERIFIED'); END IF;
  res:=jsonb_build_object('sale_id',p_sale,'branch_id',p_branch,'effective_date',p_day,'event_kind',p_kind,
  'invoice',jsonb_build_object('invoice_number',s.invoice_number,'subtotal',s.subtotal,'total',gross,'tax',s.tax_amount,'discount',s.discount_amount),
- 'items',line_snapshot,'tender_snapshot',tender_snapshot,'drawer_source',drawer_snapshot,'journal_source',to_jsonb(j),'journal_lines',journal_snapshot,
+ 'items',line_snapshot,'tender_snapshot',v_tender_snapshot,'drawer_source',drawer_snapshot,'journal_source',to_jsonb(j),'journal_lines',journal_snapshot,
  'inventory_source',stock_snapshot,'gross_effect',CASE WHEN p_kind='sale' THEN gross ELSE -gross END,
  'cash_effect',CASE WHEN p_kind='sale' THEN COALESCE(cash,0) ELSE -COALESCE(cash,0) END,
  'card_effect',CASE WHEN p_kind='sale' THEN COALESCE(card,0) ELSE -COALESCE(card,0) END,'recorded_cogs_effect',cogs);

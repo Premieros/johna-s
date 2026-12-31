@@ -11,9 +11,11 @@ describe.skipIf(!local)('inert selected sale tender and refund receipt projectio
  let db:pg.Client,ids:RlsIds,available=false,org='',receipt='',oldSale='',oldClose='',today='',through='',oldStart:Date,oldEnd:Date,todayStart:Date;
  let product='',unit='';
  async function asOwner<T>(sql:string,args:unknown[]):Promise<T>{
+  await db.query('SAVEPOINT qa_owner_read');
   await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
   try{return (await db.query<{r:T}>(sql,args)).rows[0].r;}
-  finally{await db.query('RESET app.user_id');}
+  catch(error){await db.query('ROLLBACK TO SAVEPOINT qa_owner_read');throw error;}
+  finally{await db.query('RESET app.user_id');await db.query('RELEASE SAVEPOINT qa_owner_read');}
  }
  async function observe(saleId:string,kind:string,day:string,old:boolean){
   return asOwner<Record<string,unknown>>('SELECT private.fiscal_observe_selected_sale_event($1,$2,$3,$4,$5,$6) r',[org,ids.branchA,saleId,kind,day,old]);
