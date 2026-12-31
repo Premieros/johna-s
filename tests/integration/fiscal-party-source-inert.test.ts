@@ -16,13 +16,13 @@ describe.skipIf(!local)('inert private recorded party evidence source inspection
   try{return (await db.query<{result:Result}>('SELECT private.fiscal_inspect_party_evidence($1,$2) result',[o,end])).rows[0].result;}
   finally{await db.query('RESET app.user_id');}
  }
- async function saleRecord(branch:string,warehouse:string,party:string){
+ async function saleRecord(branch:string,warehouse:string,party:string,isEmployee=false){
   return ins(`INSERT INTO public.sales(invoice_number,branch_id,warehouse_id,customer_id,subtotal,discount_amount,tax_amount,total,paid_amount,payment_method,status,created_at)
-   VALUES($1,$2,$3,$4,100,0,0,100,90,'credit','completed',$5) RETURNING id`,['QA-'+randomUUID(),branch,warehouse,party,stamp]);
+   VALUES($1,$2,$3,$4,100,0,0,100,$6,$7,'completed',$5) RETURNING id`,['QA-'+randomUUID(),branch,warehouse,party,stamp,isEmployee?90:100,isEmployee?'credit':'cash']);
  }
- async function pay(party:string,target:string|null){
+ async function pay(party:string,target:string|null,amount=20){
   return ins(`INSERT INTO public.customer_payments(customer_id,branch_id,sale_id,amount,payment_method,created_at)
-  VALUES($1,$2,$3,20,'cash',$4) RETURNING id`,[party,ids.branchA,target,stamp]);
+  VALUES($1,$2,$3,$5,'cash',$4) RETURNING id`,[party,ids.branchA,target,stamp,amount]);
  }
  async function allocation(target:string|null,event:string,reversal:string|null,amount:number){
   return ins(`INSERT INTO public.supplier_payment_allocations(supplier_payment_id,branch_id,supplier_id,target_type,purchase_id,target_reference,event_type,amount,reverses_allocation_id,reason_code,created_at)
@@ -47,8 +47,8 @@ describe.skipIf(!local)('inert private recorded party evidence source inspection
   await db.query(`INSERT INTO public.daily_closes(branch_id,business_date,status,closed_at,created_at,report_snapshot)
    VALUES($1,$2,'closed','2026-01-01T01:00:00Z','2026-01-01T01:00:00Z',$3)`,[ids.branchA,end,{success:true,business_day_mode:'fixed_time',window_start:'2025-12-31T06:00:00Z',window_end:'2026-01-01T01:00:00Z',cash_after_outflows:0,payment_methods:[]}]);
   customer=ids.custA;employee=await ins("INSERT INTO public.customers(name,branch_id,customer_type) VALUES('QA employee',$1,'employee') RETURNING id",[ids.branchA]);
-  sale=await saleRecord(ids.branchA,ids.whA,customer);employeeSale=await saleRecord(ids.branchA,ids.whA,employee);foreign=await saleRecord(ids.branchB,ids.whB,ids.custB);
-  receipt=await pay(customer,sale);unlinked=await pay(customer,null);wrong=await pay(customer,employeeSale);
+  sale=await saleRecord(ids.branchA,ids.whA,customer);employeeSale=await saleRecord(ids.branchA,ids.whA,employee,true);foreign=await saleRecord(ids.branchB,ids.whB,ids.custB);
+  receipt=await pay(employee,employeeSale,5);unlinked=await pay(customer,null);wrong=await pay(customer,employeeSale);
   entry=await ins(`INSERT INTO public.employee_receivable_entries(branch_id,customer_id,occurred_at,created_at,entry_type,amount,settled_amount)
    VALUES($1,$2,'2025-01-01T10:00:00Z',$3,'opening_balance',35,30) RETURNING id`,[ids.branchA,employee,stamp]);
   purchase=await ins(`INSERT INTO public.purchases(invoice_number,supplier_id,branch_id,warehouse_id,subtotal,discount_amount,tax_amount,total,paid_amount,payment_method,status,created_at)
@@ -78,7 +78,7 @@ describe.skipIf(!local)('inert private recorded party evidence source inspection
   expect(row(sale)).toMatchObject({kind:'sale',observed_row_amount:100,verified_historical_amount:null,blocker:'SALE_RECORD_MUTABLE_HISTORY_UNVERIFIED'});
   expect(row(employeeSale)).toMatchObject({kind:'sale',party_id:employee,current_party_kind:'employee'});
   expect(row(entry)).toMatchObject({kind:'employee_historical_entry',party_id:employee,observed_row_amount:35,blocker:'EMPLOYEE_OPENING_ALLOCATION_HISTORY_UNVERIFIED'});
-  expect(row(receipt)).toMatchObject({kind:'customer_receipt',target_id:sale,observed_work_date:end,blocker:'CUSTOMER_ALLOCATION_AMOUNT_HISTORY_UNVERIFIED'});
+  expect(row(receipt)).toMatchObject({kind:'customer_receipt',target_id:employeeSale,observed_work_date:end,blocker:'CUSTOMER_ALLOCATION_AMOUNT_HISTORY_UNVERIFIED'});
   expect(row(unlinked)).toMatchObject({target_id:null,blocker:'CUSTOMER_ALLOCATION_UNRECORDED'});
   expect(row(wrong)).toMatchObject({target_id:null,blocker:'CUSTOMER_ALLOCATION_LINK_UNVERIFIED'});
   expect(row(purchase)).toMatchObject({observed_row_amount:100,verified_historical_amount:null});
