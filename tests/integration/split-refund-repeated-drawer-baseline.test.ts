@@ -1,6 +1,7 @@
 /** Synthetic committed partial split-refund baseline. Disposable hosted CI DB only. */
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { afterAll,beforeAll,describe,expect,it } from 'vitest';
 import type pg from 'pg';
 import { getDbUrl,openDb } from './db';
@@ -10,7 +11,7 @@ const originalUrl=getDbUrl();
 let enabled=false;
 try { enabled=process.env.GITHUB_ACTIONS==='true' && process.env.CI==='true' && ['localhost','127.0.0.1','[::1]'].includes(new URL(originalUrl).hostname); } catch { /* CI-only */ }
 type Result={success:boolean;error?:string;detail?:string;sale_id?:string;request_id?:string;status?:string;refunded_amount?:number;fully_refunded?:boolean;split_refund?:boolean};
-describe.skipIf(!enabled)('actual repeated partial split refund drawer trace baseline',()=>{
+describe.skipIf(!enabled).each(['baseline','corrected'] as const)('actual repeated partial split refund drawer trace (%s)',(mode)=>{
  let control:pg.Client, client:pg.Client, observer:pg.Client, ids:RlsIds;
  let created=false;
  const database='qa_partial_split_'+randomUUID().replace(/-/g,'');
@@ -29,6 +30,7 @@ describe.skipIf(!enabled)('actual repeated partial split refund drawer trace bas
   migrate(['--file','supabase/ci/stub_auth.sql']);migrate(['--dir','supabase/migrations']);
   for(const path of ['supabase/ci/disable_subscription_guard.sql','supabase/ci/seed_raw_material_branch.sql','supabase/ci/permission_first_role_fixture.sql'])migrate(['--file',path]);
   client=openDb(dbUrl);observer=openDb(dbUrl);await client.connect();await observer.connect();
+  if(mode==='corrected') await observer.query(readFileSync(new URL('../../scripts/candidates/repeat-split-refund-drawer-INERT_NOT_FOR_PRODUCTION.sql',import.meta.url),'utf8'));
   await observer.query('BEGIN');ids=await seedRlsFixture(observer);expect(await canImpersonate(observer)).toBe(true);
   await observer.query("UPDATE public.roles SET permissions=COALESCE(permissions,'[]'::jsonb)||'[\"sales.refund.create\"]'::jsonb WHERE role='cashier' AND NOT COALESCE(permissions,'[]'::jsonb)?'sales.refund.create'");
   await observer.query('UPDATE public.warehouses SET is_default=(id=$1::uuid) WHERE branch_id=$2',[ids.whA,ids.branchA]);
@@ -45,7 +47,7 @@ describe.skipIf(!enabled)('actual repeated partial split refund drawer trace bas
   for(const db of [client,observer])if(db){await db.query('ROLLBACK').catch(()=>{});await db.end().catch(()=>{});}
   if(control){if(created)await control.query('DROP DATABASE "'+database+'" WITH (FORCE)');await control.end();}
  },30000);
- it('two authorized committed one-unit returns retain tender/stock/journal evidence but replace the first drawer event on canonical main',async()=>{
+ it('two authorized committed one-unit returns retain tender/stock/journal evidence; corrected candidate preserves both drawer events',async()=>{
   const old=async()=>q("SELECT id,report_snapshot,closed_at FROM public.daily_closes WHERE branch_id=$1 ORDER BY id",[ids.branchA]);
   const sibling=async()=>q("SELECT to_jsonb(s) sale FROM public.sales s WHERE branch_id=$1 ORDER BY id",[ids.branchB]);
   const saved=await old(),other=await sibling();
@@ -100,12 +102,45 @@ describe.skipIf(!enabled)('actual repeated partial split refund drawer trace bas
   expect(secondJournals).toHaveLength(2);expect(secondJournals).toContainEqual(firstJournals[0]);
   for(const journal of secondJournals){expect(journal).toMatchObject({cash:5,bank:15});expect(journal.debit).toBe(journal.credit);}
   expect(await original()).toEqual(orig);expect(await old()).toEqual(saved);expect(await sibling()).toEqual(other);
-  // Baseline known defect assertion: first refund event vanished even though
-  // two legitimate refunds remain recorded in immutable journal and tender totals.
-  expect(secondDrawer.map(x=>[x.payment_method,x.amount])).toEqual([['card',15],['cash',5]]);
-  expect(secondDrawer.every(x=>!firstDrawer.some(y=>y.id===x.id))).toBe(true);
+  if(mode==='baseline'){
+   // Canonical baseline deliberately records the actual missing first event.
+   expect(secondDrawer.map(x=>[x.payment_method,x.amount])).toEqual([['card',15],['cash',5]]);
+   expect(secondDrawer.every(x=>!firstDrawer.some(y=>y.id===x.id))).toBe(true);
+  } else {
+   expect(secondDrawer.map(x=>[x.payment_method,x.amount])).toEqual([['card',15],['card',15],['cash',5],['cash',5]]);
+   for(const row of firstDrawer)expect(secondDrawer).toContainEqual(row);
+   expect(secondDrawer.filter(x=>!firstDrawer.some(y=>y.id===x.id))).toHaveLength(2);
+   expect(new Set(secondDrawer.map(x=>x.id)).size).toBe(4);
+   // A later failure when replacing the exact new placeholder rolls back
+   // canonical inventory, tender allocation, approval and journal posting.
+   await client.query('BEGIN');
+   try {
+    const reason='QA final return injected accounting failure',items=[{sale_item_id:item,quantity:1}];
+    const unauthorized=await rpc(ids.users.cashier_b,'SELECT public.process_refund($1,$2::jsonb,$3) r',[id,JSON.stringify(items),reason]);
+    expect(unauthorized.success).toBe(false);
+    const request=await rpc(ids.users.cashier,'SELECT public.request_manager_approval($1,$2,$3,$4::jsonb,$5) r',
+     ['refund','sale',id,JSON.stringify({items,reason,refund_total:20,invoice_number:invoice}),reason]);
+    expect(request).toMatchObject({success:true});
+    const decision=await rpc(ids.users.branch_manager,'SELECT public.decide_manager_approval($1,true,$2) r',[request.request_id,'QA independent authorization']);
+    expect(decision).toMatchObject({success:true,status:'approved'});
+    await client.query(`CREATE FUNCTION private.qa_split_refund_drawer_fail() RETURNS trigger LANGUAGE plpgsql AS $qa$ BEGIN
+     RAISE EXCEPTION 'QA_SPLIT_REFUND_DRAWER_FAILURE'; END; $qa$;
+     CREATE TRIGGER qa_split_refund_drawer_fail BEFORE INSERT ON public.shift_operations FOR EACH ROW
+     WHEN (NEW.operation_type='refund' AND NEW.payment_method IN ('cash','card') AND NEW.reference_id='${id}'::uuid)
+     EXECUTE FUNCTION private.qa_split_refund_drawer_fail();`);
+    const failed=await rpc(ids.users.cashier,'SELECT public.process_refund($1,$2::jsonb,$3) r',[id,JSON.stringify(items),reason]);
+    expect(failed).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(failed.detail).toContain('QA_SPLIT_REFUND_DRAWER_FAILURE');
+    expect((await client.query("SELECT status FROM public.approval_requests WHERE id=$1",[request.request_id])).rows).toEqual([{status:'approved'}]);
+    expect((await client.query("SELECT refunded_amount::float8 amount FROM public.sales WHERE id=$1",[id])).rows).toEqual([{amount:40}]);
+    expect((await client.query("SELECT refunded_quantity::float8 qty FROM public.sale_items WHERE id=$1",[item])).rows).toEqual([{qty:2}]);
+    expect((await client.query('SELECT id,payment_method,amount::float8 amount,created_by FROM public.shift_operations WHERE shift_id=$1 AND reference_type=\'refund\' AND operation_type=\'refund\' AND reference_id=$2 ORDER BY payment_method,id',[ids.shiftA,id])).rows).toEqual(secondDrawer);
+    expect((await client.query('SELECT COALESCE(sum(quantity),0)::float8 qty FROM public.inventory_unit_batches WHERE unit_id=$1 AND warehouse_id=$2',[unit,ids.whA])).rows).toEqual([{qty:9}]);
+    expect((await client.query("SELECT count(*)::int n FROM public.journal_entries WHERE branch_id=$1 AND reference_type='refund' AND reference_number=$2",[ids.branchA,invoice])).rows).toEqual([{n:2}]);
+   } finally { await client.query('ROLLBACK'); }
+   expect(await drawer()).toEqual(secondDrawer);expect(await journals()).toEqual(secondJournals);
+  }
   expect(firstLedger.length).toBeGreaterThan(originalLedger.length);
   expect(secondLedger.length).toBeGreaterThan(firstLedger.length);
-  console.info('QA_SPLIT_REFUND_BASELINE',JSON.stringify({originalTenderTotal:60,refundedTenderTotal:40,refundJournalCount:secondJournals.length,drawerRefundTotal:secondDrawer.reduce((n,x)=>n+Number(x.amount),0),originalDrawerEventsRetained:false,expectedCashDelta:(await expected())-expectedBefore,stockFinal:await qty()}));
+  console.info('QA_SPLIT_REFUND_RESULT',JSON.stringify({mode,originalTenderTotal:60,refundedTenderTotal:40,refundJournalCount:secondJournals.length,drawerRefundTotal:secondDrawer.reduce((n,x)=>n+Number(x.amount),0),originalDrawerEventsRetained:mode==='corrected',expectedCashDelta:(await expected())-expectedBefore,stockFinal:await qty()}));
  },30000);
 });
