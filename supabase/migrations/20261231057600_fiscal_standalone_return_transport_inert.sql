@@ -8,8 +8,8 @@ DECLARE a uuid:=auth.uid(); org uuid;
 BEGIN
  IF a IS NULL OR p_branch IS NULL OR p_purchase IS NULL
  OR NOT EXISTS(SELECT 1 FROM public.users WHERE id=a AND is_active)
- OR NOT public.can_permission('purchases.manage')
- OR NOT public.user_may_access_branch(p_branch) THEN RETURN NULL; END IF;
+ OR public.can_permission('purchases.manage') IS DISTINCT FROM true
+ OR public.user_may_access_branch(p_branch) IS DISTINCT FROM true THEN RETURN NULL; END IF;
  SELECT b.organization_id INTO org FROM public.purchases p
  JOIN public.branches b ON b.id=p.branch_id AND b.is_active
  JOIN public.organizations o ON o.id=b.organization_id AND o.is_active
@@ -53,17 +53,28 @@ $$;
 -- remain in the single reviewed admission path, not duplicated here.
 CREATE FUNCTION private.fiscal_standalone_return_transport_execute(p_branch uuid,p_operation uuid,p_purchase uuid,p_items jsonb,p_reason text,p_payload text,p_source text)
 RETURNS jsonb LANGUAGE plpgsql SET search_path=pg_catalog AS $$
-DECLARE org uuid;
+DECLARE org uuid; v jsonb;
 BEGIN
  org:=private.fiscal_standalone_return_transport_scope(p_branch,p_purchase);
  IF org IS NULL THEN RETURN jsonb_build_object('success',false,'ready',false,'error','FISCAL_RETURN_SOURCE_UNVERIFIED'); END IF;
- IF NOT private.fiscal_standalone_return_transport_ready(org)
- OR NOT private.fiscal_stage_ready(org) OR NOT private.fiscal_standalone_return_ready(org)
+ IF private.fiscal_standalone_return_transport_ready(org) IS DISTINCT FROM true
+ OR private.fiscal_stage_ready(org) IS DISTINCT FROM true OR private.fiscal_standalone_return_ready(org) IS DISTINCT FROM true
  THEN RETURN jsonb_build_object('success',false,'ready',false,'error','FISCAL_RETURN_TRANSPORT_DISABLED'); END IF;
  IF p_operation IS NULL OR p_payload IS NULL OR p_payload !~ '^[0-9a-f]{64}$'
  OR p_source IS NULL OR p_source !~ '^[0-9a-f]{64}$'
  THEN RETURN jsonb_build_object('success',false,'ready',false,'error','FISCAL_RETURN_PREVIEW_REQUIRED'); END IF;
- RETURN private.fiscal_admit_standalone_return(p_operation,p_purchase,p_items,p_reason,p_payload,p_source);
+ v:=private.fiscal_admit_standalone_return(p_operation,p_purchase,p_items,p_reason,p_payload,p_source);
+ -- The admission has acquired canonical locks and revalidated its source.
+ -- Require the successful immutable receipt to match the caller's explicit
+ -- selection as well; an unexpected scope transition aborts atomically.
+ IF v->>'success'='true' AND NOT EXISTS(
+   SELECT 1 FROM private.fiscal_standalone_return_receipt r
+   JOIN private.fiscal_standalone_return_admission a USING(operation_id)
+   WHERE r.operation_id=p_operation AND r.purchase_id=p_purchase
+     AND r.organization_id=org AND r.branch_id=p_branch AND r.actor_id=auth.uid()
+     AND a.payload_fingerprint=p_payload AND a.source_fingerprint=p_source)
+ THEN RAISE EXCEPTION 'FISCAL_RETURN_TRANSPORT_SCOPE_CHANGED'; END IF;
+ RETURN v;
 END;
 $$;
 REVOKE ALL ON FUNCTION private.fiscal_standalone_return_transport_ready(uuid),
