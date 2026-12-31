@@ -27,7 +27,7 @@ RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
 DECLARE r private.fiscal_prospective_receipt%ROWTYPE; e private.fiscal_prospective_ap_opening_evidence%ROWTYPE;
  old public.daily_closes%ROWTYPE; p public.purchases%ROWTYPE; j public.journal_entries%ROWTYPE;
  f private.fiscal_supplier_full_settlement_source%ROWTYPE; sp public.supplier_payments%ROWTYPE;
- tx public.treasury_transactions%ROWTYPE; scope uuid[]; day date; old_cutoff timestamptz; new_cutoff timestamptz;
+ tx public.treasury_transactions%ROWTYPE; v_scope uuid[]; day date; old_cutoff timestamptz; new_cutoff timestamptz;
  amount numeric; paid numeric:=0; lines_digest text; total_debit numeric; total_credit numeric;
  ap_debit numeric; ap_credit numeric; treasury_credit numeric; account uuid; n bigint;
 BEGIN
@@ -36,10 +36,10 @@ BEGIN
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_AP_ACCESS_REQUIRED'); END IF;
  SELECT * INTO r FROM private.fiscal_prospective_receipt WHERE organization_id=p_org AND final_boundaries ? p_branch::text;
  IF NOT FOUND THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PROSPECTIVE_RECEIPT_REQUIRED'); END IF;
- SELECT array_agg(id ORDER BY id) INTO scope FROM public.branches WHERE organization_id=p_org;
- IF scope IS NULL OR EXISTS(SELECT 1 FROM public.branches WHERE organization_id=p_org AND is_active IS DISTINCT FROM true)
-   OR EXISTS(SELECT 1 FROM unnest(scope) s(id) WHERE NOT public.user_may_access_branch(s.id))
-   OR (SELECT array_agg(key::uuid ORDER BY key::uuid) FROM jsonb_object_keys(r.final_boundaries) t(key)) IS DISTINCT FROM scope
+ SELECT array_agg(id ORDER BY id) INTO v_scope FROM public.branches WHERE organization_id=p_org;
+ IF v_scope IS NULL OR EXISTS(SELECT 1 FROM public.branches WHERE organization_id=p_org AND is_active IS DISTINCT FROM true)
+   OR EXISTS(SELECT 1 FROM unnest(v_scope) s(id) WHERE NOT public.user_may_access_branch(s.id))
+   OR (SELECT array_agg(key::uuid ORDER BY key::uuid) FROM jsonb_object_keys(r.final_boundaries) t(key)) IS DISTINCT FROM v_scope
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SCOPE_UNKNOWN'); END IF;
  SELECT * INTO old FROM public.daily_closes WHERE id=(r.final_boundaries->p_branch::text->>'daily_close_id')::uuid
   AND branch_id=p_branch AND business_date=r.through_date AND status='closed';
