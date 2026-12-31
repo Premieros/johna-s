@@ -24,7 +24,7 @@ RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
 DECLARE s public.sales%ROWTYPE; j public.journal_entries%ROWTYPE; source_shift uuid; source_date date;
  line_snapshot jsonb; v_tender_snapshot jsonb; drawer_snapshot jsonb; journal_snapshot jsonb; stock_snapshot jsonb;
  cash numeric; card numeric; gross numeric; line_total numeric; dr numeric; cr numeric; cogs numeric;
- cash_gl uuid; bank_gl uuid; cost_gl uuid; cash_effect numeric; bank_effect numeric; journal_count int;
+ cash_gl uuid; bank_gl uuid; cost_gl uuid; cash_effect numeric; bank_effect numeric; unit_cost_effect numeric; journal_count int;
  new_tenders jsonb; res jsonb; n int;
 BEGIN
  IF NOT private.fiscal_stage_owner(p_org) OR NOT public.user_may_access_branch(p_branch)
@@ -109,9 +109,13 @@ BEGIN
  OR COALESCE(bank_effect,0) IS DISTINCT FROM (CASE WHEN p_kind='sale' THEN COALESCE(card,0) ELSE -COALESCE(card,0) END)
  OR (p_kind='sale' AND cogs<=0) OR (p_kind='refund' AND cogs>=0)
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SALES_JOURNAL_UNVERIFIED'); END IF;
- SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) INTO stock_snapshot FROM public.inventory_ledger l
- WHERE l.branch_id=p_branch AND l.reference_id=p_sale AND l.reference_type='sale' AND l.entry_type=p_kind;
- IF stock_snapshot IS NULL THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SALES_COST_SOURCE_UNVERIFIED'); END IF;
+ SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id),round(-sum(l.quantity*l.unit_cost),2) INTO stock_snapshot,unit_cost_effect
+ FROM public.inventory_unit_entries l WHERE l.branch_id=p_branch AND l.reference_id=p_sale AND l.reference_type='sale' AND l.entry_type=p_kind;
+ IF stock_snapshot IS NULL OR unit_cost_effect IS DISTINCT FROM cogs
+ OR EXISTS(SELECT 1 FROM public.inventory_ledger l WHERE l.branch_id=p_branch AND l.reference_id=p_sale AND l.reference_type='sale' AND l.entry_type=p_kind)
+ OR EXISTS(SELECT 1 FROM public.inventory_unit_entries l WHERE l.branch_id=p_branch AND l.reference_id=p_sale AND l.reference_type='sale' AND l.entry_type=p_kind
+   AND (l.unit_cost<=0 OR (p_kind='sale' AND l.quantity>=0) OR (p_kind='refund' AND l.quantity<=0) OR (l.created_at AT TIME ZONE 'Africa/Cairo')::date IS DISTINCT FROM p_day))
+ THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SALES_COST_SOURCE_UNVERIFIED'); END IF;
  res:=jsonb_build_object('sale_id',p_sale,'branch_id',p_branch,'effective_date',p_day,'event_kind',p_kind,
  'invoice',jsonb_build_object('invoice_number',s.invoice_number,'subtotal',s.subtotal,'total',gross,'tax',s.tax_amount,'discount',s.discount_amount),
  'items',line_snapshot,'tender_snapshot',v_tender_snapshot,'drawer_source',drawer_snapshot,'journal_source',to_jsonb(j),'journal_lines',journal_snapshot,

@@ -79,6 +79,7 @@ describe.skipIf(!local)('inert selected sale tender and refund receipt projectio
   await db.query('UPDATE public.sales SET created_at=$2 WHERE id=$1',[oldSale,oldAt]);
   await db.query("UPDATE public.shift_operations SET created_at=$2 WHERE reference_id=$1 AND reference_type='sale'",[oldSale,oldAt]);
   await db.query("UPDATE public.journal_entries SET entry_date=$2 WHERE reference_id=$1 AND reference_type='sale'",[oldSale,through]);
+  await db.query("UPDATE public.inventory_unit_entries SET created_at=$2 WHERE reference_id=$1 AND reference_type='sale'",[oldSale,oldAt]);
   oldClose=(await db.query<{id:string}>(`INSERT INTO public.daily_closes(branch_id,business_date,status,created_at,closed_at,report_snapshot)
    VALUES($1,$2,'closed',$3,$3,jsonb_build_object('business_day_mode','fixed_time','window_start',$4::timestamptz,'window_end',$3::timestamptz,
    'cash_after_outflows',20,'payment_methods',jsonb_build_array(jsonb_build_object('method','card','sales_total',0)),
