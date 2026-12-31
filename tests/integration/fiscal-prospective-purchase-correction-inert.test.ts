@@ -65,7 +65,7 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('QA prospective corre
     await client.query('BEGIN');
     if (engine === 'approved') await installApprovedRawWriterFixture(client, dbUrl!);
     await client.query(`ALTER TABLE public.users DISABLE TRIGGER trg_users_role_guard`);
-    await client.query("INSERT INTO public.organizations(id,name,slug) VALUES($1,'QA correction org',$1::text),($2,'QA unrelated org',$2::text)",[orgId,otherOrgId]);
+    await client.query("INSERT INTO public.organizations(id,name,slug) VALUES($1::uuid,'QA correction org',$1::uuid::text),($2::uuid,'QA unrelated org',$2::uuid::text)",[orgId,otherOrgId]);
     await client.query("INSERT INTO public.branches(id,name,organization_id) VALUES($1,'QA correction branch',$3),($2,'QA sibling branch',$4)",[branchId,otherBranchId,orgId,otherOrgId]);
     await client.query(
       `INSERT INTO auth.users (id,email,role,aud,instance_id,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
