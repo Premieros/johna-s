@@ -12,6 +12,8 @@ const discountHandoff = read('supabase/migrations/20261028111145_discount_handof
 const discountHandoffInverse = read('scripts/rollback/discount_handoff_authority_20261028.sql');
 const readInitplans = read('supabase/migrations/20261112183157_pos_read_permission_initplans.sql');
 const readInitplansInverse = read('scripts/rollback/pos_read_permission_initplans_20261112.sql');
+const stageInverse=read('scripts/rollback/fiscal_cash_checkout_binding_20261231.sql');
+const stageForward=read('supabase/migrations/20261231052600_fiscal_cash_checkout_inert.sql').match(/DO \$patch\$[\s\S]*?END \$patch\$;/)?.[0];
 const baseline = JSON.parse(read('scripts/db/candidates/pos_order_type_permissions_baseline.json')) as {functions: Array<{signature: string; body_md5: string}>};
 const roles = JSON.parse(read('scripts/db/candidates/pos_order_type_role_conversion.json')) as Array<{role: string; before: string[]; after: string[]}>;
 const originals = [...JSON.parse(read('scripts/db/candidates/pos_order_type_original_print_target_defs.json')), ...JSON.parse(read('scripts/db/candidates/pos_order_type_original_order_defs.json'))] as Array<{proname: string; definition: string}>;
@@ -26,6 +28,9 @@ describe.skipIf(!local)('production-specific order-type rollback rehearsal — o
       WHERE (polrelid='public.order_items'::regclass AND polname='auth_select_order_items')
       OR (polrelid='public.order_kitchen_sends'::regclass AND polname='auth_select_order_kitchen_sends') ORDER BY polname`);
     const currentPolicies = (await policyDigests()).rows;
+    const saleBindings=()=>db.query("SELECT p.proname,pg_get_functiondef(p.oid) definition,p.prosecdef,p.proowner,p.proacl,p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname IN ('process_sale','process_sale_idempotent') ORDER BY p.proname");
+    const currentSaleBindings=(await saleBindings()).rows;expect(currentSaleBindings).toHaveLength(2);
+    await db.query(inTransaction(stageInverse));
     // Peel the newer equivalent read-policy optimization before rehearsing the
     // historical exact policy guards. Never relax the historical drift checks.
     await db.query(inTransaction(readInitplansInverse));
@@ -63,6 +68,9 @@ describe.skipIf(!local)('production-specific order-type rollback rehearsal — o
     }
     await db.query(inTransaction(discountHandoff));
     await db.query(inTransaction(readInitplans));
+    if(!stageForward)throw new Error('Exact staged checkout forward binding not found');
+    await db.query(stageForward);
+    expect((await saleBindings()).rows).toEqual(currentSaleBindings);
     expect((await policyDigests()).rows).toEqual(currentPolicies);
   });
 });
