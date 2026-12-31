@@ -58,7 +58,8 @@ BEGIN
  SELECT * INTO ag FROM public.chart_of_accounts WHERE id=e.treasury_gl_id AND branch_id=p_branch AND account_type='asset' AND is_active;
  IF NOT FOUND OR md5(to_jsonb(ag)::text) IS DISTINCT FROM e.treasury_gl_digest
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PROSPECTIVE_FUNDS_ACCOUNT_UNVERIFIED','transaction_id',p_tx); END IF;
- SELECT * INTO cg FROM public.chart_of_accounts WHERE id=e.capital_gl_id AND branch_id=p_branch AND account_type='equity' AND code='3000' AND is_system;
+ SELECT * INTO cg FROM public.chart_of_accounts WHERE id=e.capital_gl_id AND branch_id=p_branch AND account_type='equity' AND code='3000' AND is_active
+ AND EXISTS(SELECT 1 FROM public.account_mappings m WHERE m.branch_id=p_branch AND m.semantic_key='capital' AND m.account_id=e.capital_gl_id);
  IF NOT FOUND OR md5(to_jsonb(cg)::text) IS DISTINCT FROM e.capital_gl_digest
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PROSPECTIVE_FUNDS_CAPITAL_UNVERIFIED','transaction_id',p_tx); END IF;
  day:=e.effective_date;

@@ -63,6 +63,8 @@ describe.skipIf(!local)('inactive prospective treasury owner funds projection',(
   if(!available)return ctx.skip();
   const oldDigest=await original(),before=await projection();
   expect(before).toMatchObject({success:true,movement_totals:{cash:25,card:4,bank:0},reporting_ending:{cash:125,card:4,bank:60}});
+  await close(earlier,ids.branchA,new Date(oldStart.getTime()-24*60*60*1000),new Date(oldStart.getTime()-1000),99999,99999);
+  expect(await projection()).toEqual(before);
   const idsByEffect:Record<string,string>={};
   for(const [kind,account,amount,label] of [
    ['deposit',cashAccount,100,'cash_in'],['withdrawal',cashAccount,15,'cash_out'],
