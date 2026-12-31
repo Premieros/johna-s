@@ -64,11 +64,11 @@ BEGIN
  OR f.scope IS DISTINCT FROM 'branch' OR t.scope IS DISTINCT FROM 'branch'
  OR NOT f.is_active OR NOT t.is_active OR NOT public.user_may_access_branch(f.branch_id)
  OR NOT public.user_may_access_branch(t.branch_id) THEN RAISE EXCEPTION 'FISCAL_TRANSFER_SCOPE_CHANGED'; END IF;
- FOR v_pair IN SELECT key::uuid branch,value::date day FROM jsonb_each_text(p_packet->'branch_dates') ORDER BY key::uuid LOOP
-  IF private.fiscal_stage_current_fixed_date(v_org,v_pair.branch) IS DISTINCT FROM v_pair.day THEN
+ FOR v_pair IN SELECT key::uuid branch,value::date AS effective_date FROM jsonb_each_text(p_packet->'branch_dates') ORDER BY key::uuid LOOP
+  IF private.fiscal_stage_current_fixed_date(v_org,v_pair.branch) IS DISTINCT FROM v_pair.effective_date THEN
    RAISE EXCEPTION 'FISCAL_EFFECTIVE_DATE_CHANGED';
   END IF;
-  PERFORM private.fiscal_assert_open_date(v_org,v_pair.branch,v_pair.day);
+  PERFORM private.fiscal_assert_open_date(v_org,v_pair.branch,v_pair.effective_date);
  END LOOP;
 END; $$;
 CREATE FUNCTION private.fiscal_transfer_stage_touch(p_packet jsonb,p_transfer uuid)
@@ -80,8 +80,8 @@ BEGIN
  INSERT INTO private.fiscal_transfer_source(transfer_id,organization_id,from_account_id,to_account_id,from_branch_id,to_branch_id,branch_dates)
  VALUES(p_transfer,v_org,(p_packet->>'from_account_id')::uuid,(p_packet->>'to_account_id')::uuid,
  (p_packet->>'from_branch_id')::uuid,(p_packet->>'to_branch_id')::uuid,p_packet->'branch_dates');
- FOR v_pair IN SELECT key::uuid branch,value::date day FROM jsonb_each_text(p_packet->'branch_dates') ORDER BY key::uuid LOOP
-  PERFORM private.fiscal_assert_open_date(v_org,v_pair.branch,v_pair.day);
+ FOR v_pair IN SELECT key::uuid branch,value::date AS effective_date FROM jsonb_each_text(p_packet->'branch_dates') ORDER BY key::uuid LOOP
+  PERFORM private.fiscal_assert_open_date(v_org,v_pair.branch,v_pair.effective_date);
   UPDATE private.fiscal_period_registry SET evidence_revision=evidence_revision+1 WHERE branch_id=v_pair.branch AND organization_id=v_org;
   IF NOT FOUND THEN RAISE EXCEPTION 'FISCAL_SCOPE_UNKNOWN'; END IF;
  END LOOP;
