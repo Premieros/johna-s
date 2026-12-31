@@ -392,6 +392,67 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
    expect((await observer.query<{n:number}>("SELECT count(*)::int n FROM public.journal_entries WHERE reference_id=$1 AND reference_type='sale'",[id])).rows[0].n).toBe(1);
   }
   expect((await observer.query<{n:number}>('SELECT count(*)::int n FROM private.fiscal_sale_source WHERE sale_id=$1',[inactive.sale_id])).rows[0].n).toBe(0);
+  // Ordinary same-day cash refund uses the exact immutable source from the
+  // preceding actual sale. Fixture permissions are confined to this disposable DB.
+  type RefundResult={success?:boolean;error?:string;detail?:string;refunded_amount?:number;fully_refunded?:boolean};
+  const original=(await observer.query('SELECT * FROM private.fiscal_sale_source WHERE sale_id=$1',[direct.sale_id])).rows;
+  const oldReports=(await observer.query('SELECT id,report_snapshot,closed_at FROM public.daily_closes WHERE branch_id=$1 ORDER BY business_date,id',[branch])).rows;
+  const getItem=async(id:string)=>(await observer.query<{id:string}>('SELECT id FROM public.sale_items WHERE sale_id=$1',[id])).rows[0].id;
+  const directId=direct.sale_id!,inactiveId=inactive.sale_id!,item=await getItem(directId),oldItem=await getItem(inactiveId);
+  const reason='QA staged normal refund';
+  async function refund(db:pg.Client,id=directId,line=item){
+   const r=await runAsPersist(db,ids.users.cashier_b,'SELECT public.process_refund($1,$2::jsonb,$3) r',[id,JSON.stringify([{sale_item_id:line,quantity:1}]),reason]);
+   expect(r.error).toBeUndefined();return r.rows[0].r as RefundResult;
+  }
+  expect((await observer.query<{ready:boolean}>('SELECT private.fiscal_refund_stage_ready($1) ready',[org[branch]])).rows[0].ready).toBe(false);
+  await a.query('BEGIN');expect(await refund(a)).toMatchObject({success:false,error:'NOT_ALLOWED'});await a.query('ROLLBACK');
+  await observer.query("UPDATE public.roles SET permissions=COALESCE(permissions,'[]'::jsonb)||'[\"sales.refund.create\"]'::jsonb WHERE role='cashier' AND NOT COALESCE(permissions,'[]'::jsonb) ? 'sales.refund.create'");
+  const permissions=await runAsPersist(observer,ids.users.cashier_b,"SELECT public.can_permission('sales.refund.create') initiate,public.can_permission('refunds.approve') approve");
+  expect(permissions.error).toBeUndefined();expect(permissions.rows[0]).toEqual({initiate:true,approve:false});
+  await a.query('BEGIN');expect(await refund(a)).toMatchObject({success:false,error:'APPROVAL_REQUIRED'});await a.query('ROLLBACK');
+  await observer.query("CREATE OR REPLACE FUNCTION private.fiscal_refund_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
+  await a.query('BEGIN');const missing=await refund(a,inactiveId,oldItem);expect(missing).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(missing.detail).toContain('FISCAL_REFUND_SOURCE_UNKNOWN');await a.query('ROLLBACK');
+  await a.query('BEGIN');await a.query('UPDATE private.fiscal_period_registry SET sealed_through=$2 WHERE branch_id=$1',[branch,date]);
+  const sealed=await refund(a);expect(sealed).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(sealed.detail).toContain('FISCAL_PERIOD_SEALED');await a.query('ROLLBACK');
+  await a.query('BEGIN');await a.query('DELETE FROM public.business_day_state WHERE branch_id=$1',[branch]);
+  const noDay=await refund(a);expect(noDay).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(noDay.detail).toContain('FISCAL_EFFECTIVE_DATE_UNKNOWN');await a.query('ROLLBACK');
+  expect(await qty()).toBe(7);expect(await revision(branch)).toBe(rb+2);
+  await a.query('BEGIN');expect(await refund(a)).toMatchObject({success:false,error:'APPROVAL_REQUIRED'});await a.query('ROLLBACK');
+  const inv=(await observer.query<{invoice_number:string}>('SELECT invoice_number FROM public.sales WHERE id=$1',[directId])).rows[0].invoice_number;
+  await a.query('BEGIN');
+  const request=await runAsPersist(a,ids.users.cashier_b,'SELECT public.request_manager_approval($1,$2,$3,$4::jsonb,$5) r',['refund','sale',directId,JSON.stringify({items:[{sale_item_id:item,quantity:1}],reason,refund_total:20,invoice_number:inv}),reason]);
+  expect(request.error).toBeUndefined();expect(request.rows[0].r).toMatchObject({success:true});
+  const approval=(request.rows[0].r as {request_id:string}).request_id;
+  const decision=await runAsPersist(a,ids.users.super_admin,'SELECT public.decide_manager_approval($1,true,$2) r',[approval,'QA independent approval']);
+  expect(decision.error).toBeUndefined();expect(decision.rows[0].r).toMatchObject({success:true,status:'approved'});await a.query('COMMIT');
+  await a.query('BEGIN');
+  await a.query(`CREATE FUNCTION private.qa_refund_stage_touch_failure() RETURNS trigger LANGUAGE plpgsql AS $q$
+    BEGIN RAISE EXCEPTION 'QA_REFUND_STAGE_TOUCH_FAILED'; END;$q$;
+    CREATE TRIGGER qa_refund_stage_touch_failure BEFORE UPDATE ON private.fiscal_period_registry FOR EACH ROW EXECUTE FUNCTION private.qa_refund_stage_touch_failure();`);
+  const fault=await refund(a);expect(fault).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(fault.detail).toContain('QA_REFUND_STAGE_TOUCH_FAILED');
+  expect((await a.query('SELECT status FROM public.approval_requests WHERE id=$1',[approval])).rows[0].status).toBe('approved');
+  expect((await a.query('SELECT refunded_quantity::float8 qty FROM public.sale_items WHERE id=$1',[item])).rows[0].qty).toBe(0);
+  await a.query('ROLLBACK');
+  expect(await revision(branch)).toBe(rb+2);expect(await qty()).toBe(7);
+  await a.query('BEGIN');const pendingRefund=await refund(a);expect(pendingRefund,JSON.stringify(pendingRefund)).toMatchObject({success:true,refunded_amount:20,fully_refunded:true});
+  await observer.query('BEGIN');try{expect((await observer.query('SELECT branch_id FROM private.fiscal_period_registry WHERE branch_id=$1 FOR UPDATE NOWAIT',[ids.branchA])).rows).toHaveLength(1);}finally{await observer.query('ROLLBACK');}
+  await a.query('ROLLBACK');
+  expect(await qty()).toBe(7);expect(await revision(branch)).toBe(rb+2);
+  expect((await observer.query('SELECT status FROM public.approval_requests WHERE id=$1',[approval])).rows[0].status).toBe('approved');
+  await a.query('BEGIN');const done=await refund(a);expect(done,JSON.stringify(done)).toMatchObject({success:true,refunded_amount:20,fully_refunded:true});await a.query('COMMIT');
+  expect((await observer.query('SELECT status FROM public.approval_requests WHERE id=$1',[approval])).rows[0].status).toBe('consumed');
+  expect((await observer.query('SELECT status,refunded_amount::float8 amount FROM public.sales WHERE id=$1',[directId])).rows).toEqual([{status:'returned',amount:20}]);
+  expect((await observer.query("SELECT payment_method,amount::float8 amount FROM public.shift_operations WHERE reference_id=$1 AND reference_type='refund' AND shift_id=$2",[directId,shift])).rows).toEqual([{payment_method:'cash',amount:20}]);
+  expect(await qty()).toBe(8);expect(await revision(branch)).toBe(rb+3);expect(await revision(ids.branchA)).toBe(ra);
+  const refundJournal=(await observer.query<{n:number;debit:number;credit:number}>(`SELECT count(DISTINCT j.id)::int n,COALESCE(sum(l.debit),0)::float8 debit,COALESCE(sum(l.credit),0)::float8 credit
+   FROM public.journal_entries j JOIN public.journal_entry_lines l ON l.journal_entry_id=j.id
+   WHERE j.branch_id=$1 AND j.reference_type='refund' AND j.reference_number=$2`,[branch,inv])).rows[0];
+  expect(refundJournal.n).toBe(1);expect(refundJournal.debit).toBeGreaterThanOrEqual(20);expect(refundJournal.credit).toBe(refundJournal.debit);
+  await a.query('BEGIN');expect(await refund(a)).toMatchObject({success:false,error:'ALREADY_RETURNED'});await a.query('ROLLBACK');
+  expect(await qty()).toBe(8);expect(await revision(branch)).toBe(rb+3);
+  expect((await observer.query('SELECT * FROM private.fiscal_sale_source WHERE sale_id=$1',[directId])).rows).toEqual(original);
+  expect((await observer.query('SELECT id,report_snapshot,closed_at FROM public.daily_closes WHERE branch_id=$1 ORDER BY business_date,id',[branch])).rows).toEqual(oldReports);
+
  },30000);
  it('catalogue exact installed workflow candidates and trigger bindings for remaining integration review',async()=>{
   // Metadata only from the owned synthetic schema; source text is not printed.
