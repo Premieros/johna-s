@@ -87,12 +87,21 @@ describe.skipIf(!dbUrl)('permission-based saved discount handoff',()=>{
   expect(insert.error).toContain('DISCOUNT_NOT_ALLOWED');
  });
  it('rollback and reapply preserve existing function metadata and exact bodies',async()=>{
-  const read=()=>client.query("SELECT p.proname,p.pronargs,pg_get_functiondef(p.oid) definition,p.prosecdef,p.proowner,p.proacl,p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname IN ('process_sale','process_sale_split','enforce_pos_permission_mutation','guard_sale_discount') ORDER BY p.proname,p.pronargs");
-  const before=(await read()).rows;expect(before).toHaveLength(4);await client.query('SAVEPOINT handoff_rollback');
+  const read=()=>client.query("SELECT p.proname,p.pronargs,pg_get_functiondef(p.oid) definition,p.prosecdef,p.proowner,p.proacl,p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname IN ('process_sale','process_sale_idempotent','process_sale_split','process_sale_split_idempotent','enforce_pos_permission_mutation','guard_sale_discount') ORDER BY p.proname,p.pronargs");
+  const before=(await read()).rows;expect(before).toHaveLength(6);await client.query('SAVEPOINT handoff_rollback');
   try {
+   // Remove exact staged split and cash bindings before historical inverse.
+   await client.query(readFileSync('scripts/rollback/fiscal_split_checkout_binding_20261231.sql','utf8').replace(/^BEGIN;$/m,'').replace(/^COMMIT;$/m,''));
+   await client.query(readFileSync('scripts/rollback/fiscal_cash_checkout_binding_20261231.sql','utf8').replace(/^BEGIN;$/m,'').replace(/^COMMIT;$/m,''));
    await client.query(readFileSync('scripts/rollback/discount_handoff_authority_20261028.sql','utf8').replace(/^BEGIN;$/m,'').replace(/^COMMIT;$/m,''));
    const migration=readdirSync('supabase/migrations').find(f=>f.endsWith('_discount_handoff_authority.sql'))!;
    await client.query(readFileSync(`supabase/migrations/${migration}`,'utf8').replace(/^BEGIN;$/m,'').replace(/^COMMIT;$/m,''));
+   const stage=readFileSync('supabase/migrations/20261231052600_fiscal_cash_checkout_inert.sql','utf8').match(/DO \$patch\$[\s\S]*?END \$patch\$;/)?.[0];
+   if(!stage)throw new Error('Exact staged checkout forward binding not found');
+   await client.query(stage);
+   const splitStage=readFileSync('supabase/migrations/20261231052800_fiscal_split_checkout_inert.sql','utf8').match(/DO \$split_binding\$[\s\S]*?END \$split_binding\$;/)?.[0];
+   if(!splitStage)throw new Error('Exact staged split checkout forward binding not found');
+   await client.query(splitStage);
    expect((await read()).rows).toEqual(before);
   } finally {await client.query('ROLLBACK TO SAVEPOINT handoff_rollback');}
  });
