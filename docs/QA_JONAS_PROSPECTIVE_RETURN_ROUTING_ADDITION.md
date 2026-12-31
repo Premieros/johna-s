@@ -1,0 +1,3 @@
+# Exact standalone return routing addition to #784
+
+Add exact #777 f9074a498886c24c8b8467bcb50eab96df710707 all7 Verify53015143537. Four new source paths (57000), one exact superseding standalone-receipt test; the old public==leaf assertion necessarily replaced by original private leaf exact hash and active source-current invariant after new inactive public route. Existing #769 historical inverse test retained. All other overlapping blobs exact. 42 unique fiscal migration versions. No activation or grants. Public routing is inert; absent stable operation intent safe refusal where enabled remains not production deployment. Actual correction/native source compatibility tested independently and required in full combined CI.
