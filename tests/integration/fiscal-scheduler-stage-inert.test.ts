@@ -573,6 +573,73 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   expect((await observer.query('SELECT * FROM private.fiscal_split_sale_source WHERE sale_id=$1',[splitSale])).rows).toEqual(priorSplitSource);
   expect((await observer.query('SELECT id,report_snapshot,closed_at FROM public.daily_closes WHERE branch_id=$1 ORDER BY business_date,id',[branch])).rows).toEqual(oldReports);
 
+  // Original separate approval is required for the first same-date cash-to-card
+  // correction. Its stock facts and original sale source remain unchanged.
+  const correctionSale=wrapped.sale_id!,correctionInvoice=invoice;
+  const correctionOriginal=(await observer.query('SELECT * FROM private.fiscal_sale_source WHERE sale_id=$1',[correctionSale])).rows;
+  async function correction(db:pg.Client,id=correctionSale,method='card'){
+   const r=await runAsPersist(db,ids.users.cashier_b,"SELECT public.change_sale_payment_method($1,$2,'QA staged payment correction') r",[id,method]);
+   expect(r.error).toBeUndefined();return r.rows[0].r as RefundResult;
+  }
+  async function correctionFacts(db:pg.Client){
+   const header=(await db.query("SELECT payment_method,total::float8 total,paid_amount::float8 paid FROM public.sales WHERE id=$1",[correctionSale])).rows;
+   const drawer=(await db.query("SELECT payment_method,amount::float8 amount FROM public.shift_operations WHERE reference_type='sale' AND reference_id=$1 AND shift_id=$2",[correctionSale,shift])).rows;
+   const journal=(await db.query<{id:string;debit:number;credit:number;cash:number;bank:number}>(`SELECT j.id,sum(l.debit)::float8 debit,sum(l.credit)::float8 credit,
+      sum(CASE WHEN l.account_id=$2 THEN l.debit ELSE 0 END)::float8 cash,
+      sum(CASE WHEN l.account_id=$3 THEN l.debit ELSE 0 END)::float8 bank
+      FROM public.journal_entries j JOIN public.journal_entry_lines l ON l.journal_entry_id=j.id
+      WHERE j.reference_type='sale' AND j.reference_id=$1 GROUP BY j.id`,[correctionSale,ids.coaCashB,ids.coaBankB])).rows;
+   return {header,drawer,journal};
+  }
+  const correctionBefore=await correctionFacts(observer);
+  expect(correctionBefore.header).toEqual([{payment_method:'cash',total:20,paid:20}]);expect(correctionBefore.drawer).toEqual([{payment_method:'cash',amount:20}]);
+  expect(correctionBefore.journal).toHaveLength(1);expect(correctionBefore.journal[0]).toMatchObject({cash:20,bank:0});
+  expect(correctionBefore.journal[0].debit).toBe(correctionBefore.journal[0].credit);
+  expect((await observer.query<{ready:boolean}>('SELECT private.fiscal_payment_correction_ready($1) ready',[org[branch]])).rows[0].ready).toBe(false);
+  await a.query('BEGIN');const correctionPermission=await runAsPersist(a,ids.users.cashier_b,"SELECT auth.uid() actor,public.can_permission('approvals.override') override");
+  expect(correctionPermission.error).toBeUndefined();expect(correctionPermission.rows[0]).toEqual({actor:ids.users.cashier_b,override:false});
+  expect(await correction(a,correctionSale,'cash')).toMatchObject({success:true,unchanged:true});
+  expect(await correction(a)).toMatchObject({success:false,error:'APPROVAL_REQUIRED'});await a.query('ROLLBACK');
+  await observer.query("CREATE OR REPLACE FUNCTION private.fiscal_payment_correction_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
+  await a.query('BEGIN');const noSourceCorrection=await correction(a,inactive.sale_id!);expect(noSourceCorrection).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(noSourceCorrection.detail).toContain('FISCAL_PAYMENT_CORRECTION_SOURCE_UNKNOWN');await a.query('ROLLBACK');
+  await a.query('BEGIN');await a.query('UPDATE private.fiscal_period_registry SET sealed_through=$2 WHERE branch_id=$1',[branch,date]);
+  const sealedCorrection=await correction(a);expect(sealedCorrection).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(sealedCorrection.detail).toContain('FISCAL_PERIOD_SEALED');await a.query('ROLLBACK');
+  await a.query('BEGIN');await a.query('DELETE FROM public.business_day_state WHERE branch_id=$1',[branch]);
+  const unknownCorrection=await correction(a);expect(unknownCorrection).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(unknownCorrection.detail).toContain('FISCAL_EFFECTIVE_DATE_UNKNOWN');await a.query('ROLLBACK');
+  await a.query('BEGIN');expect(await correction(a,wrappedSplit.sale_id!)).toMatchObject({success:false,error:'SPLIT_PAYMENT_REQUIRES_ITEM_LEVEL_CORRECTION'});
+  expect(await correction(a,correctionSale,'credit')).toMatchObject({success:false,error:'UNSUPPORTED_PAYMENT_METHOD'});
+  expect(await correction(a,correctionSale,'cash')).toMatchObject({success:true,unchanged:true});
+  expect(await correction(a)).toMatchObject({success:false,error:'APPROVAL_REQUIRED'});await a.query('ROLLBACK');
+  expect(await correctionFacts(observer)).toEqual(correctionBefore);expect(await qty()).toBe(6);expect(await revision(branch)).toBe(rb+6);
+  await a.query('BEGIN');const correctionRequest=await runAsPersist(a,ids.users.cashier_b,'SELECT public.request_manager_approval($1,$2,$3,$4::jsonb,$5) r',
+   ['change_payment_method','sale',correctionSale,JSON.stringify({old_method:'cash',new_method:'card',invoice_number:correctionInvoice}),'QA staged payment correction']);
+  expect(correctionRequest.error).toBeUndefined();expect(correctionRequest.rows[0].r).toMatchObject({success:true});
+  const correctionApproval=(correctionRequest.rows[0].r as {request_id:string}).request_id;
+  const correctionDecision=await runAsPersist(a,ids.users.super_admin,'SELECT public.decide_manager_approval($1,true,$2) r',[correctionApproval,'QA independent correction approval']);
+  expect(correctionDecision.error).toBeUndefined();expect(correctionDecision.rows[0].r).toMatchObject({success:true,status:'approved'});await a.query('COMMIT');
+  await a.query('BEGIN');await a.query(`CREATE FUNCTION private.qa_correction_touch_failure() RETURNS trigger LANGUAGE plpgsql AS $q$
+    BEGIN RAISE EXCEPTION 'QA_CORRECTION_TOUCH_FAILED'; END;$q$;
+    CREATE TRIGGER qa_correction_touch_failure BEFORE UPDATE ON private.fiscal_period_registry FOR EACH ROW EXECUTE FUNCTION private.qa_correction_touch_failure();`);
+  const correctionFault=await correction(a);expect(correctionFault).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(correctionFault.detail).toContain('QA_CORRECTION_TOUCH_FAILED');
+  expect(await correctionFacts(a)).toEqual(correctionBefore);expect((await a.query('SELECT status FROM public.approval_requests WHERE id=$1',[correctionApproval])).rows[0].status).toBe('approved');
+  await a.query('ROLLBACK');expect(await revision(branch)).toBe(rb+6);expect(await qty()).toBe(6);
+  await a.query('BEGIN');const pendingCorrection=await correction(a);expect(pendingCorrection,JSON.stringify(pendingCorrection)).toMatchObject({success:true,old_method:'cash',payment_method:'card'});
+  await observer.query('BEGIN');try{expect((await observer.query('SELECT branch_id FROM private.fiscal_period_registry WHERE branch_id=$1 FOR UPDATE NOWAIT',[ids.branchA])).rows).toHaveLength(1);}finally{await observer.query('ROLLBACK');}
+  await a.query('ROLLBACK');expect(await correctionFacts(observer)).toEqual(correctionBefore);expect(await revision(branch)).toBe(rb+6);
+  expect((await observer.query('SELECT status FROM public.approval_requests WHERE id=$1',[correctionApproval])).rows[0].status).toBe('approved');
+  await a.query('BEGIN');const committedCorrection=await correction(a);expect(committedCorrection,JSON.stringify(committedCorrection)).toMatchObject({success:true,old_method:'cash',payment_method:'card'});await a.query('COMMIT');
+  expect(await revision(branch)).toBe(rb+7);expect(await qty()).toBe(6);expect(await revision(ids.branchA)).toBe(ra);
+  expect((await observer.query('SELECT status FROM public.approval_requests WHERE id=$1',[correctionApproval])).rows[0].status).toBe('consumed');
+  const corrected=await correctionFacts(observer);
+  expect(corrected.header).toEqual([{payment_method:'card',total:20,paid:20}]);expect(corrected.drawer).toEqual([{payment_method:'card',amount:20}]);
+  expect(corrected.journal).toEqual([{...correctionBefore.journal[0],cash:0,bank:20}]);
+  expect((await observer.query('SELECT branch_id,shift_id,effective_date::text effective_date,journal_id,amount::float8 amount,old_method,new_method,actor_id FROM private.fiscal_payment_correction_source WHERE sale_id=$1',[correctionSale])).rows).toEqual([{branch_id:branch,shift_id:shift,effective_date:date,journal_id:corrected.journal[0].id,amount:20,old_method:'cash',new_method:'card',actor_id:ids.users.cashier_b}]);
+  await a.query('BEGIN');expect(await correction(a)).toMatchObject({success:true,unchanged:true});
+  const reverseCorrection=await correction(a,correctionSale,'cash');expect(reverseCorrection).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(reverseCorrection.detail).toContain('FISCAL_PAYMENT_CORRECTION_SCOPE_UNSUPPORTED');await a.query('ROLLBACK');
+  expect(await correctionFacts(observer)).toEqual(corrected);expect(await revision(branch)).toBe(rb+7);expect(await qty()).toBe(6);
+  expect((await observer.query('SELECT * FROM private.fiscal_sale_source WHERE sale_id=$1',[correctionSale])).rows).toEqual(correctionOriginal);
+  expect((await observer.query('SELECT id,report_snapshot,closed_at FROM public.daily_closes WHERE branch_id=$1 ORDER BY business_date,id',[branch])).rows).toEqual(oldReports);
+
 
  },30000);
  it('catalogue exact installed workflow candidates and trigger bindings for remaining integration review',async()=>{
