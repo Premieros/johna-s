@@ -640,6 +640,58 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   expect((await observer.query('SELECT * FROM private.fiscal_sale_source WHERE sale_id=$1',[correctionSale])).rows).toEqual(correctionOriginal);
   expect((await observer.query('SELECT id,report_snapshot,closed_at FROM public.daily_closes WHERE branch_id=$1 ORDER BY business_date,id',[branch])).rows).toEqual(oldReports);
 
+  // Manual opening stage: actual existing shift is never backfilled. A new
+  // opening gets immutable work-date provenance only after canonical insert.
+  type OpenResult={success?:boolean;error?:string;detail?:string;shift_id?:string;already_open?:boolean;opening_amount?:number};
+  async function openShift(db:pg.Client,target:string|null=branch){
+   const r=await runAsPersist(db,ids.users.cashier_b,"SELECT public.open_shift($1,123,'QA actual shift open') r",[target]);
+   expect(r.error).toBeUndefined();return r.rows[0].r as OpenResult;
+  }
+  async function openShiftRows(){
+   return (await observer.query('SELECT id,opened_at,cashier_id,opening_amount::float8 opening FROM public.shifts WHERE branch_id=$1 AND status=\'open\'',[branch])).rows;
+  }
+  expect((await observer.query<{ready:boolean}>('SELECT private.fiscal_shift_open_stage_ready($1) ready',[org[branch]])).rows[0].ready).toBe(false);
+  await a.query('BEGIN');expect(await openShift(a)).toMatchObject({success:true,already_open:true,shift_id:shift});await a.query('ROLLBACK');
+  await observer.query("CREATE OR REPLACE FUNCTION private.fiscal_shift_open_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
+  await a.query('BEGIN');expect(await openShift(a,null)).toMatchObject({success:true,already_open:true,shift_id:shift});await a.query('ROLLBACK');
+  expect((await observer.query('SELECT shift_id FROM private.fiscal_shift_open_source WHERE shift_id=$1',[shift])).rows).toHaveLength(0);
+  expect(await revision(branch)).toBe(rb+7);
+  // Existing canonical close, only to prepare a genuinely closed synthetic
+  // fixture for the new-open path. It is not a staged fiscal close proof.
+  await observer.query("UPDATE public.orders SET payment_status='paid',payment_at=now() WHERE id=$1",[ids.rows.orders.other]);
+  await a.query('BEGIN');const oldClose=await runAsPersist(a,ids.users.cashier_b,"SELECT public.close_shift($1,NULL,'QA prior fixture close') r",[shift]);
+  expect(oldClose.error).toBeUndefined();expect(oldClose.rows[0].r,JSON.stringify(oldClose.rows[0].r)).toMatchObject({success:true});await a.query('COMMIT');
+  const originalShift=(await observer.query('SELECT to_jsonb(s) record FROM public.shifts s WHERE id=$1',[shift])).rows;
+  expect(await openShiftRows()).toHaveLength(0);expect(await revision(branch)).toBe(rb+7);
+  await a.query('BEGIN');await a.query('UPDATE private.fiscal_period_registry SET sealed_through=$2 WHERE branch_id=$1',[branch,date]);
+  const sealedOpen=await openShift(a);expect(sealedOpen).toMatchObject({success:false,error:'UNKNOWN_ERROR'});expect(sealedOpen.detail).toContain('FISCAL_PERIOD_SEALED');await a.query('ROLLBACK');
+  await a.query('BEGIN');await a.query('DELETE FROM public.business_day_state WHERE branch_id=$1',[branch]);
+  const unknownOpen=await openShift(a);expect(unknownOpen).toMatchObject({success:false,error:'UNKNOWN_ERROR'});expect(unknownOpen.detail).toContain('FISCAL_EFFECTIVE_DATE_UNKNOWN');await a.query('ROLLBACK');
+  expect(await openShiftRows()).toHaveLength(0);expect(await revision(branch)).toBe(rb+7);
+  await a.query('BEGIN');await a.query(`CREATE FUNCTION private.qa_shift_open_touch_failure() RETURNS trigger LANGUAGE plpgsql AS $q$
+    BEGIN RAISE EXCEPTION 'QA_SHIFT_OPEN_TOUCH_FAILED'; END;$q$;
+    CREATE TRIGGER qa_shift_open_touch_failure BEFORE UPDATE ON private.fiscal_period_registry FOR EACH ROW EXECUTE FUNCTION private.qa_shift_open_touch_failure();`);
+  const openFault=await openShift(a);expect(openFault).toMatchObject({success:false,error:'UNKNOWN_ERROR'});expect(openFault.detail).toContain('QA_SHIFT_OPEN_TOUCH_FAILED');
+  expect((await a.query("SELECT id FROM public.shifts WHERE branch_id=$1 AND status='open'",[branch])).rows).toHaveLength(0);
+  expect((await a.query('SELECT shift_id FROM private.fiscal_shift_open_source WHERE branch_id=$1',[branch])).rows).toHaveLength(0);
+  await a.query('ROLLBACK');expect(await revision(branch)).toBe(rb+7);
+  await a.query('BEGIN');const pendingOpen=await openShift(a);expect(pendingOpen,JSON.stringify(pendingOpen)).toMatchObject({success:true,already_open:false,opening_amount:0});
+  await observer.query('BEGIN');try{expect((await observer.query('SELECT branch_id FROM private.fiscal_period_registry WHERE branch_id=$1 FOR UPDATE NOWAIT',[ids.branchA])).rows).toHaveLength(1);}finally{await observer.query('ROLLBACK');}
+  await a.query('ROLLBACK');expect(await openShiftRows()).toHaveLength(0);expect(await revision(branch)).toBe(rb+7);
+  expect((await observer.query('SELECT shift_id FROM private.fiscal_shift_open_source WHERE shift_id=$1',[pendingOpen.shift_id])).rows).toHaveLength(0);
+  expect((await observer.query('SELECT id FROM public.shift_operations WHERE shift_id=$1',[pendingOpen.shift_id])).rows).toHaveLength(0);
+  await a.query('BEGIN');const committedOpen=await openShift(a);expect(committedOpen,JSON.stringify(committedOpen)).toMatchObject({success:true,already_open:false,opening_amount:0});await a.query('COMMIT');
+  const actualNew=await openShiftRows();expect(actualNew).toHaveLength(1);expect(actualNew[0]).toMatchObject({id:committedOpen.shift_id,cashier_id:ids.users.cashier_b,opening:0});
+  const actualOpening=(await observer.query("SELECT id,operation_type,payment_method,amount::float8 amount,created_by FROM public.shift_operations WHERE shift_id=$1",[committedOpen.shift_id])).rows;
+  expect(actualOpening).toHaveLength(1);expect(actualOpening[0]).toMatchObject({operation_type:'opening',payment_method:'cash',amount:0,created_by:ids.users.cashier_b});
+  const openingProof=(await observer.query('SELECT shift_id,branch_id,effective_date::text effective_date,opened_at,opened_by,opening_operation_id,opening_amount::float8 opening FROM private.fiscal_shift_open_source WHERE shift_id=$1',[committedOpen.shift_id])).rows;
+  expect(openingProof).toEqual([{shift_id:committedOpen.shift_id,branch_id:branch,effective_date:date,opened_at:actualNew[0].opened_at,opened_by:ids.users.cashier_b,opening_operation_id:actualOpening[0].id,opening:0}]);
+  expect(await revision(branch)).toBe(rb+8);expect(await revision(ids.branchA)).toBe(ra);expect(await qty()).toBe(6);
+  await a.query('BEGIN');expect(await openShift(a)).toMatchObject({success:true,already_open:true,shift_id:committedOpen.shift_id});await a.query('COMMIT');
+  expect(await revision(branch)).toBe(rb+8);expect(await openShiftRows()).toEqual(actualNew);
+  expect((await observer.query('SELECT to_jsonb(s) record FROM public.shifts s WHERE id=$1',[shift])).rows).toEqual(originalShift);
+  expect((await observer.query('SELECT id,report_snapshot,closed_at FROM public.daily_closes WHERE branch_id=$1 ORDER BY business_date,id',[branch])).rows).toEqual(oldReports);
+
 
  },30000);
  it('catalogue exact installed workflow candidates and trigger bindings for remaining integration review',async()=>{
