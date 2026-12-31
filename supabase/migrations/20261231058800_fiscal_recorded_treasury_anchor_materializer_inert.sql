@@ -189,6 +189,7 @@ BEGIN
     'from_account_id',tx.from_account_id,'to_account_id',tx.to_account_id,'recorded_at',tx.created_at,'signed_effect',effect,
     'journal_id',j.id,'journal_digest',md5(to_jsonb(j)::text),'entry_date',j.entry_date,'lines_digest',v_lines_digest));
   END LOOP;
+  IF cardinality(refs)=0 THEN RETURN jsonb_build_object('success',false,'error','FISCAL_RECORDED_TREASURY_MOVEMENT_SOURCE_REQUIRED','account_id',a.id); END IF;
   -- Every actual account journal line must be from exactly one verified source;
   -- never use only a matching aggregate to conceal an unlinked ledger movement.
   IF EXISTS(SELECT 1 FROM public.journal_entry_lines l WHERE l.account_id=g.id AND NOT l.journal_entry_id=ANY(refs))
