@@ -1,0 +1,116 @@
+/** Native synthetic report-source parity; actual canonical transfer in rollback fixture only. */
+import {randomUUID} from 'node:crypto';
+import {afterAll,beforeAll,describe,expect,it} from 'vitest';
+import type pg from 'pg';
+import {getDbUrl,openDb} from './db';
+import {canImpersonate,seedRlsFixture,type RlsIds} from './rls';
+const url=getDbUrl();
+const local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname);
+describe.skipIf(!local)('inactive prospective treasury reporting projection',()=>{
+ let db:pg.Client,ids:RlsIds,available=false,org='',cashAccount='',receipt='',oldClose='';
+ let today='',first='',through='',earlier='',oldStart:Date,oldEnd:Date,firstStart:Date,firstEnd:Date,todayStart:Date;
+ async function as<T>(actor:string,sql:string,args:unknown[]):Promise<T>{
+  await db.query("SELECT set_config('app.user_id',$1,true)",[actor]);
+  try{return (await db.query<{r:T}>(sql,args)).rows[0].r;}
+  finally{await db.query('RESET app.user_id');}
+ }
+ async function projection(end=first,actor=ids.users.owner,branch=ids.branchA){
+  return as<Record<string,unknown>>(actor,'SELECT private.fiscal_prospective_treasury_projection($1,$2,$3) r',[org,branch,end]);
+ }
+ async function close(day:string,branch:string,ws:Date,we:Date,cash:number,card:number){
+  return (await db.query<{id:string}>(`INSERT INTO public.daily_closes(branch_id,business_date,status,created_at,closed_at,report_snapshot)
+   VALUES($1,$2,'closed',$3,$3,jsonb_build_object('business_day_mode','fixed_time','window_start',$4::timestamptz,'window_end',$3::timestamptz,'cash_after_outflows',$5::numeric,'payment_methods',jsonb_build_array(jsonb_build_object('method','card','sales_total',$6::numeric)))) RETURNING id`,
+   [branch,day,we,ws,cash,card])).rows[0].id;
+ }
+ async function original(){
+  return (await db.query('SELECT md5(to_jsonb(c)::text) digest FROM public.daily_closes c WHERE id=$1',[oldClose])).rows[0].digest;
+ }
+ beforeAll(async()=>{
+  db=openDb(url!);await db.connect();await db.query('BEGIN');ids=await seedRlsFixture(db);available=await canImpersonate(db);if(!available)return;
+  org=(await db.query<{id:string}>('SELECT organization_id id FROM public.branches WHERE id=$1',[ids.branchA])).rows[0].id;
+  cashAccount=(await db.query<{id:string}>('SELECT id FROM public.treasury_accounts WHERE branch_id=$1 AND account_id=$2',[ids.branchA,ids.coaCashA])).rows[0].id;
+  await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','accounting.treasury.transfer'])]);
+  const dates=(await db.query<{today:string;first:string;through:string;earlier:string;old_start:Date;old_end:Date;first_start:Date;first_end:Date;today_start:Date}>(`
+   WITH d AS (SELECT (now() AT TIME ZONE 'Africa/Cairo')::date AS work_date)
+   SELECT work_date::text today,(work_date-1)::text first,(work_date-2)::text through,(work_date-3)::text earlier,
+     ((work_date-2)::timestamp AT TIME ZONE 'Africa/Cairo') old_start,
+     ((work_date-1)::timestamp AT TIME ZONE 'Africa/Cairo')-interval '1 second' old_end,
+     ((work_date-1)::timestamp AT TIME ZONE 'Africa/Cairo') first_start,
+     (work_date::timestamp AT TIME ZONE 'Africa/Cairo')-interval '1 second' first_end,
+     (work_date::timestamp AT TIME ZONE 'Africa/Cairo') today_start FROM d`)).rows[0];
+  today=dates.today;first=dates.first;through=dates.through;earlier=dates.earlier;
+  oldStart=dates.old_start;oldEnd=dates.old_end;firstStart=dates.first_start;firstEnd=dates.first_end;todayStart=dates.today_start;
+  // Deliberately synthetic setup: existing generic fixture transaction samples
+  // belong to the old period. Fund this isolated cash account for canonical transfer.
+  await db.query('UPDATE public.treasury_transactions SET created_at=$2 WHERE branch_id=$1',[ids.branchA,oldStart]);
+  await db.query('UPDATE public.treasury_accounts SET opening_balance=1000 WHERE id=$1',[cashAccount]);
+  oldClose=await close(through,ids.branchA,oldStart,oldEnd,10000,20000);
+  await close(first,ids.branchA,firstStart,firstEnd,25,4);
+  const digest=await original();
+  const cap=(await db.query<{id:string}>(`INSERT INTO private.fiscal_prospective_capture(organization_id,request_id,owner_id,through_date,branch_revisions,boundaries,captured_at)
+   VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,[org,randomUUID(),ids.users.owner,through,{[ids.branchA]:0},{[ids.branchA]:{qa_fixture:true}},oldStart])).rows[0].id;
+  receipt=(await db.query<{id:string}>(`INSERT INTO private.fiscal_prospective_receipt(organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings)
+   VALUES($1,$2,$3,$4,$5,$6,$7,'{}'::jsonb,$8) RETURNING id`,[org,cap,randomUUID(),ids.users.owner,through,{[ids.branchA]:1},
+    {[ids.branchA]:{daily_close_id:oldClose,digest,window_start:oldStart.toISOString(),window_end:oldEnd.toISOString(),confirmed_new_start:first}},
+    {[ids.branchA]:{
+      cash:{historical_amount:100,historical_source:'QA count',new_reporting_opening:100,mode:'carried_known'},
+      card:{historical_amount:null,historical_source:null,new_reporting_opening:0,mode:'default_zero_unverified'},
+      bank:{historical_amount:50,historical_source:'QA known',new_reporting_opening:60,mode:'owner_adjusted'}
+    }}])).rows[0].id;
+ },30000);
+ afterAll(async()=>{if(db){await db.query('ROLLBACK').catch(()=>{});await db.end();}});
+ it('uses only explicit new opening, final new closes, exact canonical same-branch transfer; old history and later movements cannot shift earlier projection',async ctx=>{
+  if(!available)return ctx.skip();
+  expect(await projection(through)).toMatchObject({success:false,error:'FISCAL_PROSPECTIVE_RANGE_UNSUPPORTED'});
+  expect(await projection(first,ids.users.super_admin)).toMatchObject({success:false,error:'FISCAL_TREASURY_ACCESS_REQUIRED'});
+  expect(await projection(first,ids.users.owner,ids.branchB)).toMatchObject({success:false,error:'FISCAL_TREASURY_ACCESS_REQUIRED'});
+  const originalDigest=await original(),before=await projection();
+  expect(before).toMatchObject({success:true,ready:false,reporting_projection_only:true,physical_balance_verified:false,historically_certified:false,
+   opening:{card:{historical_amount:null,new_reporting_opening:0,mode:'default_zero_unverified'}},
+   movement_totals:{cash:25,card:4,bank:0},reporting_ending:{cash:125,card:4,bank:60}});
+  // Add unrelated older saved history in disposable fixture, not the captured
+  // boundary receipt. It must not enter the new-period projection.
+  const prevStart=new Date(oldStart.getTime()-24*60*60*1000),prevEnd=new Date(oldStart.getTime()-1000);
+  await close(earlier,ids.branchA,prevStart,prevEnd,99999,99999);
+  expect(await projection()).toEqual(before);
+  // Execute the actual canonical transfer against seeded test funds, not a
+  // mocked source. Its post-cutoff date proof and reviewed classification
+  // are then supplied synthetically because integration remains disabled.
+  const transfer=await as<{success:boolean;transaction_id?:string;error?:string}>(ids.users.super_admin,
+   "SELECT public.process_treasury_transfer_v2($1,$2,20,'QA prospective transfer') r",[cashAccount,ids.treasuryBankA]);
+  expect(transfer,JSON.stringify(transfer)).toMatchObject({success:true,transaction_id:expect.any(String)});
+  const tx=transfer.transaction_id!;
+  const end=(await db.query<{d:Date}>("SELECT date_trunc('milliseconds',statement_timestamp()) d")).rows[0].d;
+  await close(today,ids.branchA,todayStart,end,30,5);
+  expect(await projection()).toEqual(before);
+  expect(await projection(today)).toMatchObject({success:false,error:'FISCAL_PROSPECTIVE_MOVEMENT_DATE_UNKNOWN',transaction_id:tx});
+  await db.query(`INSERT INTO private.fiscal_transfer_source(transfer_id,organization_id,from_account_id,to_account_id,from_branch_id,to_branch_id,branch_dates)
+   VALUES($1,$2,$3,$4,$5,$5,$6)`,[tx,org,cashAccount,ids.treasuryBankA,ids.branchA,{[ids.branchA]:today}]);
+  expect(await projection(today)).toMatchObject({success:false,error:'FISCAL_PROSPECTIVE_MOVEMENT_EFFECT_UNVERIFIED',transaction_id:tx});
+  await db.query(`INSERT INTO private.fiscal_prospective_transfer_effect_evidence(receipt_id,branch_id,transaction_id,effective_date,transaction_digest,journal_id,journal_digest,lines_digest,from_gl_id,to_gl_id,from_kind,to_kind)
+   SELECT $1,$2,t.id,$3,md5(to_jsonb(t)::text),j.id,md5(to_jsonb(j)::text),
+   (SELECT md5(jsonb_agg(to_jsonb(l) ORDER BY l.id)::text) FROM public.journal_entry_lines l WHERE l.journal_entry_id=j.id),
+   $4,$5,'cash','bank' FROM public.treasury_transactions t JOIN public.journal_entries j ON j.reference_id=t.id AND j.reference_type='treasury_transfer'
+   WHERE t.id=$6`,[receipt,ids.branchA,today,ids.coaCashA,ids.coaBankA,tx]);
+  const source=(await db.query('SELECT md5(to_jsonb(t)::text) digest FROM public.treasury_transactions t WHERE id=$1',[tx])).rows[0].digest;
+  const observed=await projection(today);
+  expect(observed,JSON.stringify(observed)).toMatchObject({success:true,ready:false,reporting_projection_only:true,physical_balance_verified:false,
+   movement_totals:{cash:35,card:9,bank:20},reporting_ending:{cash:135,card:9,bank:80},
+   rows:[expect.objectContaining({kind:'close',business_date:first,cash_effect:25,card_effect:4,bank_effect:0}),
+    expect.objectContaining({kind:'close',business_date:today,cash_effect:30,card_effect:5,bank_effect:0}),
+    expect.objectContaining({kind:'transfer',id:tx,cash_effect:-20,card_effect:0,bank_effect:20,digest:source})]});
+  expect(await projection()).toEqual(before);expect(await original()).toBe(originalDigest);
+  expect((await db.query("SELECT has_function_privilege('authenticated','private.fiscal_prospective_treasury_projection(uuid,uuid,date)','EXECUTE') a,has_function_privilege('service_role','private.fiscal_prospective_treasury_projection(uuid,uuid,date)','EXECUTE') s")).rows[0]).toEqual({a:false,s:false});
+  // New unsupported actual source is not silently omitted or set to zero.
+  await db.query('SAVEPOINT unknown_source');
+  try{
+   const id=randomUUID();
+   await db.query(`INSERT INTO public.treasury_transactions(id,branch_id,organization_id,transaction_type,to_account_id,to_branch_id,amount,created_at,reference_number)
+    VALUES($1,$2,$3,'deposit',$4,$2,7,now(),'QA independent unknown deposit')`,[id,ids.branchA,org,cashAccount]);
+   expect(await projection(today)).toMatchObject({success:false,error:'FISCAL_PROSPECTIVE_MOVEMENT_UNSUPPORTED',transaction_id:id});
+   expect(await projection()).toEqual(before);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT unknown_source');await db.query('RELEASE SAVEPOINT unknown_source');}
+  expect(await projection(today)).toEqual(observed);expect(await original()).toBe(originalDigest);
+  expect((await db.query('SELECT private.fiscal_prospective_ready($1) r',[org])).rows[0].r).toBe(false);
+ });
+});
