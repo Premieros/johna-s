@@ -10,7 +10,7 @@ CREATE TABLE private.fiscal_raw_transfer_source(
  transfer_id uuid PRIMARY KEY REFERENCES public.warehouse_transfers(id),
  transfer_item_id uuid NOT NULL UNIQUE REFERENCES public.warehouse_transfer_items(id),
  branch_id uuid NOT NULL REFERENCES public.branches(id),raw_material_id uuid NOT NULL REFERENCES public.raw_materials(id),
- unit_id uuid NOT NULL REFERENCES public.units(id),from_warehouse_id uuid NOT NULL REFERENCES public.warehouses(id),to_warehouse_id uuid NOT NULL REFERENCES public.warehouses(id),
+ unit_id uuid NOT NULL REFERENCES public.measurement_units(id),from_warehouse_id uuid NOT NULL REFERENCES public.warehouses(id),to_warehouse_id uuid NOT NULL REFERENCES public.warehouses(id),
  source_batch_id uuid NOT NULL REFERENCES public.raw_material_batches(id),destination_batch_id uuid NOT NULL UNIQUE REFERENCES public.raw_material_batches(id),
  source_ledger_id bigint NOT NULL UNIQUE REFERENCES public.inventory_ledger(id),destination_ledger_id bigint NOT NULL UNIQUE REFERENCES public.inventory_ledger(id),
  effective_date date NOT NULL,requested_at timestamptz NOT NULL,approved_at timestamptz NOT NULL,
@@ -32,8 +32,9 @@ BEGIN
  IF i.raw_material_id IS NULL OR i.destination_raw_material_id IS DISTINCT FROM i.raw_material_id OR i.product_id IS NOT NULL OR i.destination_product_id IS NOT NULL
  OR i.quantity IS NULL OR i.quantity<=0 THEN RAISE EXCEPTION 'FISCAL_RAW_TRANSFER_SCOPE_UNSUPPORTED'; END IF;
  SELECT unit_id INTO v_unit FROM public.raw_materials WHERE id=i.raw_material_id AND branch_id=h.branch_id AND is_active FOR SHARE;
- IF NOT FOUND OR v_unit IS NULL OR NOT EXISTS(SELECT 1 FROM public.units WHERE id=v_unit AND is_active)
- THEN RAISE EXCEPTION 'FISCAL_RAW_TRANSFER_UNIT_UNKNOWN'; END IF;
+ IF NOT FOUND OR v_unit IS NULL THEN RAISE EXCEPTION 'FISCAL_RAW_TRANSFER_UNIT_UNKNOWN'; END IF;
+ PERFORM 1 FROM public.measurement_units WHERE id=v_unit AND is_active FOR SHARE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'FISCAL_RAW_TRANSFER_UNIT_UNKNOWN'; END IF;
  -- Same canonical material+branch lock used by both legacy and approved raw writers.
  PERFORM pg_advisory_xact_lock(hashtextextended(i.raw_material_id::text||':'||h.branch_id::text,0));
  IF private.raw_last_price_enabled(h.branch_id,h.from_warehouse_id,i.raw_material_id) IS DISTINCT FROM false
