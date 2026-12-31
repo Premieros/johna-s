@@ -40,6 +40,12 @@ describe.skipIf(!local)('actual disabled explicit full customer receipt',()=>{
  it('old selected invoices can be fully collected after the new date, reports preserved, refusal and atomic rollback',async ctx=>{
   if(!available)return ctx.skip();
   await db.query("SET LOCAL TIME ZONE 'Africa/Cairo'");
+  // Original current credit policy allows employee credit only; retain
+  // this policy and exercise the supported selected employee invoice route.
+  await db.query('SAVEPOINT unsupported_customer_credit');
+  try{await expect(invoice(100)).rejects.toThrow('CREDIT_EMPLOYEE_ONLY');}
+  finally{await db.query('ROLLBACK TO SAVEPOINT unsupported_customer_credit');await db.query('RELEASE SAVEPOINT unsupported_customer_credit');}
+  await db.query("UPDATE public.customers SET customer_type='employee' WHERE id=$1",[ids.custA]);
   const oldCash=await invoice(100),oldBank=await invoice(50);
   const day=(await db.query<{d:string}>('SELECT CURRENT_DATE::text d')).rows[0].d;
   const through=(await db.query<{d:string}>('SELECT ($1::date-1)::text d',[day])).rows[0].d;
@@ -106,7 +112,6 @@ describe.skipIf(!local)('actual disabled explicit full customer receipt',()=>{
   expect(await state()).toEqual(before);expect(await revision()).toBe(0);
   const cashPayment=await receive(100,oldCash);expect(cashPayment,JSON.stringify(cashPayment)).toMatchObject({success:true,unapplied:0});expect(await revision()).toBe(1);
   expect(await receive(100,oldCash)).toMatchObject({success:false,error:'PAYMENT_EXCEEDS_INVOICE'});expect(await revision()).toBe(1);
-  await db.query("UPDATE public.customers SET customer_type='employee' WHERE id=$1",[ids.custA]);
   const bankPayment=await receive(50,oldBank,'card');expect(bankPayment,JSON.stringify(bankPayment)).toMatchObject({success:true,unapplied:0});expect(await revision()).toBe(2);
   for(const [r,id,amount,method] of [[cashPayment,oldCash,100,'cash'],[bankPayment,oldBank,50,'card']] as const){
    const actual=(await db.query(`SELECT p.id payment_id,p.sale_id,p.amount::float8 amount,p.payment_method,j.id journal_id,j.entry_date::text d,s.paid_amount::float8 paid
