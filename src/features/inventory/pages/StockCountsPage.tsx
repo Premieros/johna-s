@@ -152,10 +152,19 @@ export function StockCountsPage() {
 
   const resetCreateLines = () => setFormItems([{ item_id: '', counted_quantity: '', reason: '' }]);
 
-  const closeCreate = () => {
+  const discardCreate = () => {
     handoffAborted.current = true;
     setCreateOpen(false);
     setHandoffForm(null);
+  };
+  // Escape, backdrop and the header close button share this callback.
+  // While the same authorized draft is being saved, keep it visible until the
+  // outcome is known so a committed response cannot disappear with a stale list.
+  const closeCreate = () => {
+    const current = latestHandoff.current;
+    if (handoffBusy.current && current.handoffForm
+      && mayUseRawAdjustmentHandoff(current.handoffForm.request, current.actorScope, current.branchFilter, current.canHandoff)) return;
+    discardCreate();
   };
 
   // Navigation state is a request to review an unsaved draft, not permission
@@ -201,6 +210,9 @@ export function StockCountsPage() {
 
 
   const openCreate = () => {
+    const current = latestHandoff.current;
+    if (handoffBusy.current && current.handoffForm
+      && mayUseRawAdjustmentHandoff(current.handoffForm.request, current.actorScope, current.branchFilter, current.canHandoff)) return;
     handoffAborted.current = true;
     if (pendingHandoff) navigate(location.pathname + location.search, { replace: true, state: null });
     setHandoffForm(null);
@@ -399,7 +411,7 @@ export function StockCountsPage() {
         // A transport failure does not prove the server did not create a
         // draft. Close the editor and let the user check the recorded counts.
         show(isAr ? 'تعذر تأكيد حفظ المسودة. راجع قائمة الجرد قبل إعادة المحاولة.' : 'Could not confirm that the draft was saved. Check the count list before retrying.', 'error');
-        closeCreate();
+        discardCreate();
         reloadCounts();
       };
       try {
@@ -407,7 +419,7 @@ export function StockCountsPage() {
         if (!stillCurrent()) return;
         if (!verified) {
           show(isAr ? 'لم تعد الخامة أو المخزن متاحين.' : 'The material or warehouse is no longer available.', 'error');
-          closeCreate();
+          discardCreate();
           return;
         }
         dispatched = true;
@@ -420,7 +432,7 @@ export function StockCountsPage() {
         if (err || typeof result?.success !== 'boolean') { uncertain(); return; }
         if (!result.success) { show(result.detail || result.error || t('error'), 'error'); return; }
         show(t('countSaved'), 'success');
-        closeCreate();
+        discardCreate();
         reloadCounts();
       } catch {
         if (!stillCurrent()) return;
@@ -571,7 +583,8 @@ export function StockCountsPage() {
         </div>}
         <Input label={t('notes')} disabled={handoffSaving} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder={isAr ? 'ملاحظات اختيارية' : 'Optional notes'} />
         <div><div className="flex items-center justify-between mb-2"><p className="text-sm font-medium text-ui-muted">{t('countItems')}</p>{!handoffForm && <Button variant="outline" size="sm" onClick={addFormItem}><Plus className="w-4 h-4" /> {t('addCountItem')}</Button>}</div><div className="space-y-2">{formItems.map((l, idx) => <div key={idx} className="grid grid-cols-12 gap-2 items-end"><div className="col-span-5"><Select label={idx === 0 ? (isAr ? 'الخامة' : 'Raw material') : undefined} disabled={!!handoffForm} value={l.item_id} onChange={(e) => updateFormItem(idx, 'item_id', e.target.value)}><option value="">{isAr ? 'اختر الخامة' : 'Choose raw material'}</option>{createChoices.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></div><div className="col-span-4"><Input label={idx === 0 ? t('countedQuantity') : undefined} type="number" step="0.0001" disabled={handoffSaving} value={l.counted_quantity} onChange={(e) => updateFormItem(idx, 'counted_quantity', e.target.value)} placeholder="0" /></div><div className="col-span-2"><Input label={idx === 0 ? t('reason') : undefined} disabled={handoffSaving} value={l.reason} onChange={(e) => updateFormItem(idx, 'reason', e.target.value)} placeholder={isAr ? 'سبب' : 'Reason'} /></div><div className="col-span-1 flex justify-end">{!handoffForm && <button onClick={() => removeFormItem(idx)} className="p-2 rounded-md hover:bg-ui-danger-soft text-ui-danger"><Trash2 className="w-4 h-4" /></button>}</div></div>)}</div></div>
-        <div className="flex justify-end gap-2"><Button variant="secondary" onClick={closeCreate}>{t('cancel')}</Button><Button disabled={handoffSaving} onClick={createCount}>{isAr ? 'حفظ المسودة' : 'Save Draft'}</Button></div>
+        {handoffForm && handoffSaving && <p role="status" className="text-sm text-ui-muted">{isAr ? 'جارٍ تأكيد حفظ المسودة. انتظر نتيجة الطلب قبل الإغلاق.' : 'Confirming draft save. Wait for the result before closing.'}</p>}
+        <div className="flex justify-end gap-2"><Button variant="secondary" disabled={!!handoffForm && handoffSaving} onClick={closeCreate}>{t('cancel')}</Button><Button disabled={handoffSaving} onClick={createCount}>{isAr ? 'حفظ المسودة' : 'Save Draft'}</Button></div>
       </div></Modal>
 
       <Modal open={!!viewTarget} onClose={() => setViewTarget(null)} title={t('countItems') + (viewTarget?.count_number ? ` - ${viewTarget.count_number}` : '')} size="lg">{viewTarget && <div className="space-y-3">

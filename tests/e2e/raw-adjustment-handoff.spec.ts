@@ -110,6 +110,12 @@ async function login(page: Page) {
 
 test('explicit raw warehouse draft handoff mobile WebKit scroll layout', async ({ page }) => {
   await mockInventoryBackend(page);
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/create_stock_count`, async route => {
+    await delayed;
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, stock_count_id: 'synthetic-draft' }) });
+  });
   const writes: { path: string; body: unknown }[] = [];
   page.on('request', request => {
     if (/\/rpc\/(create_stock_count|adjust_raw_stock|submit_stock_count|approve_stock_count|apply_stock_count)$/.test(new URL(request.url()).pathname)) {
@@ -133,4 +139,16 @@ test('explicit raw warehouse draft handoff mobile WebKit scroll layout', async (
   await page.getByRole('button', { name: /حفظ المسودة|Save Draft/ }).click();
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0]).toMatchObject({ path: '/rest/v1/rpc/create_stock_count', body: { p_branch_id: BRANCH_ID, p_warehouse_id: SECOND_WAREHOUSE, p_count_type: 'partial', p_items: [{ raw_material_id: MATERIAL_ID, counted_quantity: 0 }] } });
+  const panel = page.getByTestId('modal-panel');
+  await expect(panel.getByRole('button', { name: /إلغاء|Cancel/ })).toBeDisabled();
+  await panel.getByRole('button', { name: 'Close' }).click();
+  await panel.getByRole('button', { name: 'Close' }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('raw-adjustment-count-context')).toBeVisible();
+  await expect(panel.getByRole('status')).toContainText(/انتظر نتيجة الطلب قبل الإغلاق|Wait for the result before closing/);
+  await expect(panel.getByRole('button', { name: /حفظ المسودة|Save Draft/ })).toBeDisabled();
+  expect(writes).toHaveLength(1);
+  release();
+  await expect(page.getByTestId('raw-adjustment-count-context')).not.toBeVisible();
+  expect(writes).toHaveLength(1);
 });
