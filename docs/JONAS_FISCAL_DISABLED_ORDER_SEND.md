@@ -1,0 +1,5 @@
+# Inactive first complete kitchen send witness
+
+Canonical existing send_to_kitchen wrapper, original permission/type/branch checks, registry before core/order locks. Only unchanged new order from verified creation and single current own shift, same configured work date, never inferred for old pre-existing send. First actual native complete send must link every initial line, returned send ID/quantity, persisted send and warehouse inventory event/effects. Immutable digest witness and once-only revision on complete success. Exact no-op native replay must retain the same source/stock and have zero new sent items. No new print or external queue. Failed native transaction or source verification rolls back; no false success.
+
+No initial edit/incremental/transfer/void/captain or spanning workday provenance. Native existing behavior untouched by default (hard false). Still required: order mutation chains, verified handover for pending work and linked payment source/shift/journal/day-close integration. No production apply, closure, activation, merge or actual kitchen order.
