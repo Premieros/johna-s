@@ -10,10 +10,10 @@ const local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostn
 type Result={success?:boolean;error?:string;detail?:string;payment_id?:string;unapplied?:number};
 describe.skipIf(!local)('inactive selected employee AR invoice projection',()=>{
  let db:pg.Client,ids:RlsIds,available=false,org='',otherOrg='';
- const product=randomUUID(),unit=randomUUID();
+ const product=randomUUID(),unit=randomUUID(),employeeCustomer=randomUUID();
  const oldStamp='2025-12-30T12:00:00Z',oldDate='2025-12-30';
  async function receive(amount:number,sale:string|null,method='cash',actor=ids.users.super_admin){
-  const r=await runAsPersist(db,actor,'SELECT public.receive_payment($1,$2,$3,$4,$5,$6) result',[ids.custA,ids.branchA,amount,method,sale,'QA carried customer settlement']);
+  const r=await runAsPersist(db,actor,'SELECT public.receive_payment($1,$2,$3,$4,$5,$6) result',[employeeCustomer,ids.branchA,amount,method,sale,'QA carried customer settlement']);
   expect(r.error).toBeUndefined();return r.rows[0].result as Result;
  }
  async function invoice(amount:number){
@@ -27,7 +27,7 @@ describe.skipIf(!local)('inactive selected employee AR invoice projection',()=>{
    p_invoice_number := $1,p_branch_id := $2,p_warehouse_id := $3,p_customer_id := $4,p_salesperson_id := NULL,
    p_subtotal := $5,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := $5,p_paid_amount := 0,
    p_payment_method := 'credit',p_status := 'completed',p_items := $6::jsonb,p_shift_id := $7,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) r`,
-   ['QA-OLD-AR-'+randomUUID(),ids.branchA,ids.whA,ids.custA,amount,items,ids.shiftA]);
+   ['QA-OLD-AR-'+randomUUID(),ids.branchA,ids.whA,employeeCustomer,amount,items,ids.shiftA]);
   expect(r.error).toBeUndefined();const sale=r.rows[0].r as {success:boolean;sale_id:string};
   expect(sale,JSON.stringify(sale)).toMatchObject({success:true});
   const id=sale.sale_id;
@@ -62,7 +62,7 @@ describe.skipIf(!local)('inactive selected employee AR invoice projection',()=>{
   await db.query('SAVEPOINT unsupported_customer_credit');
   try{await expect(invoice(100)).rejects.toThrow('CREDIT_EMPLOYEE_ONLY');}
   finally{await db.query('ROLLBACK TO SAVEPOINT unsupported_customer_credit');await db.query('RELEASE SAVEPOINT unsupported_customer_credit');}
-  await db.query("UPDATE public.customers SET customer_type='employee' WHERE id=$1",[ids.custA]);
+  await db.query("INSERT INTO public.customers(id,name,branch_id,customer_type) VALUES($1,'QA isolated employee credit customer',$2,'employee')",[employeeCustomer,ids.branchA]);
   await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role='owner'",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','customers.view'])]);
   await db.query('UPDATE public.warehouses SET is_default=(id=$1::uuid) WHERE branch_id=$2',[ids.whA,ids.branchA]);
   await db.query('INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active) VALUES($1,$2,$3,10,100,true)',[product,'QA old AR product',ids.branchA]);
@@ -125,8 +125,16 @@ describe.skipIf(!local)('inactive selected employee AR invoice projection',()=>{
    SELECT $1,s.branch_id,s.id,to_jsonb(s),j.id,md5(to_jsonb(j)::text),(SELECT md5(jsonb_agg(to_jsonb(l) ORDER BY l.id)::text) FROM public.journal_entry_lines l WHERE l.journal_entry_id=j.id),public.resolve_account_key(s.branch_id,'ar')
    FROM public.sales s JOIN public.journal_entries j ON j.reference_type='sale' AND j.reference_id=s.id AND j.branch_id=s.branch_id WHERE s.id=$2`,[receipt,oldCash]);
   const opening=await proj();
-  expect(opening,JSON.stringify({opening,sale:(await db.query("SELECT id,customer_id,status,payment_method,total,refunded_amount,paid_amount FROM public.sales WHERE id=$1",[oldCash])).rows,lines:(await db.query("SELECT l.account_id,l.customer_id,l.debit,l.credit,public.resolve_account_key(j.branch_id,'ar') ar FROM public.journal_entry_lines l JOIN public.journal_entries j ON j.id=l.journal_entry_id WHERE j.reference_type='sale' AND j.reference_id=$1",[oldCash])).rows,payments:(await db.query("SELECT sale_id,amount,payment_method FROM public.customer_payments WHERE branch_id=$1 AND customer_id=$2",[ids.branchA,ids.custA])).rows})).toMatchObject({success:true,ready:false,historically_certified:false,selected_employee_invoice_only:true,opening_mode:'carried_known',new_opening_due:100,new_receipt:0,new_ending_due:100,old_observed_due:100,old_boundary_digest:oldDigest});
+  expect(opening,JSON.stringify({opening,sale:(await db.query("SELECT id,customer_id,status,payment_method,total,refunded_amount,paid_amount FROM public.sales WHERE id=$1",[oldCash])).rows,lines:(await db.query("SELECT l.account_id,l.customer_id,l.debit,l.credit,public.resolve_account_key(j.branch_id,'ar') ar FROM public.journal_entry_lines l JOIN public.journal_entries j ON j.id=l.journal_entry_id WHERE j.reference_type='sale' AND j.reference_id=$1",[oldCash])).rows,payments:(await db.query("SELECT sale_id,amount,payment_method FROM public.customer_payments WHERE branch_id=$1 AND customer_id=$2",[ids.branchA,employeeCustomer])).rows})).toMatchObject({success:true,ready:false,historically_certified:false,selected_employee_invoice_only:true,opening_mode:'carried_known',new_opening_due:100,new_receipt:0,new_ending_due:100,old_observed_due:100,old_boundary_digest:oldDigest});
   expect(await proj(oldBank)).toMatchObject({success:false,error:'FISCAL_AR_OPENING_UNASSESSED'});
+  // A real aggregate row of the same shape as the RLS fixture must make the
+  // selected report refuse; do not weaken the guard to fit contaminated seed data.
+  await db.query('SAVEPOINT aggregate_source');
+  try{
+   await db.query("INSERT INTO public.customer_payments(customer_id,branch_id,amount,payment_method,reference_number) VALUES($1,$2,10,'cash',$3)",[employeeCustomer,ids.branchA,'QA-UNBOUND-'+randomUUID()]);
+   expect(await proj()).toMatchObject({success:false,error:'FISCAL_AR_MOVEMENT_UNSUPPORTED'});
+  }finally{await db.query('ROLLBACK TO SAVEPOINT aggregate_source');await db.query('RELEASE SAVEPOINT aggregate_source');}
+  expect(await proj()).toEqual(opening);
   await db.query('SAVEPOINT immutable_opening');
   try{await expect(db.query("UPDATE private.fiscal_prospective_employee_ar_opening_evidence SET sale_at_cutoff='{}' WHERE receipt_id=$1",[receipt])).rejects.toThrow();}
   finally{await db.query('ROLLBACK TO SAVEPOINT immutable_opening');await db.query('RELEASE SAVEPOINT immutable_opening');}
@@ -175,7 +183,7 @@ describe.skipIf(!local)('inactive selected employee AR invoice projection',()=>{
     FROM public.customer_payments p JOIN public.sales s ON s.id=p.sale_id
     JOIN public.journal_entries j ON j.reference_type='payment' AND j.reference_id=p.id WHERE p.id=$1`,[r.payment_id])).rows;
    expect(actual).toEqual([{payment_id:r.payment_id,sale_id:id,amount,payment_method:method,journal_id:expect.any(String),d:day,paid:amount}]);
-   expect((await db.query('SELECT payment_id,journal_id,branch_id,customer_id,sale_id,effective_date::text effective_date,amount::float8 amount,payment_method,paid_before::float8 paid_before,paid_after::float8 paid_after FROM private.fiscal_customer_full_receipt_source WHERE payment_id=$1',[r.payment_id])).rows).toEqual([{payment_id:r.payment_id,journal_id:actual[0].journal_id,branch_id:ids.branchA,customer_id:ids.custA,sale_id:id,effective_date:day,amount,payment_method:method,paid_before:0,paid_after:amount}]);
+   expect((await db.query('SELECT payment_id,journal_id,branch_id,customer_id,sale_id,effective_date::text effective_date,amount::float8 amount,payment_method,paid_before::float8 paid_before,paid_after::float8 paid_after FROM private.fiscal_customer_full_receipt_source WHERE payment_id=$1',[r.payment_id])).rows).toEqual([{payment_id:r.payment_id,journal_id:actual[0].journal_id,branch_id:ids.branchA,customer_id:employeeCustomer,sale_id:id,effective_date:day,amount,payment_method:method,paid_before:0,paid_after:amount}]);
    expect((await db.query('SELECT sum(debit)::float8 debit,sum(credit)::float8 credit FROM public.journal_entry_lines WHERE journal_entry_id=$1',[actual[0].journal_id])).rows).toEqual([{debit:amount,credit:amount}]);
   }
   expect((await db.query("SELECT to_jsonb(j) journal FROM public.journal_entries j WHERE branch_id=$1 AND reference_type='sale' AND reference_id=ANY($2::uuid[]) ORDER BY id",[ids.branchA,[oldCash,oldBank]])).rows).toEqual(originalJournals);
