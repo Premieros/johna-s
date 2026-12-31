@@ -73,10 +73,10 @@ BEGIN
   ON CONFLICT(organization_id,branch_id,account_id) DO NOTHING;
  END LOOP;
  RETURN jsonb_build_object('success',true,'ready',false,'historically_certified',false,'recorded_only',true,'physical_holdings_verified',false,
-  'anchors',(SELECT jsonb_agg(jsonb_build_object('anchor_id',a.id,'account_id',a.account_id,'gl_id',a.gl_id,
-   'account_digest',md5(a.account_snapshot::text),'gl_digest',md5(a.gl_snapshot::text),'observed_at',a.observed_at,
-   'observed_empty_recorded_amount',0,'historical_physical_opening',NULL) ORDER BY a.account_id)
-   FROM private.fiscal_recorded_treasury_anchor a WHERE a.organization_id=p_org AND a.branch_id=p_branch AND a.account_id=ANY(p_accounts)),
+  'anchors',(SELECT jsonb_agg(jsonb_build_object('anchor_id',ar.id,'account_id',ar.account_id,'gl_id',ar.gl_id,
+   'account_digest',md5(ar.account_snapshot::text),'gl_digest',md5(ar.gl_snapshot::text),'observed_at',ar.observed_at,
+   'observed_empty_recorded_amount',0,'historical_physical_opening',NULL) ORDER BY ar.account_id)
+   FROM private.fiscal_recorded_treasury_anchor ar WHERE ar.organization_id=p_org AND ar.branch_id=p_branch AND ar.account_id=ANY(p_accounts)),
   'opening_assessments_created',false);
 END; $$;
 
