@@ -198,5 +198,26 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('QA standalone purcha
     expect(overnight[0].d).toBe(prior[0].d);expect(overnight[0].d).not.toBe(different.d);
     expect(await originalJournal(p2)).toEqual(p2Original);expect(await snap()).toEqual(before);
     expect(await rawQty(rawAId)).toBe(0);
+
+    // Rollback-only guard proof on exact current canonical standalone return.
+    // Refuse misaligned current date instead of changing journal date.
+    const sig='public.process_purchase_return(uuid,jsonb,text)';
+    const definition=(await q<{d:string}>("SELECT pg_get_functiondef($1::regprocedure) d",[sig]))[0].d;
+    const writer=(await q<{d:string}>("SELECT pg_get_functiondef('public._post_journal_entry(uuid,text,uuid,text,text,jsonb)'::regprocedure) d"))[0].d;
+    expect(writer).toContain('CURRENT_DATE'); // not an inferred period date
+    const validated='    -- ===== VALIDATION PHASE =====';
+    expect(definition.split(validated)).toHaveLength(2);
+    expect(definition.indexOf('BRANCH_MISMATCH')).toBeLessThan(definition.indexOf(validated));
+    await client.query(definition.replace(validated,`    IF private.current_fixed_business_date(v_purchase.branch_id,now()) IS DISTINCT FROM CURRENT_DATE
+      THEN RETURN jsonb_build_object('success',false,'error','QA_FISCAL_RETURN_DATE_UNVERIFIED'); END IF;
+`+validated));
+    const p3=await oldPurchase('QA-MISALIGNED-REFUSE-'+randomUUID());
+    const oldP3=await returned(p3),originalP3=await originalJournal(p3),qtyP3=await rawQty(rawAId);
+    const ledgerP3=await q("SELECT md5(jsonb_agg(to_jsonb(l) ORDER BY id)::text) hash FROM public.inventory_ledger l WHERE branch_id=$1",[branchId]);
+    const refused=await directReturn(p3,1);expect(refused).toMatchObject({success:false,error:'QA_FISCAL_RETURN_DATE_UNVERIFIED'});
+    expect(await returned(p3)).toEqual(oldP3);expect(await rawQty(rawAId)).toBe(qtyP3);
+    expect(await returnJournals(p3)).toEqual([]);expect(await originalJournal(p3)).toEqual(originalP3);expect(await snap()).toEqual(before);
+    expect(await q("SELECT md5(jsonb_agg(to_jsonb(l) ORDER BY id)::text) hash FROM public.inventory_ledger l WHERE branch_id=$1",[branchId])).toEqual(ledgerP3);
+
   });
 });
