@@ -136,6 +136,7 @@ describe.skipIf(!enabled)('private selected actual employee/AP obligation source
   await a.query('BEGIN');expect(await pin(a)).toMatchObject({success:true,new_pins:1,ready:false});await a.query('COMMIT');
   const state=async()=> (await observer.query(`SELECT
    (SELECT md5(to_jsonb(c)::text) FROM public.daily_closes c WHERE id=$1) closed,
+   (SELECT to_jsonb(s) FROM public.sales s WHERE id=$5) final_sale,
    (SELECT to_jsonb(s) FROM public.sales s WHERE id=$2) employee_obligation,
    (SELECT to_jsonb(p) FROM public.purchases p WHERE id=$3) supplier_obligation,
    (SELECT md5(jsonb_agg(to_jsonb(t) ORDER BY id)::text) FROM public.customer_payments t WHERE branch_id=$4) customer_receipts,
@@ -146,7 +147,7 @@ describe.skipIf(!enabled)('private selected actual employee/AP obligation source
    (SELECT md5(jsonb_agg(to_jsonb(t) ORDER BY id)::text) FROM public.journal_entries t WHERE branch_id=$4) journals,
    (SELECT md5(jsonb_agg(to_jsonb(t) ORDER BY id)::text) FROM public.inventory_unit_batches t WHERE branch_id=$4) inventory,
    (SELECT md5(jsonb_agg(to_jsonb(t) ORDER BY id)::text) FROM public.raw_material_batches t WHERE branch_id=$4) raw_inventory`,
-   [close.daily_close_id,oldCreditSale,oldCreditPurchase,ids.branchA])).rows;
+   [close.daily_close_id,oldCreditSale,oldCreditPurchase,ids.branchA,oldSale])).rows;
   const originals=await state();
   expect(originals[0].employee_obligation).toMatchObject({total:20,paid_amount:5});
   expect(originals[0].supplier_obligation).toMatchObject({total:80,paid_amount:20});
