@@ -1,7 +1,7 @@
 -- CI-only proposal. Never a canonical migration. Changes are confined to
 -- qa_partial_split_* disposable PostgreSQL fixture and dropped with it.
 DO $fixture$
-DECLARE d text; original text; acl text; owner_name text; config text[]; secdef boolean;
+DECLARE d text; original text; acl text; body_hash text; owner_name text; config text[]; secdef boolean;
  decl constant text:='  v_shift_id uuid;';
  core constant text:='    v_result := public._process_refund_single_core(p_sale_id, p_items, p_reason);';
  old_drawer constant text:=$old$    -- Replace the core's single refund drawer row with exact tender rows.
@@ -80,9 +80,20 @@ BEGIN
  IF current_database() !~ '^qa_partial_split_[a-f0-9]{32}$' OR to_regprocedure('auth.is_ci_stub()') IS NULL
  THEN RAISE EXCEPTION 'CI disposable database only'; END IF;
  IF auth.is_ci_stub() IS DISTINCT FROM true THEN RAISE EXCEPTION 'CI auth stub required'; END IF;
- SELECT pg_get_functiondef(p.oid),p.proacl::text,pg_get_userbyid(p.proowner),p.proconfig,p.prosecdef
- INTO d,acl,owner_name,config,secdef FROM pg_proc p WHERE p.oid='public.process_refund(uuid,jsonb,text)'::regprocedure;
+ SELECT pg_get_functiondef(p.oid),p.proacl::text,md5(p.prosrc),pg_get_userbyid(p.proowner),p.proconfig,p.prosecdef
+ INTO d,acl,body_hash,owner_name,config,secdef FROM pg_proc p WHERE p.oid='public.process_refund(uuid,jsonb,text)'::regprocedure;
  IF d IS NULL OR owner_name<>'postgres' OR NOT secdef OR config IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
+ OR md5(d) IS DISTINCT FROM '9eb9883592cfe2af3bdd760bfb9b7f15'
+ OR body_hash IS DISTINCT FROM '76e9530f33b5cfa98de36429a2c18a93'
+ OR acl IS DISTINCT FROM '{postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}'
+ OR NOT EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid='public._process_refund_single_core(uuid,jsonb,text)'::regprocedure
+  AND md5(pg_get_functiondef(p.oid))='5ca1241f8cea404d0eb6ba00802de3d0' AND md5(p.prosrc)='8a32c8c4fa45332852dd983054fc31b1'
+  AND p.proacl::text='{postgres=X/postgres,service_role=X/postgres}' AND pg_get_userbyid(p.proowner)='postgres'
+  AND p.prosecdef AND p.proconfig=ARRAY['search_path=public, pg_temp'])
+ OR NOT EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid='public.close_shift(uuid,numeric,text)'::regprocedure
+  AND md5(pg_get_functiondef(p.oid))='380951e40aadc79c11aff4b6fa5003fa' AND md5(p.prosrc)='2751024a551efd501f50f183c451764a'
+  AND p.proacl::text='{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}' AND pg_get_userbyid(p.proowner)='postgres'
+  AND p.prosecdef AND p.proconfig=ARRAY['search_path=public, pg_temp'])
  THEN RAISE EXCEPTION 'Canonical source metadata mismatch'; END IF;
  IF (length(d)-length(replace(d,decl,'')))/length(decl)<>1
  OR (length(d)-length(replace(d,core,'')))/length(core)<>1
@@ -97,8 +108,10 @@ BEGIN
  d:=replace(d,old_journal,new_journal);
  d:=replace(d,begin_lines,check_lines||begin_lines);
  EXECUTE d;
- IF (SELECT p.proacl::text FROM pg_proc p WHERE p.oid='public.process_refund(uuid,jsonb,text)'::regprocedure) IS DISTINCT FROM acl
- THEN RAISE EXCEPTION 'Canonical ACL changed'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid='public.process_refund(uuid,jsonb,text)'::regprocedure
+  AND p.proacl::text=acl AND pg_get_userbyid(p.proowner)=owner_name AND p.proconfig=config AND p.prosecdef=secdef
+  AND md5(pg_get_functiondef(p.oid))='c2852186feaa81f1a89ae085092c5ac3' AND md5(p.prosrc)='67e7d2e7da6c081a96a953fe2099fef6')
+ THEN RAISE EXCEPTION 'Candidate exact source metadata changed'; END IF;
  RAISE NOTICE 'QA correction wrapper metadata: original definition %, corrected definition %',md5(original),md5(pg_get_functiondef('public.process_refund(uuid,jsonb,text)'::regprocedure));
 END
 $fixture$;
