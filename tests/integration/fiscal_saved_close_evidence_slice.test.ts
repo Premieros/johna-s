@@ -20,31 +20,31 @@ describe.skipIf(!local)('fiscal native saved-close evidence first slice (QA only
  // The temporary evidence records are explicit synthetic inputs; no production opening/nonoperation materializer exists.
  async function coverage(branch:string){
   return (await db.query<{result:{eligible:boolean;missing_days:string[];invalid_days:string[];opening:number|null;source_ids:string[];source_digests:string[]}}>(`
-   WITH expected AS (SELECT d::date day FROM generate_series($2::date,$3::date,interval '1 day') d), source AS (
-     SELECT c.id,c.business_date day,c.closed_at,c.created_at,c.report_snapshot snap,md5(to_jsonb(c)::text) digest
+   WITH expected AS (SELECT d::date work_date FROM generate_series($2::date,$3::date,interval '1 day') d), source AS (
+     SELECT c.id,c.business_date work_date,c.closed_at,c.created_at,c.report_snapshot snap,md5(to_jsonb(c)::text) digest
      FROM public.daily_closes c WHERE c.branch_id=$1 AND c.business_date BETWEEN $2 AND $3 AND c.status='closed'
    ), source_windows AS (
      SELECT *, CASE WHEN pg_input_is_valid(snap->>'window_start','timestamp with time zone') THEN (snap->>'window_start')::timestamptz END ws,
      CASE WHEN pg_input_is_valid(snap->>'window_end','timestamp with time zone') THEN (snap->>'window_end')::timestamptz END we FROM source
    ), classified AS (
-     SELECT e.day,(SELECT count(*) FROM source_windows s WHERE s.day=e.day) n,
-       EXISTS(SELECT 1 FROM qa_fiscal_nonoperation p WHERE p.branch_id=$1 AND p.business_date=e.day) nonoperation,
-       EXISTS(SELECT 1 FROM source_windows s WHERE s.day=e.day AND (
+     SELECT e.work_date,(SELECT count(*) FROM source_windows s WHERE s.work_date=e.work_date) n,
+       EXISTS(SELECT 1 FROM qa_fiscal_nonoperation p WHERE p.branch_id=$1 AND p.business_date=e.work_date) nonoperation,
+       EXISTS(SELECT 1 FROM source_windows s WHERE s.work_date=e.work_date AND (
          s.ws IS NULL OR s.we IS NULL OR s.snap->>'business_day_mode' IS DISTINCT FROM 'fixed_time'
-         OR (s.ws AT TIME ZONE 'Africa/Cairo')::date<>e.day OR s.we<=s.ws
+         OR (s.ws AT TIME ZONE 'Africa/Cairo')::date<>e.work_date OR s.we<=s.ws
          OR LEAST(s.closed_at,s.created_at)<s.we
          OR jsonb_typeof(s.snap->'cash_after_outflows') IS DISTINCT FROM 'number'
-         OR EXISTS(SELECT 1 FROM source_windows t WHERE t.day<s.day AND t.we>s.ws)
+         OR EXISTS(SELECT 1 FROM source_windows t WHERE t.work_date<s.work_date AND t.we>s.ws)
        )) invalid
      FROM expected e
    ), opening AS (SELECT cash_amount FROM qa_fiscal_verified_opening WHERE branch_id=$1 AND operating_start=$2::date)
    SELECT jsonb_build_object(
      'eligible',EXISTS(SELECT 1 FROM opening) AND NOT EXISTS(SELECT 1 FROM classified WHERE (n=0 AND NOT nonoperation) OR n>1 OR invalid OR (n>0 AND nonoperation)),
-     'missing_days',COALESCE((SELECT jsonb_agg(day::text ORDER BY day) FROM classified WHERE n=0 AND NOT nonoperation),'[]'::jsonb),
-     'invalid_days',COALESCE((SELECT jsonb_agg(day::text ORDER BY day) FROM classified WHERE n>1 OR invalid OR (n>0 AND nonoperation)),'[]'::jsonb),
+     'missing_days',COALESCE((SELECT jsonb_agg(work_date::text ORDER BY work_date) FROM classified WHERE n=0 AND NOT nonoperation),'[]'::jsonb),
+     'invalid_days',COALESCE((SELECT jsonb_agg(work_date::text ORDER BY work_date) FROM classified WHERE n>1 OR invalid OR (n>0 AND nonoperation)),'[]'::jsonb),
      'opening',(SELECT cash_amount FROM opening),
-     'source_ids',COALESCE((SELECT jsonb_agg(id::text ORDER BY day,id) FROM source),'[]'::jsonb),
-     'source_digests',COALESCE((SELECT jsonb_agg(digest ORDER BY day,id) FROM source),'[]'::jsonb)) result
+     'source_ids',COALESCE((SELECT jsonb_agg(id::text ORDER BY work_date,id) FROM source),'[]'::jsonb),
+     'source_digests',COALESCE((SELECT jsonb_agg(digest ORDER BY work_date,id) FROM source),'[]'::jsonb)) result
   `,[branch,first,end])).rows[0].result;
  }
  async function report(){
