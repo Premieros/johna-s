@@ -40,7 +40,7 @@ BEGIN
   THEN RAISE EXCEPTION 'FISCAL_SHIFT_SCOPE_UNKNOWN'; END IF;
  END IF;
  RETURN jsonb_build_object('branch_id',v_branch,'effective_date',v_day);
-END; $;
+END; $$;
 -- Exact source check, also used after the canonical correction. The locked
 -- sale has one actual tender shift row and one original balanced journal.
 CREATE FUNCTION private.fiscal_payment_correction_evidence(p_sale uuid,p_branch uuid,p_day date,p_method text,p_amount numeric)
