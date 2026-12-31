@@ -67,8 +67,8 @@ BEGIN
  SELECT sum(debit),sum(credit),sum(CASE WHEN account_id=v_cash THEN debit ELSE 0 END),sum(CASE WHEN account_id=v_bank THEN debit ELSE 0 END)
  INTO v_debit,v_credit,v_cash_debit,v_bank_debit FROM public.journal_entry_lines WHERE journal_entry_id=v_journal;
  IF v_debit IS NULL OR v_debit IS DISTINCT FROM v_credit
- OR v_cash_debit IS DISTINCT FROM CASE WHEN p_method='cash' THEN p_amount ELSE 0 END
- OR v_bank_debit IS DISTINCT FROM CASE WHEN p_method='card' THEN p_amount ELSE 0 END
+ OR v_cash_debit IS DISTINCT FROM (CASE WHEN p_method='cash' THEN p_amount ELSE 0 END)
+ OR v_bank_debit IS DISTINCT FROM (CASE WHEN p_method='card' THEN p_amount ELSE 0 END)
  THEN RAISE EXCEPTION 'FISCAL_PAYMENT_CORRECTION_SOURCE_UNKNOWN'; END IF;
  RETURN v_journal;
 END; $$;
