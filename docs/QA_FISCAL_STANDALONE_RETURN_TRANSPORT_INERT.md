@@ -1,0 +1,5 @@
+# Inactive future transport boundary
+
+Private invoker-only functions, no app grants/public schema route. Explicit branch, purchase and stable operator operation UUID, actor derived from authenticated context and existing purchases.manage and branch access. Preview and status are read-only; exact admitted status may recover after stage closure. Unknown status never authorizes a new operation. Only the existing admission handles validation, stale rejection, locks and canonical effects. New execution requires a separate hard-false transport predicate plus existing global and return predicates. Native synthetic fixture enables predicates only within rollback transaction. Legacy direct and nested correction paths unchanged.
+
+No public exposure, activation, physical or historical data change. Remaining production prerequisites: independently reviewed trusted API auth transport, durable restart/cross-tab intent recovery, complete committed all-writer fence, exact deployed source/ACL compatibility, tenant retention and purge policy, explicit operator action and release approval. No owner period close here.
