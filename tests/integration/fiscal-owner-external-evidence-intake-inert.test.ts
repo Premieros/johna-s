@@ -77,8 +77,8 @@ describe.skipIf(!local)('owner-supplied opening and nonoperation intake (synthet
  }
  async function candidate():Promise<Claim>{
   const r=await observe(ids.users.owner);
-  const t=r.observation?.treasury as {recorded_accounts:{id:string;branch_id:string}[]};
-  const account=t.recorded_accounts.find(a=>a.branch_id===ids.branchA)!.id;
+  const t=r.observation?.treasury as {recorded_accounts:{id:string;branch_id:string;account_type:string}[]};
+  const account=t.recorded_accounts.find(a=>a.branch_id===ids.branchA&&a.account_type==='cash')!.id;
   return {branch:ids.branchA,revision:0,digest:r.observation_digest!,opening:{account,amount:0,documentHash:'a'.repeat(64)},
    nonoperation:{date:first,windowStart:'2025-12-30T06:00:00Z',windowEnd:'2025-12-31T01:00:00Z',documentHash:'b'.repeat(64)}};
  }
@@ -108,6 +108,37 @@ describe.skipIf(!local)('owner-supplied opening and nonoperation intake (synthet
    await db.query('UPDATE private.fiscal_period_registry SET evidence_revision=1 WHERE branch_id=$1',[ids.branchA]);
    expect(await inspectCandidate(ids.users.owner,await candidate())).toBe('STALE_EVIDENCE');
   }finally{await db.query('ROLLBACK TO SAVEPOINT evidence_change');await db.query('RELEASE SAVEPOINT evidence_change');}
+  expect(await state()).toEqual(before);
+  expect((await db.query('SELECT private.fiscal_stage_ready($1) ready',[org])).rows[0].ready).toBe(false);
+ });
+
+
+ async function proposeProspectiveZero(actor:string,claim:Claim,ownerChoice:'zero'|'carry'|null){
+  const observed=await observe(actor);
+  if(!observed.success||!observed.observation)return {error:'OWNER_SCOPE_REQUIRED'};
+  const o=observed.observation as {registry_revisions:Record<string,number>;treasury:{recorded_accounts:{id:string;branch_id:string;account_type:string;verified_opening:number|null}[]}};
+  if(!Object.prototype.hasOwnProperty.call(o.registry_revisions,claim.branch))return {error:'BRANCH_REQUIRED'};
+  if(observed.observation_digest!==claim.digest||o.registry_revisions[claim.branch]!==claim.revision)return {error:'STALE_EVIDENCE'};
+  const account=o.treasury.recorded_accounts.find(a=>a.branch_id===claim.branch&&a.id===claim.opening?.account);
+  if(!account||account.account_type!=='cash')return {error:'CASH_OPENING_SCOPE_REQUIRED'};
+  if(ownerChoice!=='zero')return {error:'EXPLICIT_OWNER_CHOICE_REQUIRED'};
+  // Known nonzero or a contradictory supplied amount requires reconciliation, not zeroing.
+  if(account.verified_opening!==null||claim.opening?.amount!==null)return {error:'KNOWN_OR_SUPPLIED_OPENING_REQUIRES_REVIEW'};
+  return {oldVerifiedOpening:null,newOpeningChoice:0,kind:'OWNER_ZERO_POLICY_PROPOSAL_ONLY',
+   ready:false,postingPerformed:false,obligationsCleared:false};
+ }
+ it('prospective start-zero proposal retains unknown history and does not erase actual source records',async ctx=>{
+  if(!available)return ctx.skip();const before=await state(),c=await candidate();
+  const oldMissing={...c,opening:{...c.opening!,amount:null}};
+  expect(await inspectCandidate(ids.users.owner,oldMissing)).toBe('OPENING_MISSING');
+  const observed=await observe(ids.users.owner);
+  expect(await proposeProspectiveZero(ids.users.owner,oldMissing,'zero')).toEqual({oldVerifiedOpening:null,newOpeningChoice:0,
+   kind:'OWNER_ZERO_POLICY_PROPOSAL_ONLY',ready:false,postingPerformed:false,obligationsCleared:false});
+  expect(await proposeProspectiveZero(ids.users.super_admin,oldMissing,'zero')).toEqual({error:'OWNER_SCOPE_REQUIRED'});
+  expect(await proposeProspectiveZero(ids.users.owner,oldMissing,null)).toEqual({error:'EXPLICIT_OWNER_CHOICE_REQUIRED'});
+  expect(await proposeProspectiveZero(ids.users.owner,{...oldMissing,revision:1},'zero')).toEqual({error:'STALE_EVIDENCE'});
+  expect(await proposeProspectiveZero(ids.users.owner,{...oldMissing,opening:{...c.opening!,amount:20}},'zero')).toEqual({error:'KNOWN_OR_SUPPLIED_OPENING_REQUIRES_REVIEW'});
+  expect(await observe(ids.users.owner)).toEqual(observed);
   expect(await state()).toEqual(before);
   expect((await db.query('SELECT private.fiscal_stage_ready($1) ready',[org])).rows[0].ready).toBe(false);
  });
