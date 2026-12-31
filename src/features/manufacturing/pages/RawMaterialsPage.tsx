@@ -1,5 +1,9 @@
 import { rawCurrentPriceMap } from '@/features/costing/services/rawCurrentPriceData';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useAuth } from '@/context/AuthContext';
+import { APP_ROUTES } from '@/core/navigation/routes';
+import { loadRawAdjustmentWarehouses, rawAdjustmentActorScope, type RawAdjustmentWarehouse } from '@/features/inventory/services/rawAdjustmentHandoff';
 import { Plus, Edit2, Trash2 } from 'lucide-react';
 import * as api from '@/api';
 import { useLanguage } from '@/context/LanguageContext';
@@ -16,7 +20,7 @@ import { BranchBadge } from '@/components/BranchBadge';
 import { formatNumber, formatDate, formatRawMaterialQuantity, measurementUnitLabel } from '@/lib/format';
 import { logAudit } from '@/lib/audit';
 import { usePaginatedRows } from '@/hooks/usePaginatedRows';
-import type { RawMaterial, RawMaterialInventory, RawMaterialBatch, Unit, Branch, RpcResult } from '@/lib/types';
+import type { RawMaterial, RawMaterialInventory, RawMaterialBatch, Unit, Branch } from '@/lib/types';
 import { deleteRawMaterial, loadRawMaterialMeta, updateRawMaterial } from '../services/rawMaterialData';
 
 type Tab = 'materials' | 'stock' | 'batches';
@@ -45,6 +49,10 @@ export function RawMaterialsPage({ view: tab = 'materials' }: { view?: Tab } = {
   const { show } = useToast();
   const can = useCan();
   const branchFilter = useBranchFilter();
+  const navigate = useNavigate();
+  const { user, session } = useAuth();
+  const actorScope = rawAdjustmentActorScope(user, session?.user?.id);
+  const canCount = can('inventory.view') && can('inventory.count.create');
 
   const [search, setSearch] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
@@ -72,9 +80,12 @@ export function RawMaterialsPage({ view: tab = 'materials' }: { view?: Tab } = {
 
   const [form, setForm] = useState<MaterialForm>(EMPTY_FORM);
   const [modalOpen, setModalOpen] = useState(false);
-  const [adjustTarget, setAdjustTarget] = useState<RawMaterialInventory | null>(null);
-  const [adjustQty, setAdjustQty] = useState(0);
-  const [adjustReason, setAdjustReason] = useState('');
+  const [adjustTarget, setAdjustTarget] = useState<{ row: RawMaterialInventory; actorScope: string } | null>(null);
+  const [adjustWarehouses, setAdjustWarehouses] = useState<RawAdjustmentWarehouse[]>([]);
+  const [adjustWarehouse, setAdjustWarehouse] = useState('');
+  const [adjustLoad, setAdjustLoad] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [adjustRetry, setAdjustRetry] = useState(0);
+  const adjustNavigating = useRef(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
 
   const metaRequest = useRef(0);
@@ -185,27 +196,50 @@ export function RawMaterialsPage({ view: tab = 'materials' }: { view?: Tab } = {
     reloadMaterials();
   };
 
+  const adjustScopeCurrent = !!adjustTarget && !!actorScope && adjustTarget.actorScope === actorScope
+    && !!branchFilter && adjustTarget.row.branch_id === branchFilter
+    && branches.some((branch) => branch.id === branchFilter && branch.is_active === true)
+    && can('raw_materials.manage');
+
+  useEffect(() => {
+    if (adjustTarget && !adjustScopeCurrent) setAdjustTarget(null);
+  }, [adjustTarget, adjustScopeCurrent]);
+
+  useEffect(() => {
+    setAdjustWarehouses([]);
+    setAdjustWarehouse('');
+    setAdjustLoad('idle');
+    if (!adjustTarget || !adjustScopeCurrent || !canCount) return;
+    let cancelled = false;
+    setAdjustLoad('loading');
+    loadRawAdjustmentWarehouses(adjustTarget.row.branch_id)
+      .then((warehouses) => {
+        if (cancelled) return;
+        setAdjustWarehouses(warehouses);
+        setAdjustLoad('ready');
+      })
+      .catch(() => { if (!cancelled) setAdjustLoad('error'); });
+    return () => { cancelled = true; };
+  }, [adjustTarget, adjustScopeCurrent, canCount, adjustRetry]);
+
   const openAdjust = (inv: RawMaterialInventory) => {
-    setAdjustTarget(inv);
-    setAdjustQty(Number(inv.quantity));
-    setAdjustReason('');
+    if (!actorScope || !branchFilter || inv.branch_id !== branchFilter || !can('raw_materials.manage')
+      || !branches.some((branch) => branch.id === branchFilter && branch.is_active === true)) {
+      show(isAr ? 'تعذر التحقق من الفرع النشط. أعد تحميل الشاشة.' : 'The active branch could not be verified. Refresh the page.', 'error');
+      return;
+    }
+    adjustNavigating.current = false;
+    setAdjustWarehouses([]); setAdjustWarehouse(''); setAdjustLoad('idle'); setAdjustRetry(0);
+    setAdjustTarget({ row: inv, actorScope });
   };
 
-  const saveAdjust = async () => {
-    if (!adjustTarget) return;
-    const { data, error } = await api.inventory.adjustRawStock({
-      p_raw_material_id: adjustTarget.raw_material_id,
-      p_branch_id: adjustTarget.branch_id,
-      p_new_quantity: adjustQty,
-      p_reason: adjustReason || null,
-    });
-    if (error) { show(error.message, 'error'); return; }
-    const result = data as RpcResult | null;
-    if (!result?.success) { show(result?.detail || result?.error || t('error'), 'error'); return; }
-    await logAudit('update', 'raw_material_inventory', adjustTarget.id, { from: adjustTarget.quantity, to: adjustQty });
-    show(t('saveSuccess'), 'success');
+  const openWarehouseCount = () => {
+    if (adjustNavigating.current || !adjustTarget || !adjustScopeCurrent || !actorScope || !canCount || adjustLoad !== 'ready'
+      || !adjustWarehouses.some((warehouse) => warehouse.id === adjustWarehouse && warehouse.branch_id === branchFilter && warehouse.is_active === true)) return;
+    adjustNavigating.current = true;
+    const request = { actorScope, branchId: adjustTarget.row.branch_id, warehouseId: adjustWarehouse, materialId: adjustTarget.row.raw_material_id };
     setAdjustTarget(null);
-    loadMeta();
+    navigate(APP_ROUTES.stockCounts, { state: { rawAdjustmentHandoff: request } });
   };
 
   const materialColumns: Column<RawMaterial>[] = [
@@ -282,8 +316,19 @@ export function RawMaterialsPage({ view: tab = 'materials' }: { view?: Tab } = {
         <div className="flex justify-end gap-2 mt-6"><Button variant="secondary" onClick={() => setModalOpen(false)}>{t('cancel')}</Button><Button onClick={save}>{t('save')}</Button></div>
       </Modal>
 
-      <Modal open={!!adjustTarget} onClose={() => setAdjustTarget(null)} title={t('adjustRawStock')} size="sm">
-        {adjustTarget && <div className="space-y-4"><div><p className="text-sm text-ui-subtle">{t('rawMaterial')}</p><p className="font-medium text-ui-text">{adjustTarget.raw_material?.name} <span className="text-xs text-ui-subtle">({unitLabel(adjustTarget.raw_material?.unit_id)})</span></p></div><div><p className="text-sm text-ui-subtle">{t('branch')}</p><p className="font-medium text-ui-text">{branchLabel(adjustTarget.branch_id)}</p></div><Input label={`${t('quantity')} (${unitLabel(adjustTarget.raw_material?.unit_id)})`} type="number" step="0.0001" value={adjustQty} onChange={(e) => setAdjustQty(parseFloat(e.target.value) || 0)} /><Input label={t('reason')} value={adjustReason} onChange={(e) => setAdjustReason(e.target.value)} placeholder={isAr ? 'مثال: جرد، تالف، تصحيح' : 'e.g. count, damaged, correction'} /><div className="flex justify-end gap-2"><Button variant="secondary" onClick={() => setAdjustTarget(null)}>{t('cancel')}</Button><Button onClick={saveAdjust}>{t('save')}</Button></div></div>}
+      <Modal open={adjustScopeCurrent} onClose={() => setAdjustTarget(null)} title={t('adjustRawStock')} size="sm">
+        {adjustTarget && adjustScopeCurrent && <div className="space-y-4" data-testid="raw-adjustment-handoff">
+          <div><p className="text-sm text-ui-subtle">{t('rawMaterial')}</p><p className="font-medium text-ui-text">{adjustTarget.row.raw_material?.name} <span className="text-xs text-ui-subtle">({unitLabel(adjustTarget.row.raw_material?.unit_id)})</span></p></div>
+          <div><p className="text-sm text-ui-subtle">{t('branch')}</p><p className="font-medium text-ui-text">{branchLabel(adjustTarget.row.branch_id)}</p></div>
+          <p className="text-sm text-ui-muted">{isAr ? 'التسوية المباشرة لرصيد الفرع غير متاحة لأن التصحيح يحتاج مخزناً محدداً. يمكنك اختيار جرد جزئي للخامة في المخزن الفعلي. لن يتغير الرصيد إلا بعد إرسال الجرد واعتماده وتطبيقه حسب الصلاحيات.' : 'Direct adjustment of the branch total is currently unavailable because a specific warehouse is required. You can choose a partial raw-material count in the actual warehouse. Stock changes only after submit, approval and apply under the existing permissions.'}</p>
+          {canCount ? <>
+            {adjustLoad === 'loading' && <p role="status" className="text-sm text-ui-subtle">{isAr ? 'جارٍ تحميل المخازن المصرح بها...' : 'Loading authorized warehouses...'}</p>}
+            {adjustLoad === 'error' && <div><p role="alert" className="text-sm text-ui-danger">{isAr ? 'تعذر تحميل المخازن. لم يتم إنشاء جرد.' : 'Could not load warehouses. No count was created.'}</p><Button variant="secondary" size="sm" onClick={() => setAdjustRetry((value) => value + 1)}>{isAr ? 'إعادة المحاولة' : 'Retry'}</Button></div>}
+            {adjustLoad === 'ready' && adjustWarehouses.length === 0 && <p className="text-sm text-ui-subtle">{isAr ? 'لا يوجد مخزن نشط مصرح به لهذا الفرع.' : 'No authorized active warehouse is available for this branch.'}</p>}
+            {adjustLoad === 'ready' && adjustWarehouses.length > 0 && <Select data-testid="raw-adjustment-warehouse" label={t('warehouse')} value={adjustWarehouse} onChange={(event) => setAdjustWarehouse(event.target.value)}><option value="">{isAr ? 'اختر المخزن الفعلي' : 'Choose the actual warehouse'}</option>{adjustWarehouses.map((warehouse) => <option key={warehouse.id} value={warehouse.id}>{warehouse.name}</option>)}</Select>}
+          </> : <p className="text-sm text-ui-subtle">{isAr ? 'لا توجد لديك صلاحية فتح وإنشاء الجرد. اطلب من المسؤول المخول تنفيذ التصحيح.' : 'You do not have permission to open and create a stock count. Ask an authorized manager to perform the correction.'}</p>}
+          <div className="flex justify-end gap-2"><Button variant="secondary" onClick={() => setAdjustTarget(null)}>{t('cancel')}</Button>{canCount && <Button data-testid="raw-adjustment-open-count" disabled={adjustLoad !== 'ready' || !adjustWarehouse} onClick={openWarehouseCount}>{isAr ? 'فتح مسودة جرد المخزن' : 'Open warehouse count draft'}</Button>}</div>
+        </div>}
       </Modal>
 
       <ConfirmDialog open={!!deleteId} onClose={() => setDeleteId(null)} onConfirm={remove} title={t('delete')} message={t('confirmDelete')} confirmLabel={t('delete')} cancelLabel={t('cancel')} />

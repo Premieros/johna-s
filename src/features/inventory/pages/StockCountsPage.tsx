@@ -1,5 +1,8 @@
 import { useMovementActors } from '@/hooks/useMovementActors';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from '@/context/AuthContext';
+import { mayUseRawAdjustmentHandoff, rawAdjustmentActorScope, readRawAdjustmentHandoff, verifyRawAdjustmentTarget, type RawAdjustmentHandoff, type RawAdjustmentTarget } from '../services/rawAdjustmentHandoff';
 import { ClipboardCheck, Plus, Eye, Send, CheckCircle2, XCircle, CheckCheck, Trash2, Download, Upload } from 'lucide-react';
 import * as api from '@/api';
 import { useLanguage } from '@/context/LanguageContext';
@@ -29,6 +32,7 @@ interface EditLine {
 }
 
 type CreateLine = { item_id: string; counted_quantity: string; reason: string };
+type HandoffDraft = { request: RawAdjustmentHandoff; target: RawAdjustmentTarget };
 
 export function StockCountsPage() {
   const { t, lang } = useLanguage();
@@ -37,6 +41,12 @@ export function StockCountsPage() {
   const can = useCan();
   const branchFilter = useBranchFilter();
   const history = useHistoryAccess();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { user, session } = useAuth();
+  const actorScope = rawAdjustmentActorScope(user, session?.user?.id);
+  const canHandoff = can('raw_materials.manage') && can('inventory.view') && can('inventory.count.create');
+  const pendingHandoff = useMemo(() => readRawAdjustmentHandoff(location.state), [location.state]);
 
   const [statusFilter, setStatusFilter] = useState('all');
   const [branchId, setBranchId] = useState(branchFilter || '');
@@ -60,6 +70,14 @@ export function StockCountsPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [form, setForm] = useState({ branch_id: '', warehouse_id: '', count_type: 'full', notes: '' });
   const [formItems, setFormItems] = useState<CreateLine[]>([{ item_id: '', counted_quantity: '', reason: '' }]);
+  const [handoffForm, setHandoffForm] = useState<HandoffDraft | null>(null);
+  const [handoffStatus, setHandoffStatus] = useState<'idle' | 'loading' | 'error'>('idle');
+  const [handoffRetry, setHandoffRetry] = useState(0);
+  const [handoffSaving, setHandoffSaving] = useState(false);
+  const handoffBusy = useRef(false);
+  const handoffAborted = useRef(false);
+  const latestHandoff = useRef({ actorScope, branchFilter, canHandoff, handoffForm, createOpen, form, formItems });
+  latestHandoff.current = { actorScope, branchFilter, canHandoff, handoffForm, createOpen, form, formItems };
 
   const [viewTarget, setViewTarget] = useState<StockCount | null>(null);
   const [reviewPrices, setReviewPrices] = useState<Record<string, { unit_cost: number | null; price_source: string }>>({});
@@ -134,7 +152,58 @@ export function StockCountsPage() {
 
   const resetCreateLines = () => setFormItems([{ item_id: '', counted_quantity: '', reason: '' }]);
 
+  const closeCreate = () => {
+    handoffAborted.current = true;
+    setCreateOpen(false);
+    setHandoffForm(null);
+  };
+
+  // Navigation state is a request to review an unsaved draft, not permission
+  // or a record. Revalidate all source identities using exact scoped reads.
+  useEffect(() => {
+    if (!pendingHandoff) { setHandoffStatus('idle'); return; }
+    const clearState = () => navigate(location.pathname + location.search, { replace: true, state: null });
+    if (!mayUseRawAdjustmentHandoff(pendingHandoff, actorScope, branchFilter, canHandoff)) {
+      show(isAr ? 'لم يعد مسار الجرد مصرحاً به للفرع النشط.' : 'The count handoff is no longer authorized for the active branch.', 'error');
+      clearState();
+      return;
+    }
+    let cancelled = false;
+    handoffAborted.current = false;
+    setHandoffStatus('loading');
+    verifyRawAdjustmentTarget(pendingHandoff).then((target) => {
+      const current = latestHandoff.current;
+      if (cancelled || handoffAborted.current || !mayUseRawAdjustmentHandoff(pendingHandoff, current.actorScope, current.branchFilter, current.canHandoff)) return;
+      if (!target) {
+        show(isAr ? 'لم تعد الخامة أو المخزن متاحين في الفرع النشط.' : 'The material or warehouse is no longer available in the active branch.', 'error');
+        clearState();
+        return;
+      }
+      handoffAborted.current = false;
+      setHandoffForm({ request: pendingHandoff, target });
+      setBranchId(pendingHandoff.branchId);
+      setForm({ branch_id: pendingHandoff.branchId, warehouse_id: pendingHandoff.warehouseId, count_type: 'partial', notes: '' });
+      setFormItems([{ item_id: pendingHandoff.materialId, counted_quantity: '', reason: '' }]);
+      setCreateOpen(true);
+      clearState();
+    }).catch(() => { if (!cancelled && !handoffAborted.current) setHandoffStatus('error'); });
+    return () => { cancelled = true; };
+  }, [pendingHandoff, actorScope, branchFilter, canHandoff, location.pathname, location.search, navigate, show, isAr, handoffRetry]);
+
+  useEffect(() => {
+    if (handoffForm && !mayUseRawAdjustmentHandoff(handoffForm.request, actorScope, branchFilter, canHandoff)) {
+      handoffAborted.current = true;
+      setCreateOpen(false);
+      setHandoffForm(null);
+      setFormItems([{ item_id: '', counted_quantity: '', reason: '' }]);
+    }
+  }, [handoffForm, actorScope, branchFilter, canHandoff]);
+
+
   const openCreate = () => {
+    handoffAborted.current = true;
+    if (pendingHandoff) navigate(location.pathname + location.search, { replace: true, state: null });
+    setHandoffForm(null);
     const defaultBranchId = branchFilter || (visibleBranches.length === 1 ? visibleBranches[0].id : '');
     const branchWarehouses = warehouses.filter((w) => w.branch_id === defaultBranchId);
     setForm({ branch_id: defaultBranchId, warehouse_id: branchWarehouses.length === 1 ? branchWarehouses[0].id : '', count_type: 'full', notes: '' });
@@ -269,14 +338,14 @@ export function StockCountsPage() {
     const seen = new Set<string>();
     for (const line of selectedLines) {
       if (seen.has(line.item_id)) {
-        const materialName = formRawMaterials.find((material) => material.id === line.item_id)?.name || line.item_id;
+        const materialName = (handoffForm?.target.material.id === line.item_id ? handoffForm.target.material.name : formRawMaterials.find((material) => material.id === line.item_id)?.name) || line.item_id;
         show(isAr ? `الخامة "${materialName}" مكررة في مسودة الجرد.` : `Raw material "${materialName}" is duplicated in the count draft.`, 'error');
         return;
       }
       seen.add(line.item_id);
       const quantity = Number(line.counted_quantity);
       if (line.counted_quantity.trim() === '' || !Number.isFinite(quantity) || quantity < 0) {
-        const materialName = formRawMaterials.find((material) => material.id === line.item_id)?.name || line.item_id;
+        const materialName = (handoffForm?.target.material.id === line.item_id ? handoffForm.target.material.name : formRawMaterials.find((material) => material.id === line.item_id)?.name) || line.item_id;
         show(isAr ? `أدخل كمية فعلية صحيحة للخامة "${materialName}".` : `Enter a valid counted quantity for "${materialName}".`, 'error');
         return;
       }
@@ -303,6 +372,67 @@ export function StockCountsPage() {
       counted_quantity: Number(line.counted_quantity),
       reason: line.reason || null,
     }));
+    // The handoff is intentionally a partial count of one exact material.
+    // Recheck scope at save, suppress repeat clicks and never retry an
+    // ambiguous create automatically. The ordinary count workflow is intact.
+    if (handoffForm) {
+      const draft = handoffForm;
+      const request = draft.request;
+      if (handoffBusy.current) return;
+      if (!mayUseRawAdjustmentHandoff(request, actorScope, branchFilter, canHandoff)
+        || form.branch_id !== request.branchId || form.warehouse_id !== request.warehouseId
+        || form.count_type !== 'partial' || items.length !== 1 || items[0].raw_material_id !== request.materialId) {
+        show(isAr ? 'تغير نطاق مسودة الجرد. أعد فتح التصحيح من الفرع النشط.' : 'The count draft scope changed. Reopen correction from the active branch.', 'error');
+        closeCreate();
+        return;
+      }
+      handoffBusy.current = true;
+      setHandoffSaving(true);
+      let dispatched = false;
+      const stillCurrent = () => {
+        const current = latestHandoff.current;
+        return !handoffAborted.current && current.createOpen && current.handoffForm === draft
+          && mayUseRawAdjustmentHandoff(request, current.actorScope, current.branchFilter, current.canHandoff)
+          && current.form === form && current.formItems === formItems;
+      };
+      const uncertain = () => {
+        // A transport failure does not prove the server did not create a
+        // draft. Close the editor and let the user check the recorded counts.
+        show(isAr ? 'تعذر تأكيد حفظ المسودة. راجع قائمة الجرد قبل إعادة المحاولة.' : 'Could not confirm that the draft was saved. Check the count list before retrying.', 'error');
+        closeCreate();
+        reloadCounts();
+      };
+      try {
+        const verified = await verifyRawAdjustmentTarget(request);
+        if (!stillCurrent()) return;
+        if (!verified) {
+          show(isAr ? 'لم تعد الخامة أو المخزن متاحين.' : 'The material or warehouse is no longer available.', 'error');
+          closeCreate();
+          return;
+        }
+        dispatched = true;
+        const { data, error: err } = await api.inventory.createStockCount({
+          p_branch_id: request.branchId, p_warehouse_id: request.warehouseId, p_count_type: 'partial',
+          p_notes: form.notes || null, p_items: items,
+        });
+        if (!stillCurrent()) return;
+        const result = data as { success?: boolean; error?: string; detail?: string } | null;
+        if (err || typeof result?.success !== 'boolean') { uncertain(); return; }
+        if (!result.success) { show(result.detail || result.error || t('error'), 'error'); return; }
+        show(t('countSaved'), 'success');
+        closeCreate();
+        reloadCounts();
+      } catch {
+        if (!stillCurrent()) return;
+        if (dispatched) uncertain();
+        else show(isAr ? 'تعذر التحقق من المخزن. لم يُرسل طلب إنشاء الجرد. حاول مجدداً.' : 'Could not verify the warehouse. No create request was sent. Try again.', 'error');
+      } finally {
+        handoffBusy.current = false;
+        setHandoffSaving(false);
+      }
+      return;
+    }
+
     const { data, error: err } = await api.inventory.createStockCount({ p_branch_id: form.branch_id, p_warehouse_id: form.warehouse_id, p_count_type: form.count_type, p_notes: form.notes || null, p_items: items.length > 0 ? items : null });
     if (err) { show(err.message, 'error'); return; }
     const result = data as { success: boolean; error?: string; detail?: string } | null;
@@ -409,7 +539,7 @@ export function StockCountsPage() {
     { key: 'reason', header: t('reason'), render: (i) => i.reason || '-' },
   ];
 
-  const createChoices = formRawMaterials;
+  const createChoices = handoffForm ? [handoffForm.target.material] : formRawMaterials;
 
   return (
     <DesignSurface testId="stock-counts-page">
@@ -417,10 +547,13 @@ export function StockCountsPage() {
       <DesignPanel testId="stock-counts-search-panel"><div className="flex flex-col sm:flex-row gap-3"><DesignSearch value={search} onChange={setSearch} className="flex-1" label={t('search')} placeholder={t('search')} testId="stock-counts-search" /><Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="sm:w-44"><option value="all">{t('all')}</option>{statusOptions.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}</Select><Select value={branchId} onChange={(e) => setBranchId(e.target.value)} className="sm:w-48"><option value="">{t('allBranches')}</option>{visibleBranches.map((br) => <option key={br.id} value={br.id}>{br.name}</option>)}</Select></div></DesignPanel>
       <DesignPanel testId="stock-counts-table-panel"><DataTable columns={columns} data={counts} loading={loading || applyingSearch} error={error} emptyMessage={t('noData')} />{!applyingSearch && <DesignPagination loaded={counts.length} total={total} hasMore={hasMore} loadingMore={loadingMore} onLoadMore={loadMore} />}</DesignPanel>
 
-      <Modal open={createOpen} onClose={() => setCreateOpen(false)} title={t('newStockCount')} size="lg"><div className="space-y-4">
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3"><Select label={t('branch')} value={form.branch_id} onChange={(e) => { const nextBranchId = e.target.value; const branchWarehouses = warehouses.filter((w) => w.branch_id === nextBranchId); setForm({ ...form, branch_id: nextBranchId, warehouse_id: branchWarehouses.length === 1 ? branchWarehouses[0].id : '' }); resetCreateLines(); }}><option value="">{t('branch')}</option>{visibleBranches.map((br) => <option key={br.id} value={br.id}>{br.name}</option>)}</Select><Select label={t('warehouse')} value={form.warehouse_id} onChange={(e) => { setForm({ ...form, warehouse_id: e.target.value }); resetCreateLines(); }}><option value="">{t('warehouse')}</option>{warehouses.filter((w) => !form.branch_id || w.branch_id === form.branch_id).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</Select><Select label={t('countType')} value={form.count_type} onChange={(e) => setForm({ ...form, count_type: e.target.value })}>{typeOptions.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}</Select></div>
+      {pendingHandoff && handoffStatus === 'loading' && <DesignPanel testId="raw-adjustment-target-loading"><p role="status">{isAr ? 'جارٍ التحقق من المخزن والخامة...' : 'Verifying the warehouse and material...'}</p></DesignPanel>}
+      {pendingHandoff && handoffStatus === 'error' && <DesignPanel testId="raw-adjustment-target-error"><p role="alert">{isAr ? 'تعذر التحقق من مسار الجرد. لم يتم إنشاء جرد.' : 'Could not verify the count handoff. No count was created.'}</p><Button variant="secondary" size="sm" onClick={() => setHandoffRetry((value) => value + 1)}>{isAr ? 'إعادة المحاولة' : 'Retry'}</Button></DesignPanel>}
+      <Modal open={createOpen && (!handoffForm || mayUseRawAdjustmentHandoff(handoffForm.request, actorScope, branchFilter, canHandoff))} onClose={closeCreate} title={t('newStockCount')} size="lg"><div className="space-y-4">
+        {handoffForm && <p data-testid="raw-adjustment-count-context" className="rounded-lg border border-ui-border p-3 text-sm text-ui-muted">{isAr ? 'تصحيح الخامة عبر جرد جزئي للمخزن المختار. اكتب الكمية الفعلية؛ حفظ المسودة لا يغير المخزون، والتطبيق يحتاج الإرسال والاعتماد والصلاحيات المنفصلة.' : 'Correcting the material through a partial count of the selected warehouse. Enter the measured quantity; saving this draft does not change stock. Submit, approve and apply require their separate permissions.'}</p>}
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3"><Select label={t('branch')} disabled={!!handoffForm} value={form.branch_id} onChange={(e) => { const nextBranchId = e.target.value; const branchWarehouses = warehouses.filter((w) => w.branch_id === nextBranchId); setForm({ ...form, branch_id: nextBranchId, warehouse_id: branchWarehouses.length === 1 ? branchWarehouses[0].id : '' }); resetCreateLines(); }}><option value="">{t('branch')}</option>{(handoffForm ? [handoffForm.target.branch] : visibleBranches).map((br) => <option key={br.id} value={br.id}>{br.name}</option>)}</Select><Select label={t('warehouse')} disabled={!!handoffForm} value={form.warehouse_id} onChange={(e) => { setForm({ ...form, warehouse_id: e.target.value }); resetCreateLines(); }}><option value="">{t('warehouse')}</option>{(handoffForm ? [handoffForm.target.warehouse] : warehouses.filter((w) => !form.branch_id || w.branch_id === form.branch_id)).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</Select><Select label={t('countType')} disabled={!!handoffForm} value={form.count_type} onChange={(e) => setForm({ ...form, count_type: e.target.value })}>{typeOptions.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}</Select></div>
         <p className="text-xs text-ui-subtle">{isAr ? 'الجرد يطبق على الخامة داخل المخزن المحدد، وليس على رصيد منتج جاهز.' : 'The count applies to the raw material in the selected warehouse, not to finished-product stock.'}</p>
-        <div className="rounded-lg border border-ui-border bg-ui-page-alt/40 p-3">
+        {!handoffForm && <div className="rounded-lg border border-ui-border bg-ui-page-alt/40 p-3">
           <div className="flex flex-wrap items-center gap-2">
             <input ref={countExcelInputRef} type="file" accept=".xlsx,.xls" className="hidden" onChange={handleCountExcelImport} data-testid="stock-count-excel-input" />
             <Button variant="outline" size="sm" onClick={handleCountExcelExport} disabled={!form.branch_id || !form.warehouse_id}>
@@ -435,10 +568,10 @@ export function StockCountsPage() {
               ? 'اسحب الملف بعد اختيار الفرع والمخزن، اكتب الكمية الفعلية فقط ثم ارفع نفس الملف. الرفع يملأ مسودة الجرد ولا يغيّر الرصيد حتى الإرسال ثم الاعتماد ثم التطبيق.'
               : 'Export after selecting branch and warehouse, fill Counted Quantity only, then upload the same file. Upload only fills the draft; stock changes only after submit, approval, and apply.'}
           </p>
-        </div>
-        <Input label={t('notes')} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder={isAr ? 'ملاحظات اختيارية' : 'Optional notes'} />
-        <div><div className="flex items-center justify-between mb-2"><p className="text-sm font-medium text-ui-muted">{t('countItems')}</p><Button variant="outline" size="sm" onClick={addFormItem}><Plus className="w-4 h-4" /> {t('addCountItem')}</Button></div><div className="space-y-2">{formItems.map((l, idx) => <div key={idx} className="grid grid-cols-12 gap-2 items-end"><div className="col-span-5"><Select label={idx === 0 ? (isAr ? 'الخامة' : 'Raw material') : undefined} value={l.item_id} onChange={(e) => updateFormItem(idx, 'item_id', e.target.value)}><option value="">{isAr ? 'اختر الخامة' : 'Choose raw material'}</option>{createChoices.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></div><div className="col-span-4"><Input label={idx === 0 ? t('countedQuantity') : undefined} type="number" step="0.0001" value={l.counted_quantity} onChange={(e) => updateFormItem(idx, 'counted_quantity', e.target.value)} placeholder="0" /></div><div className="col-span-2"><Input label={idx === 0 ? t('reason') : undefined} value={l.reason} onChange={(e) => updateFormItem(idx, 'reason', e.target.value)} placeholder={isAr ? 'سبب' : 'Reason'} /></div><div className="col-span-1 flex justify-end"><button onClick={() => removeFormItem(idx)} className="p-2 rounded-md hover:bg-ui-danger-soft text-ui-danger"><Trash2 className="w-4 h-4" /></button></div></div>)}</div></div>
-        <div className="flex justify-end gap-2"><Button variant="secondary" onClick={() => setCreateOpen(false)}>{t('cancel')}</Button><Button onClick={createCount}>{isAr ? 'حفظ المسودة' : 'Save Draft'}</Button></div>
+        </div>}
+        <Input label={t('notes')} disabled={handoffSaving} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder={isAr ? 'ملاحظات اختيارية' : 'Optional notes'} />
+        <div><div className="flex items-center justify-between mb-2"><p className="text-sm font-medium text-ui-muted">{t('countItems')}</p>{!handoffForm && <Button variant="outline" size="sm" onClick={addFormItem}><Plus className="w-4 h-4" /> {t('addCountItem')}</Button>}</div><div className="space-y-2">{formItems.map((l, idx) => <div key={idx} className="grid grid-cols-12 gap-2 items-end"><div className="col-span-5"><Select label={idx === 0 ? (isAr ? 'الخامة' : 'Raw material') : undefined} disabled={!!handoffForm} value={l.item_id} onChange={(e) => updateFormItem(idx, 'item_id', e.target.value)}><option value="">{isAr ? 'اختر الخامة' : 'Choose raw material'}</option>{createChoices.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></div><div className="col-span-4"><Input label={idx === 0 ? t('countedQuantity') : undefined} type="number" step="0.0001" disabled={handoffSaving} value={l.counted_quantity} onChange={(e) => updateFormItem(idx, 'counted_quantity', e.target.value)} placeholder="0" /></div><div className="col-span-2"><Input label={idx === 0 ? t('reason') : undefined} disabled={handoffSaving} value={l.reason} onChange={(e) => updateFormItem(idx, 'reason', e.target.value)} placeholder={isAr ? 'سبب' : 'Reason'} /></div><div className="col-span-1 flex justify-end">{!handoffForm && <button onClick={() => removeFormItem(idx)} className="p-2 rounded-md hover:bg-ui-danger-soft text-ui-danger"><Trash2 className="w-4 h-4" /></button>}</div></div>)}</div></div>
+        <div className="flex justify-end gap-2"><Button variant="secondary" onClick={closeCreate}>{t('cancel')}</Button><Button disabled={handoffSaving} onClick={createCount}>{isAr ? 'حفظ المسودة' : 'Save Draft'}</Button></div>
       </div></Modal>
 
       <Modal open={!!viewTarget} onClose={() => setViewTarget(null)} title={t('countItems') + (viewTarget?.count_number ? ` - ${viewTarget.count_number}` : '')} size="lg">{viewTarget && <div className="space-y-3">
