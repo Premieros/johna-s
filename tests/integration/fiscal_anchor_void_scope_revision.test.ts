@@ -85,10 +85,6 @@ describe.skipIf(!local)('QA actual approved sent-item void scope-first revision,
   const r=await runAsPersist(db,ids.users.cashier,"SELECT public.create_order($1,'takeaway',NULL,NULL,NULL,NULL,$2::jsonb,$3,0,'amount',0,$3,$4) AS r",[ids.branchA,cart(q),q*20,ids.users.cashier]);
   expect(r.error).toBeUndefined();expect(r.rows[0].r).toMatchObject({success:true});return (r.rows[0].r as Result).order_id!;
  }
- async function update(order:string,q:number){
-  const r=await runAsPersist(db,ids.users.cashier,"SELECT public.update_order($1,'takeaway',NULL,NULL,NULL,NULL,$2::jsonb,$3,0,'amount',0,$3,'open') AS r",[order,cart(q),q*20]);
-  expect(r.error).toBeUndefined();expect(r.rows[0].r).toMatchObject({success:true});
- }
  async function send(order:string){
   return runAsPersist(db,ids.users.cashier,'SELECT public.send_to_kitchen($1,NULL) AS r',[order]);
  }
