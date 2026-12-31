@@ -41,7 +41,14 @@ describe.skipIf(!local)('published raw adjustment warehouse count handoff, curre
   date=(await q<{d:string}>('SELECT CURRENT_DATE::text d'))[0].d;
   await q("INSERT INTO public.business_day_state(branch_id,business_date,started_at) VALUES($1,$2,$2::date::timestamp AT TIME ZONE 'Africa/Cairo') ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at",[branch,date]);
   await q("INSERT INTO public.daily_closes(branch_id,business_date,status,closed_at,created_at,report_snapshot) VALUES($1,'2026-09-01','closed','2026-09-02T01:00:00Z','2026-09-02T01:00:00Z',$2)",[branch,{success:true,window_end:'2026-09-02T01:00:00Z',cash_after_outflows:42}]);
-  await q("INSERT INTO public.raw_material_price_events(raw_material_id,branch_id,unit_cost,source,reference_number,priced_at) VALUES($1,$2,6,'pricing','QA-OLD-PRICE',now()-interval '2 minutes'),($1,$2,7,'pricing','QA-LATEST-PRICE',now()-interval '1 minute')",[raw,branch]);
+  // Catalog creation itself records a price at clock_timestamp(). Record both later
+  // approved prices via the existing explicit pricing action, not a backdated seed.
+  for(const price of [6,7]) {
+   const priced=(await asActor(admin,()=>q<{r:Result}>("SELECT public.set_raw_material_price($1,$2,$3,'synthetic authorized adjustment price') r",[raw,branch,price])))[0].r;
+   expect(priced.success,JSON.stringify(priced)).toBe(true);
+  }
+  const latest=(await q<{unit_cost:string;price_source:string}>("SELECT unit_cost::text,price_source FROM private.stock_count_raw_price($1,ARRAY[$2]::uuid[],statement_timestamp())",[branch,raw]))[0];
+  expect(Number(latest.unit_cost)).toBe(7);expect(latest.price_source).toBe('pricing');
  });
  afterAll(async()=>{if(db){await db.query('ROLLBACK').catch(()=>{});await db.end().catch(()=>{});}});
  it('uses latest approval for both signed movements and never changes another warehouse or old documents',async()=>{
