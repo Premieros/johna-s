@@ -1,6 +1,32 @@
 import { readFileSync } from 'node:fs';
 import type pg from 'pg';
 
+
+// The fiscal transfer binding is a later inert layer. Historical raw release
+// fingerprints and inverse rehearsals still prove the exact pre-layer body.
+// Remove/reapply only the four exact 056600 markers, never accept a new hash.
+const transferFiscalMarkers = [
+ [`v_transfer record;`,`v_transfer record;\n  v_fiscal_product_transfer_context jsonb;`],
+ [`SELECT wt.* INTO v_transfer\n  FROM public.warehouse_transfers wt`,`v_fiscal_product_transfer_context:=private.fiscal_product_transfer_enter(p_transfer_id);\n  SELECT wt.* INTO v_transfer\n  FROM public.warehouse_transfers wt`],
+ [`IF v_transfer.status <> 'pending' THEN RETURN jsonb_build_object('success', false, 'error', 'INVALID_STATUS', 'status', v_transfer.status); END IF;`,`IF v_transfer.status <> 'pending' THEN RETURN jsonb_build_object('success', false, 'error', 'INVALID_STATUS', 'status', v_transfer.status); END IF;\n  v_fiscal_product_transfer_context:=private.fiscal_product_transfer_validate(p_transfer_id,v_fiscal_product_transfer_context);`],
+ [`RETURN jsonb_build_object('success', true, 'transfer_id', p_transfer_id`,`PERFORM private.fiscal_product_transfer_touch(p_transfer_id,v_fiscal_product_transfer_context);\n  RETURN jsonb_build_object('success', true, 'transfer_id', p_transfer_id`],
+] as const;
+function exactReplace(source:string,old:string,next:string):string {
+  if(source.split(old).length!==2)throw new Error('FISCAL_TRANSFER_REHEARSAL_BINDING_DRIFT');
+  return source.replace(old,next);
+}
+export function applyFiscalTransferApprovalBinding(definition:string):string {
+  if (definition.includes('v_fiscal_product_transfer_context')) throw new Error('FISCAL_TRANSFER_REHEARSAL_DOUBLE_BINDING');
+  return transferFiscalMarkers.reduce((source,[old,next])=>exactReplace(source,old,next),definition);
+}
+export function peelFiscalTransferApprovalBinding(definition:string):{definition:string;present:boolean} {
+  const present=definition.includes('v_fiscal_product_transfer_context');
+  if(!present)return {definition,present};
+  const original=[...transferFiscalMarkers].reverse().reduce((source,[old,next])=>exactReplace(source,next,old),definition);
+  if(applyFiscalTransferApprovalBinding(original)!==definition)throw new Error('FISCAL_TRANSFER_REHEARSAL_ROUNDTRIP_DRIFT');
+  return {definition:original,present};
+}
+
 /** Installs only inside the caller's existing owned/local rollback transaction. */
 export async function installApprovedRawWriterFixture(db: pg.Client, url: string): Promise<void> {
   if (!['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname)) {
@@ -10,7 +36,19 @@ export async function installApprovedRawWriterFixture(db: pg.Client, url: string
   if (installed) {
     const expected=JSON.parse(readFileSync('tests/fixtures/raw-last-price-operational-bindings.json','utf8')) as Record<string,string>;
     for (const [signature,fingerprint] of Object.entries(expected)) {
-      const actual=(await db.query('SELECT md5(pg_get_functiondef($1::regprocedure)) fingerprint',[signature])).rows[0].fingerprint;
+      const row=(await db.query('SELECT pg_get_functiondef(p.oid) definition,p.prosecdef,p.proowner,p.proacl,p.proconfig FROM pg_proc p WHERE p.oid=$1::regprocedure',[signature])).rows[0];
+      let definition=row.definition as string;
+      if(signature==='approve_warehouse_transfer(uuid)'){
+        const peeled=peelFiscalTransferApprovalBinding(definition);
+        if(peeled.present){
+          // Native historical writer SECURITY DEFINER/search path/EXECUTE ACL
+          // must still match the existing exposed contract; no grants applied.
+          const acl=(await db.query("SELECT has_function_privilege('anon',$1::regprocedure,'EXECUTE') AS anon,has_function_privilege('authenticated',$1::regprocedure,'EXECUTE') AS authenticated,has_function_privilege('service_role',$1::regprocedure,'EXECUTE') AS service_role",[signature])).rows[0];
+          if(row.prosecdef!==true||JSON.stringify(row.proconfig)!==JSON.stringify(['search_path=public, pg_temp'])||acl.anon||!acl.authenticated||!acl.service_role)throw new Error('FISCAL_TRANSFER_REHEARSAL_ACL_DRIFT');
+          definition=peeled.definition;
+        }
+      }
+      const actual=(await db.query('SELECT md5($1::text) fingerprint',[definition])).rows[0].fingerprint;
       if (actual!==fingerprint) throw new Error('APPROVED_RAW_RELEASE_BINDING_DRIFT '+signature);
     }
     return;
