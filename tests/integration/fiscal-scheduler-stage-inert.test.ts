@@ -846,7 +846,7 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   const receipt=(await observer.query('SELECT s.daily_close_id,s.branch_id,s.effective_date::text effective_date,s.closed_by,s.window_end,s.snapshot_digest,md5(c.report_snapshot::text) actual_digest FROM private.fiscal_manual_day_close_source s JOIN public.daily_closes c ON c.id=s.daily_close_id WHERE s.branch_id=$1',[branch])).rows;
   expect(receipt).toEqual([{daily_close_id:result.daily_close_id,branch_id:branch,effective_date:day,closed_by:qaActor,window_end:cutoff,snapshot_digest:expect.any(String),actual_digest:expect.any(String)}]);expect(receipt[0].snapshot_digest).toBe(receipt[0].actual_digest);
   const nextDay=(await observer.query<{d:string}>('SELECT ($1::date+1)::text d',[day])).rows[0].d;
-  expect((await state(branch)).work_date).toBe(nextDay);expect(await revision(branch)).toBe(4);
+  expect(await state(branch)).toBe(nextDay);expect(await revision(branch)).toBe(4);
   await a.query('BEGIN');await a.query('UPDATE private.fiscal_period_registry SET sealed_through=$2 WHERE branch_id=$1',[branch,day]);
   const replay=await manualDate(a);expect(replay.error).toBeUndefined();expect(replay.rows[0].r).toMatchObject({success:true,already_closed:true,daily_close_id:result.daily_close_id});await a.query('ROLLBACK');
   expect(await saved(observer,branch,day)).toEqual(actual);expect(await revision(branch)).toBe(4);expect(await saved(observer,ids.branchA,due[ids.branchA])).toEqual(oldBranchA);expect(await revision(ids.branchA)).toBe(revA);
