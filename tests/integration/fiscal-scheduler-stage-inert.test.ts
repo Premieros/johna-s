@@ -456,6 +456,61 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   expect(await qty()).toBe(8);expect(await revision(branch)).toBe(rb+3);
   expect((await observer.query('SELECT * FROM private.fiscal_sale_source WHERE sale_id=$1',[directId])).rows).toEqual(original);
   expect((await observer.query('SELECT id,report_snapshot,closed_at FROM public.daily_closes WHERE branch_id=$1 ORDER BY business_date,id',[branch])).rows).toEqual(oldReports);
+  // The split route settles actual tender rows using its existing single
+  // inventory core, not the ordinary cash receipt. Its own stage stays false
+  // until this disposable fixture enables it.
+  const tender=JSON.stringify([{payment_method:'cash',amount:5},{payment_method:'card',amount:15}]);
+  async function split(db:pg.Client,invoice:string,key?:string,payments=tender){
+   const tail=`p_invoice_number := $1,p_branch_id := $2,p_warehouse_id := $3,p_customer_id := NULL,p_salesperson_id := NULL,
+    p_subtotal := 20,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 20,p_payments := $4::jsonb,
+    p_status := 'completed',p_items := $5::jsonb,p_shift_id := $6,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL`;
+   const r=await runAsPersist(db,ids.users.cashier_b,key?`SELECT public.process_sale_split_idempotent(p_client_operation_key := $7,${tail}) r`:`SELECT public.process_sale_split(${tail}) r`,
+    key?[invoice,branch,ids.whB,payments,items,shift,key]:[invoice,branch,ids.whB,payments,items,shift]);
+   expect(r.error).toBeUndefined();return r.rows[0].r as SaleResult;
+  }
+  expect((await observer.query<{ready:boolean}>('SELECT private.fiscal_split_sale_stage_ready($1) ready',[org[branch]])).rows[0].ready).toBe(false);
+  await a.query('BEGIN');const inactiveSplit=await split(a,'QA-SPLIT-INACTIVE-'+randomUUID());expect(inactiveSplit.success,JSON.stringify(inactiveSplit)).toBe(true);await a.query('COMMIT');
+  expect(await qty()).toBe(7);expect(await revision(branch)).toBe(rb+3);
+  expect((await observer.query('SELECT sale_id FROM private.fiscal_split_sale_source WHERE sale_id=$1',[inactiveSplit.sale_id])).rows).toHaveLength(0);
+  await observer.query("CREATE OR REPLACE FUNCTION private.fiscal_split_sale_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
+  await a.query('BEGIN');await a.query('UPDATE private.fiscal_period_registry SET sealed_through=$2 WHERE branch_id=$1',[branch,date]);
+  const sealedSplit=await split(a,'QA-SPLIT-SEALED-'+randomUUID());expect(sealedSplit).toMatchObject({success:false,error:'FISCAL_SPLIT_ADMISSION_FAILED'});expect(sealedSplit.detail).toContain('FISCAL_PERIOD_SEALED');await a.query('ROLLBACK');
+  await a.query('BEGIN');await a.query('DELETE FROM public.business_day_state WHERE branch_id=$1',[branch]);
+  const unknownSplit=await split(a,'QA-SPLIT-UNKNOWN-'+randomUUID(),randomUUID());expect(unknownSplit).toMatchObject({success:false,error:'FISCAL_SPLIT_ADMISSION_FAILED'});expect(unknownSplit.detail).toContain('FISCAL_EFFECTIVE_DATE_UNKNOWN');await a.query('ROLLBACK');
+  await a.query('BEGIN');const invalidSplit=await split(a,'QA-SPLIT-INVALID-'+randomUUID(),undefined,JSON.stringify([{payment_method:'cash',amount:5},{payment_method:'card',amount:4}]));
+  expect(invalidSplit).toMatchObject({success:false,error:'SPLIT_PAYMENT_TOTAL_MISMATCH'});await a.query('ROLLBACK');
+  expect(await qty()).toBe(7);expect(await revision(branch)).toBe(rb+3);
+  await a.query('BEGIN');await a.query(`CREATE FUNCTION private.qa_split_stage_touch_failure() RETURNS trigger LANGUAGE plpgsql AS $q$
+    BEGIN RAISE EXCEPTION 'QA_SPLIT_STAGE_TOUCH_FAILED'; END;$q$;
+    CREATE TRIGGER qa_split_stage_touch_failure BEFORE UPDATE ON private.fiscal_period_registry FOR EACH ROW EXECUTE FUNCTION private.qa_split_stage_touch_failure();`);
+  const failedInvoice='QA-SPLIT-FAIL-'+randomUUID();
+  const failedSplit=await split(a,failedInvoice,randomUUID());expect(failedSplit).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(failedSplit.detail).toContain('QA_SPLIT_STAGE_TOUCH_FAILED');
+  expect((await a.query('SELECT id FROM public.sales WHERE branch_id=$1 AND invoice_number=$2',[branch,failedInvoice])).rows).toHaveLength(0);
+  await a.query('ROLLBACK');expect(await qty()).toBe(7);expect(await revision(branch)).toBe(rb+3);
+  await a.query('BEGIN');const pendingSplit=await split(a,'QA-SPLIT-ROLLBACK-'+randomUUID(),randomUUID());expect(pendingSplit.success,JSON.stringify(pendingSplit)).toBe(true);
+  await observer.query('BEGIN');try{expect((await observer.query('SELECT branch_id FROM private.fiscal_period_registry WHERE branch_id=$1 FOR UPDATE NOWAIT',[ids.branchA])).rows).toHaveLength(1);}finally{await observer.query('ROLLBACK');}
+  await a.query('ROLLBACK');expect(await qty()).toBe(7);expect(await revision(branch)).toBe(rb+3);
+  expect((await observer.query('SELECT sale_id FROM private.fiscal_split_sale_source WHERE sale_id=$1',[pendingSplit.sale_id])).rows).toHaveLength(0);
+  await a.query('BEGIN');const directSplit=await split(a,'QA-SPLIT-DIRECT-'+randomUUID());expect(directSplit.success,JSON.stringify(directSplit)).toBe(true);await a.query('COMMIT');
+  const splitKey=randomUUID(),splitInvoice='QA-SPLIT-WRAPPED-'+randomUUID();
+  await a.query('BEGIN');const wrappedSplit=await split(a,splitInvoice,splitKey);expect(wrappedSplit).toMatchObject({success:true,idempotent_replay:false});await a.query('COMMIT');
+  await a.query('BEGIN');expect(await split(a,splitInvoice,splitKey)).toMatchObject({success:true,idempotent_replay:true,sale_id:wrappedSplit.sale_id});await a.query('COMMIT');
+  expect(await qty()).toBe(5);expect(await revision(branch)).toBe(rb+5);expect(await revision(ids.branchA)).toBe(ra);
+  for(const id of [directSplit.sale_id,wrappedSplit.sale_id]){
+   expect((await observer.query('SELECT payment_method,paid_amount::float8 paid FROM public.sales WHERE id=$1',[id])).rows).toEqual([{payment_method:'split',paid:20}]);
+   const actual=(await observer.query('SELECT id,payment_method,amount::float8 amount FROM public.sale_payments WHERE sale_id=$1 AND branch_id=$2 ORDER BY id',[id,branch])).rows;
+   expect(actual.map(({payment_method,amount})=>({payment_method,amount})).sort((l,r)=>l.payment_method.localeCompare(r.payment_method))).toEqual([{payment_method:'card',amount:15},{payment_method:'cash',amount:5}]);
+   expect((await observer.query('SELECT branch_id,shift_id,effective_date::text effective_date,tender_snapshot FROM private.fiscal_split_sale_source WHERE sale_id=$1',[id])).rows).toEqual([{branch_id:branch,shift_id:shift,effective_date:date,tender_snapshot:actual}]);
+   expect((await observer.query("SELECT payment_method,amount::float8 amount FROM public.shift_operations WHERE reference_id=$1 AND reference_type='sale' AND shift_id=$2 ORDER BY payment_method",[id,shift])).rows).toEqual([{payment_method:'card',amount:15},{payment_method:'cash',amount:5}]);
+   expect((await observer.query('SELECT sale_id FROM private.fiscal_sale_source WHERE sale_id=$1',[id])).rows).toHaveLength(0);
+   const journal=(await observer.query<{n:number;debit:number;credit:number;cash:number;bank:number}>(`SELECT count(DISTINCT j.id)::int n,sum(l.debit)::float8 debit,sum(l.credit)::float8 credit,
+     sum(CASE WHEN l.account_id=$2 THEN l.debit ELSE 0 END)::float8 cash,
+     sum(CASE WHEN l.account_id=$3 THEN l.debit ELSE 0 END)::float8 bank
+    FROM public.journal_entries j JOIN public.journal_entry_lines l ON l.journal_entry_id=j.id WHERE j.reference_id=$1 AND j.reference_type='sale'`,[id,ids.coaCashB,ids.coaBankB])).rows[0];
+   expect(journal).toMatchObject({n:1,cash:5,bank:15});expect(journal.debit).toBe(journal.credit);
+  }
+  expect((await observer.query('SELECT id,report_snapshot,closed_at FROM public.daily_closes WHERE branch_id=$1 ORDER BY business_date,id',[branch])).rows).toEqual(oldReports);
+
 
  },30000);
  it('catalogue exact installed workflow candidates and trigger bindings for remaining integration review',async()=>{
