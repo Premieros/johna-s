@@ -1,0 +1,178 @@
+/** Native, owned disposable DB only: exact selected inventory holding source.
+ * No live confirmation, balance, closure, permissions or data.
+ */
+import {randomUUID} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {afterAll,beforeAll,describe,expect,it} from 'vitest';
+import type pg from 'pg';
+import {getDbUrl,openDb} from './db';
+import {canImpersonate,runAsPersist,seedRlsFixture,type RlsIds} from './rls';
+import {attachRawComponentToUnit} from './componentTestFixtures';
+import {activateApprovedRawFixture,installApprovedRawWriterFixture} from './approvedRawWriterFixture';
+
+const originalUrl=getDbUrl();
+let enabled=false;
+try{enabled=process.env.GITHUB_ACTIONS==='true'&&process.env.CI==='true'&&['localhost','127.0.0.1','[::1]'].includes(new URL(originalUrl).hostname);}catch{/* hosted native only */}
+type Result={success?:boolean;error?:string;detail?:string;capture_id?:string;receipt_id?:string;replay?:boolean;shift_id?:string;sale_id?:string;daily_close_id?:string;historically_certified?:boolean;purchase_id?:string};
+describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected native inventory holding manifest (%s)',engine=>{
+ let control:pg.Client,a:pg.Client,b:pg.Client,observer:pg.Client,ids:RlsIds;
+ const database='qa_selected_inventory_manifest_'+randomUUID().replace(/-/g,'');
+ let created=false,org='',otherOrg='';
+ const product=randomUUID(),unit=randomUUID(),stockProduct=randomUUID(),rawStock=randomUUID(),rawMeasure=randomUUID(),supplierCustomer=randomUUID();
+ let productPurchase='',rawPurchase='',productLot='',rawLot='';
+ const items=JSON.stringify([{product_id:product,unit_name:'piece',quantity:1,unit_price:20,discount_amount:0,bonus_quantity:0,total:20}]);
+ async function actor(db:pg.Client,id:string,sql:string,args:unknown[]=[]):Promise<Result>{
+  await db.query("SELECT set_config('app.user_id',$1,true)",[id]);
+  try{return (await db.query<{r:Result}>(sql,args)).rows[0].r;}
+  finally{await db.query('RESET app.user_id').catch(()=>{});}
+ }
+ async function operation(db:pg.Client,id:string,sql:string,args:unknown[]=[]){
+  const r=await runAsPersist(db,id,sql,args);expect(r.error).toBeUndefined();return r.rows[0].r as Result;
+ }
+ async function rev(){
+  return Number((await observer.query<{n:string}>('SELECT evidence_revision::text n FROM private.fiscal_period_registry WHERE branch_id=$1',[ids.branchA])).rows[0].n);
+ }
+ async function receipts(){
+  return (await observer.query<{n:number}>('SELECT count(*)::int n FROM private.fiscal_prospective_receipt WHERE organization_id=$1',[org])).rows[0].n;
+ }
+ async function qty(){
+  return Number((await observer.query<{n:string}>('SELECT COALESCE(sum(quantity),0)::text n FROM public.inventory_unit_batches WHERE unit_id=$1 AND warehouse_id=$2',[unit,ids.whA])).rows[0].n);
+ }
+ async function sale(db:pg.Client,shift:string){
+  return operation(db,ids.users.cashier,`SELECT public.process_sale(
+   p_invoice_number := $1,p_branch_id := $2,p_warehouse_id := $3,p_customer_id := NULL,p_salesperson_id := NULL,
+   p_subtotal := 20,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 20,p_paid_amount := 20,
+   p_payment_method := 'cash',p_status := 'completed',p_items := $4::jsonb,p_shift_id := $5,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) r`,
+   ['QA-PROSPECTIVE-'+randomUUID(),ids.branchA,ids.whA,items,shift]);
+ }
+ async function open(db:pg.Client){return operation(db,ids.users.cashier,"SELECT public.open_shift($1,0,'QA prospective actual opening') r",[ids.branchA]);}
+ beforeAll(async()=>{
+  if(!/^qa_selected_inventory_manifest_[a-f0-9]{32}$/.test(database))throw Error('Invalid disposable database name');
+  control=openDb(originalUrl);await control.connect();await control.query('CREATE DATABASE "'+database+'"');created=true;
+  const url=new URL(originalUrl);url.pathname='/'+database;const dbUrl=url.toString();
+  const migrate=(args:string[])=>execFileSync(process.execPath,['scripts/db/apply-migration.js',...args],{env:{...process.env,SUPABASE_DB_URL:dbUrl},encoding:'utf8',maxBuffer:20*1024*1024});
+  migrate(['--file','supabase/ci/stub_auth.sql']);migrate(['--dir','supabase/migrations']);
+  for(const path of ['supabase/ci/disable_subscription_guard.sql','supabase/ci/seed_raw_material_branch.sql','supabase/ci/permission_first_role_fixture.sql'])migrate(['--file',path]);
+  a=openDb(dbUrl);b=openDb(dbUrl);observer=openDb(dbUrl);for(const db of [a,b,observer]){await db.connect();await db.query("SET TIME ZONE 'Africa/Cairo'");}
+  await observer.query('BEGIN');if(engine==='approved')await installApprovedRawWriterFixture(observer,dbUrl);ids=await seedRlsFixture(observer);expect(await canImpersonate(observer)).toBe(true);
+  org=(await observer.query<{organization_id:string}>('SELECT organization_id FROM public.branches WHERE id=$1',[ids.branchA])).rows[0].organization_id;
+  otherOrg=(await observer.query<{organization_id:string}>('SELECT organization_id FROM public.branches WHERE id=$1',[ids.branchB])).rows[0].organization_id;
+  await observer.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','branch_manager','super_admin')",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','inventory.view','raw_materials.view','warehouses.view','inventory.ledger.view','reports.costing','purchases.view'])]);
+  await observer.query("UPDATE public.roles SET permissions=COALESCE(permissions,'[]'::jsonb)||'[\"sales.refund.create\"]'::jsonb WHERE role='cashier' AND NOT COALESCE(permissions,'[]'::jsonb) ? 'sales.refund.create'");
+  // Retire the synthetic RLS probe order before actual setup; not an operational order.
+  await observer.query("UPDATE public.orders SET status='cancelled' WHERE branch_id=$1 AND status IN ('open','held')",[ids.branchA]);
+  await observer.query('UPDATE public.warehouses SET is_default=(id=$1::uuid) WHERE branch_id=$2',[ids.whA,ids.branchA]);
+  await observer.query('INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active) VALUES($1,$2,$3,10,20,true)',[product,'QA prospective actual product',ids.branchA]);
+  await observer.query("INSERT INTO public.inventory_units(id,code,name,unit_type,branch_id,cost_price,sale_price,is_active) VALUES($1,$2,'QA prospective unit','ready',$3,10,20,true)",[unit,'QA-PROSPECTIVE-'+unit,ids.branchA]);
+  await observer.query('INSERT INTO public.product_unit_links(product_id,unit_id,quantity) VALUES($1,$2,1)',[product,unit]);
+  await observer.query('INSERT INTO public.inventory_unit_batches(unit_id,branch_id,warehouse_id,quantity,unit_cost) VALUES($1,$2,$3,10,10)',[unit,ids.branchA,ids.whA]);
+  await attachRawComponentToUnit(observer,unit,ids.branchA,ids.whA,10,10);
+  await observer.query('UPDATE public.settings SET tax_enabled=false,tax_rate=0');
+  // Separate native unconsumed purchase coordinate from operational final sale.
+  await observer.query("INSERT INTO public.suppliers(id,name,branch_id) VALUES($1,'QA inventory supplier',$2)",[supplierCustomer,ids.branchA]);
+  await observer.query("INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active) VALUES($1,'QA directly purchased product',$2,7,12,true)",[stockProduct,ids.branchA]);
+  await observer.query("INSERT INTO public.product_units(product_id,unit_name,conversion_factor,sale_price,cost_price,is_base) SELECT $1,'piece',1,12,7,true WHERE NOT EXISTS(SELECT 1 FROM public.product_units WHERE product_id=$1 AND is_base)",[stockProduct]);
+  await observer.query("INSERT INTO public.units(id,code,name,symbol,is_active) VALUES($1,$2,'Gram','جم',true)",[rawMeasure,'QA-G-'+rawMeasure]);
+  await observer.query("INSERT INTO public.raw_materials(id,code,name,unit_id,min_stock,default_cost,is_active,branch_id) VALUES($1,$2,'QA directly purchased raw',$3,0,0,true,$4)",[rawStock,'QA-RAW-'+rawStock,rawMeasure,ids.branchA]);
+  if(engine==='approved')await activateApprovedRawFixture(observer,ids.branchA,ids.whA,rawStock);
+  const activation=(await observer.query<{n:number}>('SELECT count(*)::int n FROM private.raw_cost_v2_activated_coordinates WHERE branch_id=$1 AND (warehouse_id IS NULL OR warehouse_id=$2) AND (raw_material_id IS NULL OR raw_material_id=$3)',[ids.branchA,ids.whA,rawStock])).rows[0].n;
+  expect(engine==='approved'?activation>0:activation===0).toBe(true);
+  const productBase=(await observer.query<{unit_name:string}>('SELECT unit_name FROM public.product_units WHERE product_id=$1 AND is_base',[stockProduct])).rows[0].unit_name;
+  await observer.query('COMMIT');
+  await a.query('BEGIN');const productPosted=await operation(a,ids.users.super_admin,"SELECT public.process_purchase($1,$2,$3,$4,21,0,0,21,0,'credit','completed',NULL,$5::jsonb) r",
+   ['QA-PRODUCT-PURCHASE-'+randomUUID(),supplierCustomer,ids.branchA,ids.whA,JSON.stringify([{product_id:stockProduct,unit_name:productBase,quantity:3,unit_cost:7}])]);
+  expect(productPosted,JSON.stringify(productPosted)).toMatchObject({success:true});productPurchase=productPosted.purchase_id!;await a.query('COMMIT');
+  await a.query('BEGIN');const rawPosted=await operation(a,ids.users.super_admin,"SELECT public.process_purchase($1,$2,$3,$4,20,0,0,20,0,'credit','completed',NULL,$5::jsonb) r",
+   ['QA-RAW-PURCHASE-'+randomUUID(),supplierCustomer,ids.branchA,ids.whA,JSON.stringify([{raw_material_id:rawStock,unit_name:'جم',quantity:2,unit_cost:10}])]);
+  expect(rawPosted,JSON.stringify(rawPosted)).toMatchObject({success:true});rawPurchase=rawPosted.purchase_id!;await a.query('COMMIT');
+  productLot=(await observer.query<{id:string}>('SELECT id FROM public.inventory_batches WHERE source_type=\'purchase\' AND source_id=$1 AND product_id=$2',[productPurchase,stockProduct])).rows[0].id;
+  rawLot=(await observer.query<{id:string}>('SELECT id FROM public.raw_material_batches WHERE source_type=\'purchase\' AND source_id=$1 AND raw_material_id=$2',[rawPurchase,rawStock])).rows[0].id;
+  // Actually close the prior synthetic probe shift under original inactive path.
+  // A real later configured nominal start excludes seeded probe rows; no prior
+  // timestamp is rewritten or fabricated.
+  await a.query('BEGIN');expect(await operation(a,ids.users.cashier,"SELECT public.close_shift($1,0,'QA prior probe close') r",[ids.shiftA])).toMatchObject({success:true});await a.query('COMMIT');
+ },180000);
+ afterAll(async()=>{
+  for(const db of [a,b,observer])if(db){await db.query('ROLLBACK').catch(()=>{});await db.end().catch(()=>{});}
+  if(control){if(created)await control.query('DROP DATABASE "'+database+'" WITH (FORCE)');await control.end();}
+ },30000);
+ it('materializes selected original native product/raw purchase lots after actual final cutoff, no physical count',async()=>{
+  // Configured actual nominal start after seed records, then a real cutoff.
+  const times=(await observer.query<{start:Date;cutoff:Date}>("SELECT date_trunc('second',statement_timestamp()+interval '2 seconds') start,date_trunc('second',statement_timestamp()+interval '18 seconds') cutoff")).rows[0];
+  await observer.query("UPDATE public.branch_settings SET business_day_mode='fixed_time',business_day_start=($2::timestamptz AT TIME ZONE 'Africa/Cairo')::time,business_day_end=($3::timestamptz AT TIME ZONE 'Africa/Cairo')::time WHERE branch_id=$1",[ids.branchA,times.start,times.cutoff]);
+  await observer.query('SELECT pg_sleep(GREATEST(0,extract(epoch FROM ($1::timestamptz-clock_timestamp()))+0.15)::float8)',[times.start]);
+  const day=(await observer.query<{d:string}>('SELECT private.current_fixed_business_date($1,now())::text d',[ids.branchA])).rows[0].d;
+  const next=(await observer.query<{d:string}>('SELECT ($1::date+1)::text d',[day])).rows[0].d;
+  await observer.query('INSERT INTO public.business_day_state(branch_id,business_date,started_at) VALUES($1,$2,$3) ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at',[ids.branchA,day,times.start]);
+  await observer.query('INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start,evidence_revision) VALUES($1,$2,$3,0),($4,$5,$3,0)',[ids.branchA,org,day,ids.branchB,otherOrg]);
+  expect((await observer.query<{d:string|null}>('SELECT private.fiscal_stage_current_fixed_date($1,$2)::text d',[org,ids.branchA])).rows[0].d).toBe(day);
+  for(const fn of ['fiscal_stage_ready','fiscal_shift_open_stage_ready','fiscal_sale_stage_ready','fiscal_shift_close_stage_ready','fiscal_manual_day_close_ready','fiscal_refund_stage_ready']){
+   await observer.query('CREATE OR REPLACE FUNCTION private.'+fn+'(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$');
+  }
+  const request=randomUUID();
+  await a.query('BEGIN');const denied=await actor(a,ids.users.super_admin,'SELECT private.fiscal_capture_prospective_boundary($1,$2,$3) r',[org,day,request]);
+  expect(denied).toMatchObject({success:false,error:'FISCAL_OWNER_REQUIRED'});
+  const capture=await actor(a,ids.users.owner,'SELECT private.fiscal_capture_prospective_boundary($1,$2,$3) r',[org,day,request]);
+  expect(capture,JSON.stringify(capture)).toMatchObject({success:true,replay:false});const cap=capture.capture_id!;await a.query('COMMIT');
+  await observer.query('SELECT private.fiscal_assert_open_date($1,$2,$3)',[org,ids.branchA,day]); // no receipt: historical behavior
+  await a.query('BEGIN');const opened=await open(a);expect(opened).toMatchObject({success:true});await a.query('COMMIT');
+  const shift=opened.shift_id!;
+  await a.query('BEGIN');const sold=await sale(a,shift);expect(sold,JSON.stringify(sold)).toMatchObject({success:true});await a.query('COMMIT');
+  const oldSale=sold.sale_id!;
+  await a.query('BEGIN');expect(await operation(a,ids.users.cashier,"SELECT public.close_shift($1,22,'QA prospective counted close') r",[shift])).toMatchObject({success:true,expected:20,actual:22,difference:2});await a.query('COMMIT');
+  expect(await rev()).toBe(3);expect(await qty()).toBe(9);
+  const pin=async(db:pg.Client)=>actor(db,ids.users.owner,'SELECT private.fiscal_materialize_prospective_final_day_pin($1,$2,$3) r',[org,cap,{[ids.branchA]:4}]);
+  await observer.query('SELECT pg_sleep(GREATEST(0,extract(epoch FROM ($1::timestamptz-clock_timestamp()))+0.15)::float8)',[times.cutoff]);
+  await a.query('BEGIN');const close=await operation(a,ids.users.super_admin,'SELECT public.day_close($1,$2::date) r',[ids.branchA,day]);expect(close,JSON.stringify(close)).toMatchObject({success:true,already_closed:false});await a.query('COMMIT');
+  expect(await rev()).toBe(4);expect((await observer.query('SELECT business_date::text d FROM public.business_day_state WHERE branch_id=$1',[ids.branchA])).rows[0].d).toBe(next);
+  const materialize=async(db:pg.Client,productLots=[productLot],rawLots=[rawLot],who=ids.users.owner,revision=4)=>
+   actor(db,who,'SELECT private.fiscal_materialize_selected_inventory_holding_manifest($1,$2,$3,$4,$5,$6) r',[org,cap,ids.branchA,{[ids.branchA]:revision},productLots,rawLots]);
+  const count=async()=> (await observer.query<{n:number}>('SELECT count(*)::int n FROM private.fiscal_selected_inventory_holding_manifest WHERE capture_id=$1',[cap])).rows[0].n;
+  await a.query('BEGIN');expect(await materialize(a)).toMatchObject({success:false,error:'FISCAL_SELECTED_INVENTORY_FINAL_PIN_REQUIRED'});await a.query('ROLLBACK');
+  await a.query('BEGIN');expect(await pin(a)).toMatchObject({success:true,new_pins:1,ready:false});await a.query('COMMIT');
+  const state=async()=> (await observer.query(`SELECT
+   (SELECT md5(to_jsonb(c)::text) FROM public.daily_closes c WHERE id=$1) closed,
+   (SELECT to_jsonb(s) FROM public.sales s WHERE id=$2) final_sale,
+   (SELECT md5(jsonb_agg(to_jsonb(p) ORDER BY id)::text) FROM public.purchases p WHERE branch_id=$3) purchases,
+   (SELECT md5(jsonb_agg(to_jsonb(l) ORDER BY id)::text) FROM public.inventory_ledger l WHERE branch_id=$3) ledger,
+   (SELECT md5(jsonb_agg(to_jsonb(j) ORDER BY id)::text) FROM public.journal_entries j WHERE branch_id=$3) journals,
+   (SELECT md5(jsonb_agg(to_jsonb(b) ORDER BY id)::text) FROM public.inventory_batches b WHERE branch_id=$3) product_lots,
+   (SELECT md5(jsonb_agg(to_jsonb(b) ORDER BY id)::text) FROM public.raw_material_batches b WHERE branch_id=$3) raw_lots,
+   (SELECT md5(jsonb_agg(to_jsonb(b) ORDER BY id)::text) FROM public.inventory_unit_batches b WHERE branch_id=$3) units,
+   (SELECT md5(jsonb_agg(to_jsonb(b) ORDER BY source_kind,source_id)::text) FROM private.raw_approved_price_read_model b WHERE branch_id=$3) approved_prices`,[close.daily_close_id,oldSale,ids.branchA])).rows;
+  const originals=await state();
+  const proof=async(purchase:string,lot:string,kind:'product'|'raw')=>
+   (await observer.query(`SELECT b.id lot_id,md5(to_jsonb(b)::text) lot_digest,l.id ledger_id,md5(to_jsonb(l)::text) ledger_digest,
+    p.id purchase_id,md5(to_jsonb(p)::text) purchase_digest,i.id purchase_item_id,md5(to_jsonb(i)::text) purchase_item_digest,
+    j.id journal_id,md5(to_jsonb(j)::text) journal_digest,(SELECT md5(jsonb_agg(to_jsonb(z) ORDER BY z.id)::text) FROM public.journal_entry_lines z WHERE z.journal_entry_id=j.id) journal_lines_digest
+    FROM public.${kind==='product'?'inventory_batches':'raw_material_batches'} b JOIN public.purchases p ON p.id=b.source_id
+    JOIN public.purchase_items i ON i.purchase_id=p.id JOIN public.inventory_ledger l ON l.reference_type='purchase' AND l.reference_id=p.id
+    JOIN public.journal_entries j ON j.reference_type='purchase' AND j.reference_id=p.id WHERE b.id=$1 AND p.id=$2`,[lot,purchase])).rows[0];
+  const productProof=await proof(productPurchase,productLot,'product'),rawProof=await proof(rawPurchase,rawLot,'raw');
+  const price=(await observer.query('SELECT source_kind,source_id,md5(to_jsonb(p)::text) source_digest FROM private.raw_approved_price_read_model p WHERE source_kind=\'inventory_ledger\' AND source_id=$1',[String(rawProof.ledger_id)])).rows[0];
+  expect(price).toBeTruthy();
+  await a.query('BEGIN');expect(await materialize(a,[productLot],[rawLot],ids.users.super_admin)).toMatchObject({success:false,error:'FISCAL_SELECTED_INVENTORY_OWNER_REQUIRED'});await a.query('ROLLBACK');
+  await a.query('BEGIN');expect(await materialize(a,[productLot],[rawLot],ids.users.owner,3)).toMatchObject({success:false,error:'FISCAL_SELECTED_INVENTORY_STALE'});await a.query('ROLLBACK');
+  await a.query('BEGIN');expect(await materialize(a,[productLot],[randomUUID()])).toMatchObject({success:false,error:'FISCAL_SELECTED_RAW_LOT_SOURCE_UNKNOWN'});await a.query('ROLLBACK');
+  await a.query('BEGIN');await a.query('UPDATE public.inventory_batches SET quantity=quantity-1 WHERE id=$1',[productLot]);expect(await materialize(a)).toMatchObject({success:false,error:'FISCAL_SELECTED_INVENTORY_QUANTITY_OR_COST_UNKNOWN'});await a.query('ROLLBACK');
+  await a.query('BEGIN');await a.query("UPDATE private.raw_approved_price_read_model SET unit_cost=11 WHERE source_kind='inventory_ledger' AND source_id=$1",[String(rawProof.ledger_id)]);
+  expect(await materialize(a)).toMatchObject({success:false,error:'FISCAL_SELECTED_RAW_APPROVED_PURCHASE_PRICE_UNKNOWN'});await a.query('ROLLBACK');
+  expect(await count()).toBe(0);expect(await state()).toEqual(originals);
+  const expectedSource=(x:typeof productProof)=>({lot_id:x.lot_id,lot_digest:x.lot_digest,ledger_id:Number(x.ledger_id),ledger_digest:x.ledger_digest,
+   purchase_id:x.purchase_id,purchase_digest:x.purchase_digest,purchase_item_id:x.purchase_item_id,purchase_item_digest:x.purchase_item_digest,journal_id:x.journal_id,journal_digest:x.journal_digest,journal_lines_digest:x.journal_lines_digest});
+  await a.query('BEGIN');const tentative=await materialize(a);
+  expect(tentative,JSON.stringify({tentative,productProof,rawProof})).toMatchObject({success:true,ready:false,historically_certified:false,selected_only:true,new_sources:2,
+   sources:[
+    {...expectedSource(productProof),kind:'product',item_id:stockProduct,warehouse_id:ids.whA,recorded_unit_cost:7,recorded_selected_quantity:3,recorded_selected_value:21,operational_quantity_observed:3,approved_purchase_price_source:null,physical_count_verified:false,physical_count_quantity:null,cutoff_pin_id:close.daily_close_id,cutoff_pin_digest:originals[0].closed},
+    {...expectedSource(rawProof),kind:'raw',item_id:rawStock,warehouse_id:ids.whA,unit_id:rawMeasure,recorded_unit_cost:10,recorded_selected_quantity:2,recorded_selected_value:20,operational_quantity_observed:2,approved_purchase_price_source:{...price,parent_purchase_id:rawPurchase,approved_recorded_unit_cost:10},physical_count_verified:false,physical_count_quantity:null,cutoff_pin_id:close.daily_close_id,cutoff_pin_digest:originals[0].closed}],
+   whole_holdings_assessed:false,opening_assessments_created:false,receipt_created:false,operational_holdings_changed:false});
+  expect(await count()).toBe(0);await a.query('ROLLBACK');expect(await count()).toBe(0);
+  await a.query('BEGIN');expect(await materialize(a)).toEqual(tentative);await a.query('COMMIT');expect(await count()).toBe(2);
+  await a.query('BEGIN');expect(await materialize(a)).toMatchObject({success:true,new_sources:0});await a.query('COMMIT');expect(await count()).toBe(2);
+  await a.query('BEGIN');await expect(a.query("UPDATE private.fiscal_selected_inventory_holding_manifest SET source_manifest='{}' WHERE capture_id=$1",[cap])).rejects.toThrow();await a.query('ROLLBACK');
+  expect(await state()).toEqual(originals);expect(await qty()).toBe(9);expect(await rev()).toBe(4);expect(await receipts()).toBe(0);
+  expect((await observer.query('SELECT count(*)::int n FROM private.fiscal_prospective_opening_evidence WHERE capture_id=$1',[cap])).rows[0].n).toBe(0);
+  expect((await observer.query('SELECT sealed_through FROM private.fiscal_period_registry WHERE branch_id=$1',[ids.branchA])).rows[0].sealed_through).toBeNull();
+  expect((await observer.query('SELECT private.fiscal_prospective_ready($1) ready',[org])).rows[0].ready).toBe(false);
+ },55000);
+});
