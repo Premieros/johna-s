@@ -211,20 +211,49 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive stan
     expect(proof1).toMatchObject({success:true,ready:false});expect(proof1.source_fingerprint).toBe(stale2.source_fingerprint);
     expect(await admit(p,key1,.25,proof1)).toMatchObject({success:false,error:'FISCAL_STANDALONE_RETURN_NOT_READY'});
     expect(await counters()).toEqual({revision:0,receipts:0,admissions:0});
+    const transport=async(purchase:{id:string;item:string},key:string,quantity:number,proof:Result,who=manageUserId,branch=branchId)=>actor(who,
+      "SELECT private.fiscal_standalone_return_transport_execute($1,$2,$3,$4::jsonb,$5,$6,$7) r",
+      [branch,key,purchase.id,JSON.stringify([{purchase_item_id:purchase.item,quantity}]),'QA admission',proof.payload_fingerprint,proof.source_fingerprint]);
+    const transportStatus=async(key:string,proof:Result,who=manageUserId,branch=branchId)=>actor(who,
+      "SELECT private.fiscal_standalone_return_transport_status($1,$2,$3,$4,$5) r",
+      [branch,key,p.id,proof.payload_fingerprint,proof.source_fingerprint]);
+    for(const sig of ['private.fiscal_standalone_return_transport_ready(uuid)','private.fiscal_standalone_return_transport_scope(uuid,uuid)',
+      'private.fiscal_standalone_return_transport_preview(uuid,uuid,uuid,jsonb,text,text)','private.fiscal_standalone_return_transport_status(uuid,uuid,uuid,text,text)',
+      'private.fiscal_standalone_return_transport_execute(uuid,uuid,uuid,jsonb,text,text,text)']){
+      expect((await q("SELECT has_function_privilege('authenticated',$1,'EXECUTE') auth,has_function_privilege('anon',$1,'EXECUTE') anon,has_function_privilege('service_role',$1,'EXECUTE') service",[sig]))[0]).toEqual({auth:false,anon:false,service:false});
+    }
+    const transportPreview=await actor(manageUserId,"SELECT private.fiscal_standalone_return_transport_preview($1,$2,$3,$4::jsonb,$5,NULL) r",
+      [branchId,key1,p.id,JSON.stringify([{purchase_item_id:p.item,quantity:.25}]),'QA admission']);
+    expect(transportPreview).toMatchObject({success:true,ready:false,source_fingerprint:proof1.source_fingerprint,payload_fingerprint:proof1.payload_fingerprint});
+    expect(await transport(p,key1,.25,proof1)).toMatchObject({success:false,error:'FISCAL_RETURN_TRANSPORT_DISABLED'});
+    expect(await transport(p,key1,.25,proof1,viewUserId)).toMatchObject({success:false,error:'FISCAL_RETURN_SOURCE_UNVERIFIED'});
+    expect(await transport(p,key1,.25,proof1,manageUserId,otherBranchId)).toMatchObject({success:false,error:'FISCAL_RETURN_SOURCE_UNVERIFIED'});
+    expect(await transportStatus(key1,proof1)).toMatchObject({success:false,error:'FISCAL_RETURN_RECEIPT_UNVERIFIED'});
     const toggle=async(on:boolean)=>{for(const fn of ['fiscal_stage_ready','fiscal_standalone_return_ready'])await q("CREATE OR REPLACE FUNCTION private."+fn+"(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$ SELECT "+(on?'true':'false')+" $$");};
     await toggle(true);
     expect(await admit(p,key1,.5,proof1)).toMatchObject({success:false,error:'FISCAL_RETURN_PAYLOAD_MISMATCH'});
     expect(await admit(p,key1,.25,{...proof1,source_fingerprint:'f'.repeat(64)})).toMatchObject({success:false,error:'FISCAL_RETURN_PREVIEW_STALE'});
     expect(await admit(p,key1,.25,proof1,otherBranchManageUserId)).toMatchObject({success:false,error:'FISCAL_RETURN_SOURCE_UNVERIFIED'});
     expect(await rawQty(rawAId)).toBe(1000);expect(await counters()).toEqual({revision:0,receipts:0,admissions:0});
-    const first=await admit(p,key1,.25,proof1);
+    expect(await transport(p,key1,.25,proof1)).toMatchObject({success:false,error:'FISCAL_RETURN_TRANSPORT_DISABLED'});
+    await q("CREATE OR REPLACE FUNCTION private.fiscal_standalone_return_transport_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $ SELECT true $");
+    expect(await transport(p,key1,.25,{...proof1,payload_fingerprint:undefined})).toMatchObject({success:false,error:'FISCAL_RETURN_PREVIEW_REQUIRED'});
+    expect(await transport(p,key1,.5,proof1)).toMatchObject({success:false,error:'FISCAL_RETURN_PAYLOAD_MISMATCH'});
+    const first=await transport(p,key1,.25,proof1);
     expect(first,JSON.stringify(first)).toMatchObject({success:true,replay:false,admitted:true,operation_id:key1,committed_revision:1,
      source_fingerprint:proof1.source_fingerprint,payload_fingerprint:proof1.payload_fingerprint});
     expect(await rawQty(rawAId)).toBe(750);expect(await counters()).toEqual({revision:1,receipts:1,admissions:1});
     const firstState=await returned(p);
     expect(await admit(p,key2,.25,stale2)).toMatchObject({success:false,error:'FISCAL_RETURN_PREVIEW_STALE'});
+    expect(await transport(p,key2,.25,stale2)).toMatchObject({success:false,error:'FISCAL_RETURN_PREVIEW_STALE'});
     expect(await returned(p)).toEqual(firstState);
     await toggle(false);
+    expect(await transport(p,key1,.25,proof1)).toMatchObject({success:false,error:'FISCAL_RETURN_TRANSPORT_DISABLED'});
+    expect(await transportStatus(key1,proof1)).toMatchObject({success:true,replay:true,admitted:true,journal_id:first.journal_id});
+    for(const denied of [await transportStatus(key1,proof1,viewUserId),await transportStatus(key1,proof1,manageUserId,otherBranchId),
+      await transportStatus(key1,{...proof1,source_fingerprint:'f'.repeat(64)}),await transportStatus(key1,proof1,otherBranchManageUserId)]){
+      expect(denied).toMatchObject({success:false,error:'FISCAL_RETURN_RECEIPT_UNVERIFIED'});
+    }
     const replay=await admit(p,key1,.25,proof1);
     expect(replay).toMatchObject({success:true,replay:true,admitted:true,operation_id:key1,journal_id:first.journal_id,ledger_ids:first.ledger_ids,committed_revision:1});
     expect(await admit(p,key1,.25,{...proof1,source_fingerprint:'f'.repeat(64)})).toMatchObject({success:false,error:'FISCAL_RETURN_ADMISSION_UNVERIFIED'});
