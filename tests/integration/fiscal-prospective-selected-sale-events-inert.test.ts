@@ -115,6 +115,11 @@ describe.skipIf(!local)('inert selected sale tender and refund receipt projectio
    expect(after,JSON.stringify(after)).toMatchObject({success:true,period_side:'new',recorded_net:0,recorded_cash:0,recorded_card:0,recorded_cogs:0,events:[saleSource,refundSource]});
    expect(await read(oldSale,through)).toEqual(frozen);
   }
+  await db.query('SAVEPOINT unpinned_old_refund');
+  try{
+   await db.query("INSERT INTO public.shift_operations(shift_id,operation_type,amount,payment_method,reference_type,reference_id,created_by,created_at) VALUES($1,'refund',20,'cash','refund',$2,$3,$4)",[ids.shiftA,oldSale,ids.users.cashier,oldEnd]);
+   expect(await read(oldSale,through)).toMatchObject({success:false,error:'FISCAL_SALES_REFUND_EVENT_UNPINNED'});
+  }finally{await db.query('ROLLBACK TO SAVEPOINT unpinned_old_refund');await db.query('RELEASE SAVEPOINT unpinned_old_refund');}
   // Explicitly verify mutable historical sale totals/status are not used.
   await db.query("UPDATE public.sales SET paid_amount=0,refunded_amount=20,status='returned' WHERE id=$1",[oldSale]);
   expect(await read(oldSale,through)).toEqual(frozen);

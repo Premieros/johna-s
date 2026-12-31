@@ -180,7 +180,8 @@ BEGIN
     OR (base_pin.source_payload->>'recorded_cogs_effect')::numeric IS DISTINCT FROM -(return_pin.source_payload->>'recorded_cogs_effect')::numeric
   THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SALES_REFUND_EVENT_UNVERIFIED'); END IF;
   events:=events||jsonb_build_array(return_pin.source_payload);
- ELSIF NOT old_side AND EXISTS(SELECT 1 FROM public.shift_operations o WHERE o.reference_id=p_sale AND o.reference_type='refund')
+ ELSIF EXISTS(SELECT 1 FROM public.shift_operations o WHERE o.reference_id=p_sale AND o.reference_type='refund'
+    AND (NOT old_side OR (o.created_at AT TIME ZONE 'Africa/Cairo')::date<=r.through_date))
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SALES_REFUND_EVENT_UNPINNED'); END IF;
  -- Old historical close intentionally ignores later refund activity, preserving
  -- the receipt's old snapshot. New correction or partial refund unsupported.
