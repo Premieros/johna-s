@@ -81,6 +81,14 @@ describe.skipIf(!enabled)('inactive standalone return private preview/status com
    expect((await observer.query("SELECT has_function_privilege('authenticated',$1,'EXECUTE') auth,has_function_privilege('anon',$1,'EXECUTE') anon,has_function_privilege('service_role',$1,'EXECUTE') service",[signature])).rows[0]).toEqual({auth:false,anon:false,service:false});
   }
   const eligible=await actor(a,actorId,'SELECT private.fiscal_standalone_return_eligible($1) r',[purchase]);
+  const scopeDiagnostic=await actor(a,actorId,"SELECT jsonb_build_object('actor',auth.uid() IS NOT NULL,'permitted',public.can_permission('purchases.manage'),'branch',public.user_may_access_branch($1)) r",[ids.branchA]);
+  const sourceDiagnostic=(await observer.query(`SELECT p.status,p.payment_method,p.paid_amount,p.tax_amount,p.discount_amount,p.total,
+    w.is_active warehouse_active,(s.branch_id=p.branch_id) supplier_scope,i.unit_name,i.quantity,i.returned_quantity,
+    (m.branch_id=p.branch_id) raw_scope,private.fiscal_stage_current_fixed_date($1,$2)::text work_date,
+    CURRENT_DATE::text calendar,(SELECT count(*)::int FROM public.journal_entries j WHERE j.branch_id=p.branch_id AND j.reference_type='purchase' AND j.reference_id=p.id) journals
+    FROM public.purchases p JOIN public.purchase_items i ON i.purchase_id=p.id LEFT JOIN public.warehouses w ON w.id=p.warehouse_id
+    LEFT JOIN public.suppliers s ON s.id=p.supplier_id LEFT JOIN public.raw_materials m ON m.id=i.raw_material_id WHERE p.id=$3`,[org,ids.branchA,purchase])).rows[0];
+  expect(eligible.success,JSON.stringify({eligible,scopeDiagnostic,sourceDiagnostic})).toBe(true);
   expect(eligible).toMatchObject({success:true,eligible:true,ready:false,execution_stage_enabled:false,inventory_availability_verified:false,
     lines:[{purchase_item_id:item,raw_material_id:raw,quantity:1,returned_quantity:0,remaining_quantity:1}]});
   expect(await actor(a,actorId,'SELECT private.fiscal_standalone_return_eligible($1) r',[ids.purchB])).toMatchObject({success:false,error:'FISCAL_RETURN_SOURCE_UNVERIFIED'});
