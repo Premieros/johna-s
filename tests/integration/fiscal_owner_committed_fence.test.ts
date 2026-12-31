@@ -209,11 +209,27 @@ describe.skipIf(!enabled)('fiscal common committed fence: canonical family proof
   expect(await saleQty()).toBe(9);expect(await countQty()).toBe(7);
   const journal=(await observer.query<{n:number;debit:number;credit:number}>(`SELECT count(DISTINCT j.id)::int n,COALESCE(sum(l.debit),0)::float8 debit,COALESCE(sum(l.credit),0)::float8 credit FROM public.journal_entries j JOIN public.journal_entry_lines l ON l.journal_entry_id=j.id WHERE j.reference_type='stock_count' AND j.reference_id=$1`,[count])).rows[0];
   expect(journal).toEqual({n:1,debit:10,credit:10});
-  expect((await observer.query<{payment_method:string;amount:number}>('SELECT payment_method,amount::float8 amount FROM public.sale_payments WHERE sale_id=$1',[paid.sale_id])).rows).toEqual([{payment_method:'cash',amount:20}]);
+  // Ordinary single-tender checkout stores tender on the sale header and shift
+  // operation. Separate sale_payments rows belong to split-tender settlement.
+  async function saleEvidence(){
+   const header=(await observer.query('SELECT total::float8 total,paid_amount::float8 paid,payment_method FROM public.sales WHERE id=$1',[paid.sale_id])).rows;
+   const shift=(await observer.query("SELECT payment_method,amount::float8 amount FROM public.shift_operations WHERE shift_id=$1 AND reference_type='sale' AND reference_id=$2 ORDER BY payment_method",[ids.shiftA,paid.sale_id])).rows;
+   const splitRows=(await observer.query('SELECT payment_method,amount::float8 amount FROM public.sale_payments WHERE sale_id=$1',[paid.sale_id])).rows;
+   const journal=(await observer.query<{n:number;debit:number;credit:number}>(`SELECT count(DISTINCT j.id)::int n,COALESCE(sum(l.debit),0)::float8 debit,COALESCE(sum(l.credit),0)::float8 credit FROM public.journal_entries j JOIN public.journal_entry_lines l ON l.journal_entry_id=j.id WHERE j.reference_type='sale' AND j.reference_id=$1`,[paid.sale_id])).rows[0];
+   const cashCollection=(await observer.query(`SELECT am.semantic_key AS account,sum(jl.debit)::float8 AS debit FROM public.journal_entries je JOIN public.journal_entry_lines jl ON jl.journal_entry_id=je.id JOIN public.account_mappings am ON am.account_id=jl.account_id AND am.branch_id=je.branch_id WHERE je.reference_type='sale' AND je.reference_id=$1 AND am.semantic_key IN ('cash','bank') AND jl.debit>0 GROUP BY am.semantic_key ORDER BY am.semantic_key`,[paid.sale_id])).rows;
+   return {header,shift,splitRows,journal,cashCollection};
+  }
+  const paidEvidence=await saleEvidence();
+  expect(paidEvidence.header).toEqual([{total:20,paid:20,payment_method:'cash'}]);
+  expect(paidEvidence.shift).toEqual([{payment_method:'cash',amount:20}]);
+  expect(paidEvidence.splitRows).toEqual([]);
+  expect(paidEvidence.journal.n).toBe(1);expect(paidEvidence.journal.debit).toBeGreaterThanOrEqual(20);expect(paidEvidence.journal.credit).toBe(paidEvidence.journal.debit);
+  expect(paidEvidence.cashCollection).toEqual([{account:'cash',debit:20}]);
   await a.query('BEGIN');expect(await sale(a,day,key,invoice)).toMatchObject({success:true,idempotent_replay:true,sale_id:paid.sale_id});
   expect(await countAction(a,day,'apply',count)).toMatchObject({success:false,error:'COUNT_NOT_APPROVED'});await a.query('COMMIT');
   expect((await state(observer,ids.branchA)).revision).toBe('9');
   expect((await state(observer,ids.branchB)).revision).toBe('1');
   expect(await countQty()).toBe(7);expect(await saleQty()).toBe(9);expect(await evidence(observer)).toEqual(original);
+  expect(await saleEvidence()).toEqual(paidEvidence);
  },30000);
 });
