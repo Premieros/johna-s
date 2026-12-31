@@ -234,8 +234,9 @@ describe.skipIf(!enabled).each(['baseline','corrected'] as const)('actual repeat
   await observer.query('UPDATE public.settings SET tax_enabled=false,tax_rate=0');
   await observer.query('UPDATE public.branch_settings SET tax_enabled=false,tax_rate=0 WHERE branch_id=$1',[ids.branchA]);
  },30000);
+ let earlierSale: Awaited<ReturnType<typeof newSale>>|undefined;
  it('legitimate post-close shiftless refund preserves saved old shift row and does not create a drawer movement',async()=>{
-   const sale=await newSale('SHIFTLESS',0,0,[{payment_method:'cash',amount:15},{payment_method:'card',amount:45}]);
+   const sale=await newSale('SHIFTLESS',0,0,[{payment_method:'cash',amount:15},{payment_method:'card',amount:45}]); earlierSale=sale;
    // Existing shared policy fixture order exists only for RLS probes.
    await observer.query("UPDATE public.orders SET status='completed',payment_status='paid' WHERE branch_id=$1 AND status IN('open','held')",[ids.branchA]);
    const amount=Number((await q<{n:string}>('SELECT public._compute_shift_expected_cash($1)::text n',[sale.shift]))[0].n);
@@ -273,5 +274,36 @@ describe.skipIf(!enabled).each(['baseline','corrected'] as const)('actual repeat
    expect((await client.query('SELECT status FROM public.approval_requests WHERE id=$1',[prepared.requestId])).rows).toEqual([{status:'approved'}]);await client.query('ROLLBACK');
    expect(await paymentRows(second.id)).toEqual(before);expect(await qty()).toBe(beforeStock);expect(await journalRows(second.number)).toEqual(beforeJournals);expect(await movements(second.id)).toEqual([]);
    console.info('QA_SPLIT_REFUND_CONCURRENT_CLOSE',JSON.stringify({refundWins:closeWait,closeWins:refundWait,closedExpected:expected,refusedAtomically:true}));
+ },30000);
+
+ it('two distinct refunds for a prior closed-shift invoice in a new actual shift preserve cumulative current drawer outflow',async()=>{
+   expect(earlierSale).toBeTruthy();const sale=earlierSale!;
+   expect(await activeShift()).toBeUndefined();
+   const originalSaved=await q('SELECT to_jsonb(s) original FROM public.shifts s WHERE id=$1',[sale.shift]);
+   expect(await movements(sale.id)).toEqual([]); // earlier legitimate shiftless refund did not create a movement
+   const earlier=(await paymentRows(sale.id)).reduce((n,x)=>n+money(x.refunded),0);expect(earlier).toBe(2000);
+   await client.query('BEGIN');
+   const opened=await rpc(ids.users.cashier,'SELECT public.open_shift($1,0,$2) r',[ids.branchA,'QA new shift for old-invoice refund']);
+   expect(opened,JSON.stringify(opened)).toMatchObject({success:true});await client.query('COMMIT');
+   const newShift=await activeShift();expect(newShift).toBeTruthy();expect(newShift).not.toBe(sale.shift);
+   const currentExpected=async()=>money((await q<{n:string}>('SELECT public._compute_shift_expected_cash($1)::text n',[newShift!]))[0].n);
+   const before=await currentExpected();
+   const first=await checkedRefund(sale,'QA later shift first distinct refund');expect(first.total).toBe(2000);
+   const firstRows=await movements(sale.id),cash1=first.changes.find(x=>x.method==='cash')!.amount;
+   expect(firstRows.every(x=>x.shift_id===newShift)).toBe(true);expect(await currentExpected()).toBe(before-cash1);
+   const second=await checkedRefund(sale,'QA later shift second distinct refund');expect(second.total).toBe(2000);expect(second.result.fully_refunded).toBe(true);
+   const finalRows=await movements(sale.id),cash2=second.changes.find(x=>x.method==='cash')!.amount;
+   expect(finalRows.every(x=>x.shift_id===newShift)).toBe(true);
+   const current=await currentExpected(),drawer=finalRows.reduce((n,x)=>n+money(x.amount),0);
+   expect((await paymentRows(sale.id)).map(x=>money(x.amount)-money(x.refunded))).toEqual([0,0]);
+   expect(await q('SELECT to_jsonb(s) original FROM public.shifts s WHERE id=$1',[sale.shift])).toEqual(originalSaved);
+   if(mode==='corrected'){
+    expect(current).toBe(before-cash1-cash2);expect(drawer).toBe(4000);
+    for(const row of firstRows)expect(finalRows).toContainEqual(row);
+   }else{
+    expect(current).toBe(before-cash2);expect(drawer).toBe(2000);
+    expect(finalRows.every(x=>!firstRows.some(y=>y.id===x.id))).toBe(true);
+   }
+   console.info('QA_SPLIT_REFUND_CROSS_SHIFT',JSON.stringify({mode,originalShiftSavedUnchanged:true,distinctRefunds:2,actualCurrentOutflow:cash1+cash2,expectedDelta:current-before,drawerTotal:drawer}));
  },30000);
 });
