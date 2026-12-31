@@ -79,8 +79,8 @@ describe.skipIf(skip)('Jonas actual disabled prospective product count apply bin
   expect(await quantity()).toBe(5);
   const applied=await action('apply_stock_count',current,manager);expect(applied).toMatchObject({success:true,items_applied:1});
   expect(await quantity()).toBe(7);expect(await revision()).toBe(1);
-  const proof=(await q<{day:string;before:string;after:string;cost:string;journal_id:string}>("SELECT effective_date::text day,before_quantity::text before,counted_quantity::text after,unit_cost::text cost,journal_id::text FROM private.fiscal_product_count_apply_source WHERE stock_count_id=$1",[current]))[0];
-  expect(proof.day).toBe(today);expect(Number(proof.before)).toBe(5);expect(Number(proof.after)).toBe(7);expect(Number(proof.cost)).toBe(5);expect(proof.journal_id).toBe(applied.journal_entry_id);
+  const proof=(await q<{work_date:string;before:string;after:string;cost:string;journal_id:string}>("SELECT effective_date::text AS work_date,before_quantity::text AS before,counted_quantity::text AS after,unit_cost::text AS cost,journal_id::text FROM private.fiscal_product_count_apply_source WHERE stock_count_id=$1",[current]))[0];
+  expect(proof.work_date).toBe(today);expect(Number(proof.before)).toBe(5);expect(Number(proof.after)).toBe(7);expect(Number(proof.cost)).toBe(5);expect(proof.journal_id).toBe(applied.journal_entry_id);
   expect(await action('apply_stock_count',current,manager)).toMatchObject({success:false,error:'COUNT_NOT_APPROVED',status:'applied'});
   expect(await revision()).toBe(1);expect(await quantity()).toBe(7);
   expect((await state()).saved).toBe(frozen.saved);
