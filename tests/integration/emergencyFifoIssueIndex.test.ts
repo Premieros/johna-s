@@ -61,13 +61,19 @@ describe.skipIf(!owned)('emergency FIFO issue index: owned disposable DB only', 
         AND il.quantity<0 AND COALESCE(il.unit_cost,0)>0 AND COALESCE(il.batch_number,'') NOT LIKE 'OV-%'
       ORDER BY il.created_at DESC NULLS LAST,il.id DESC LIMIT 1`,args)).rows[0]['QUERY PLAN'][0];
     expect(JSON.stringify(plan)).toContain('idx_inventory_ledger_fifo_known_cost_recent');
+    const bindings=()=>db.query("SELECT n.nspname,p.proname,pg_get_functiondef(p.oid) definition,p.prosecdef,p.proowner,p.proacl,p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE (n.nspname='public' AND p.proname='update_order') OR (n.nspname='private' AND p.proname='fiscal_order_send_enter') ORDER BY 1,2");
+    const currentBindings=(await bindings()).rows;expect(currentBindings).toHaveLength(2);
     await db.query('SAVEPOINT exact_emergency_restore');
     try {
+      // Peel only the exact newer disabled order edit binding before checking the historical hash.
+      await db.query(readFileSync('scripts/rollback/fiscal_order_edit_binding_20261231.sql','utf8').replace(/^BEGIN;$/m,'').replace(/^COMMIT;$/m,''));
       await db.query(readFileSync('scripts/rollback/emergency_fifo_issue_lookup_order_matching_20261015.sql', 'utf8'));
       expect(await cost()).toBe(expected);
       expect((await db.query("SELECT to_regclass('public.idx_inventory_ledger_fifo_known_cost_recent') AS idx")).rows[0].idx).toBeNull();
     } finally { await db.query('ROLLBACK TO SAVEPOINT exact_emergency_restore'); await db.query('RELEASE SAVEPOINT exact_emergency_restore'); }
     expect(await cost()).toBe(expected);
+    // Savepoint rollback restores exact current bodies and authorization metadata.
+    expect((await bindings()).rows).toEqual(currentBindings);
     console.info('EMERGENCY_FIFO_ISSUE_INDEX '+JSON.stringify({source:'owned localhost synthetic fixture; not production p95',before,after,writesBefore,writesAfter,lookup:plan}));
   }, 120000);
 });

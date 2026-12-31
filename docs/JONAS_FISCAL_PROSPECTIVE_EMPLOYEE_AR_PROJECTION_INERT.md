@@ -1,0 +1,5 @@
+# Inert prospective selected employee receivable projection
+
+Independent QA candidate on exact #761. Selected, completed employee credit sale, wholly unpaid at cutoff; opening evidence fixture separately assessed, immutable original sale/journal/lines. Actual selected full receipt must match canonical payment row and new balanced journal/source, correct fixed work date and calendar journal date. Missing or aggregate source refuses, not zero. Known debt unchanged in old cutoff while new verified receipt reduces selected new due. No production grants, activation, materializer, public route/report changes, data modification or merge.
+
+Tests use actual sale and receive_payment under rollback-only isolated data; historical timestamps are explicitly synthetic setup, not reconstructed production history. Existing credit policy permits employee credit only. Not whole employee/customer receivables, nonemployee credit, partial payments, aggregate receipts, refunds or historic completeness. Need trustworthy historical-cutoff capture under the shared fence; old report isolation and full recurrent scope remain incomplete.
