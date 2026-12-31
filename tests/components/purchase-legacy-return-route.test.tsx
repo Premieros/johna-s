@@ -36,10 +36,12 @@ describe('existing purchase reverse route remains unchanged',()=>{
   const prompt=vi.spyOn(window,'prompt').mockReturnValueOnce(null).mockReturnValue('QA explicit reversal');
   render(<MemoryRouter><PurchasesPage/></MemoryRouter>);
   await screen.findByTestId('purchases-page');
-  const reverse=await screen.findByTitle('إلغاء/عكس فاتورة الشراء');
-  fireEvent.click(reverse);expect(confirm).toHaveBeenCalledTimes(1);expect(prompt).not.toHaveBeenCalled();expect(legacyReturn).not.toHaveBeenCalled();
-  fireEvent.click(reverse);expect(prompt).toHaveBeenCalledTimes(1);expect(legacyReturn).not.toHaveBeenCalled();
-  fireEvent.click(reverse);
+  // The responsive desktop/mobile renderers both expose the same action in JSDOM.
+  const reverse=await screen.findAllByTitle('إلغاء/عكس فاتورة الشراء');
+  expect(reverse).toHaveLength(2);
+  fireEvent.click(reverse[0]);expect(confirm).toHaveBeenCalledTimes(1);expect(prompt).not.toHaveBeenCalled();expect(legacyReturn).not.toHaveBeenCalled();
+  fireEvent.click(reverse[1]);expect(prompt).toHaveBeenCalledTimes(1);expect(legacyReturn).not.toHaveBeenCalled();
+  fireEvent.click(reverse[0]);
   await waitFor(()=>expect(legacyReturn).toHaveBeenCalledTimes(1));
   expect(legacyReturn.mock.calls[0][0]).toEqual({p_purchase_id:'qa-purchase',p_items:null,p_reason:'QA explicit reversal'});
   await waitFor(()=>expect(reloadPurchases).toHaveBeenCalled());
