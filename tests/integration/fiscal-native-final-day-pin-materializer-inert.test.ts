@@ -17,7 +17,7 @@ describe.skipIf(!enabled)('private native final-day pin materializer, no fiscal 
  let control:pg.Client,a:pg.Client,b:pg.Client,observer:pg.Client,ids:RlsIds;
  const database='qa_final_pin_materializer_'+randomUUID().replace(/-/g,'');
  let created=false,org='',otherOrg='';
- const product=randomUUID(),unit=randomUUID(),employeeCustomer=randomUUID(),oldCreditSale=randomUUID(),oldCreditPurchase=randomUUID();
+ const product=randomUUID(),unit=randomUUID(),employeeCustomer=randomUUID(),supplierCustomer=randomUUID(),oldCreditSale=randomUUID(),oldCreditPurchase=randomUUID();
  const items=JSON.stringify([{product_id:product,unit_name:'piece',quantity:1,unit_price:20,discount_amount:0,bonus_quantity:0,total:20}]);
  async function actor(db:pg.Client,id:string,sql:string,args:unknown[]=[]):Promise<Result>{
   await db.query("SELECT set_config('app.user_id',$1,true)",[id]);
@@ -71,8 +71,9 @@ describe.skipIf(!enabled)('private native final-day pin materializer, no fiscal 
   await observer.query("INSERT INTO public.customers(id,name,branch_id,customer_type) VALUES($1,'QA carried employee',$2,'employee')",[employeeCustomer,ids.branchA]);
   await observer.query(`INSERT INTO public.sales(id,invoice_number,customer_id,branch_id,warehouse_id,subtotal,discount_amount,tax_amount,total,paid_amount,refunded_amount,payment_method,status,created_at)
    VALUES($1,$2,$3,$4,$5,100,0,0,100,0,0,'credit','completed','2025-12-30T12:00:00Z')`,[oldCreditSale,'QA-OLD-AR-'+oldCreditSale,employeeCustomer,ids.branchA,ids.whA]);
+  await observer.query("INSERT INTO public.suppliers(id,name,branch_id) VALUES($1,'QA carried supplier',$2)",[supplierCustomer,ids.branchA]);
   await observer.query(`INSERT INTO public.purchases(id,invoice_number,supplier_id,branch_id,warehouse_id,subtotal,discount_amount,tax_amount,total,paid_amount,returned_amount,payment_method,status,created_at)
-   VALUES($1,$2,$3,$4,$5,80,0,0,80,0,0,'credit','completed','2025-12-30T12:00:00Z')`,[oldCreditPurchase,'QA-OLD-AP-'+oldCreditPurchase,ids.suppA,ids.branchA,ids.whA]);
+   VALUES($1,$2,$3,$4,$5,80,0,0,80,0,0,'credit','completed','2025-12-30T12:00:00Z')`,[oldCreditPurchase,'QA-OLD-AP-'+oldCreditPurchase,supplierCustomer,ids.branchA,ids.whA]);
   await observer.query('COMMIT');
   // Actually close the prior synthetic probe shift under original inactive path.
   // A real later configured nominal start excludes seeded probe rows; no prior
@@ -114,6 +115,7 @@ describe.skipIf(!enabled)('private native final-day pin materializer, no fiscal 
   await observer.query('SELECT pg_sleep(GREATEST(0,extract(epoch FROM ($1::timestamptz-clock_timestamp()))+0.15)::float8)',[times.cutoff]);
   await a.query('BEGIN');const close=await operation(a,ids.users.super_admin,'SELECT public.day_close($1,$2::date) r',[ids.branchA,day]);expect(close,JSON.stringify(close)).toMatchObject({success:true,already_closed:false});await a.query('COMMIT');
   expect(await rev()).toBe(4);
+  expect((await observer.query('SELECT business_date::text d FROM public.business_day_state WHERE branch_id=$1',[ids.branchA])).rows[0].d).toBe(next);
   const originals=async()=> (await observer.query(`SELECT
    (SELECT to_jsonb(c) FROM public.daily_closes c WHERE id=$1) close,
    (SELECT to_jsonb(s) FROM public.sales s WHERE id=$2) actual_sale,
