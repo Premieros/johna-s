@@ -12,7 +12,7 @@ import {attachRawComponentToUnit} from './componentTestFixtures';
 const originalUrl=getDbUrl();
 let enabled=false;
 try{enabled=process.env.GITHUB_ACTIONS==='true'&&process.env.CI==='true'&&['localhost','127.0.0.1','[::1]'].includes(new URL(originalUrl).hostname);}catch{/* hosted native only */}
-type Result={success?:boolean;error?:string;detail?:string;capture_id?:string;receipt_id?:string;replay?:boolean;shift_id?:string;sale_id?:string;daily_close_id?:string;historically_certified?:boolean;transaction_id?:string};
+type Result={success?:boolean;error?:string;detail?:string;capture_id?:string;receipt_id?:string;replay?:boolean;shift_id?:string;sale_id?:string;daily_close_id?:string;historically_certified?:boolean;transaction_id?:string;source_digest?:string};
 describe.skipIf(!enabled)('private recorded-account anchor and actual treasury movement source manifest',()=>{
  let control:pg.Client,a:pg.Client,b:pg.Client,observer:pg.Client,ids:RlsIds;
  const database='qa_recorded_treasury_anchor_'+randomUUID().replace(/-/g,'');
@@ -183,6 +183,16 @@ describe.skipIf(!enabled)('private recorded-account anchor and actual treasury m
   await a.query('BEGIN');expect(await materialize(a)).toEqual(tentative);await a.query('COMMIT');expect(await count()).toBe(2);
   await a.query('BEGIN');expect(await materialize(a)).toMatchObject({success:true,new_sources:0});await a.query('COMMIT');expect(await count()).toBe(2);
   await a.query('BEGIN');await expect(a.query("UPDATE private.fiscal_recorded_treasury_cutoff_manifest SET source_manifest='{}' WHERE capture_id=$1",[cap])).rejects.toThrow();await a.query('ROLLBACK');
+  await a.query('BEGIN');
+  const review=async(digest:string|null=null,choices:unknown={})=>actor(a,ids.users.owner,'SELECT private.fiscal_preview_bound_opening_plan($1,$2,$3,$4,$5) r',[org,cap,{[ids.branchA]:4},digest,choices]);
+  const plan=await review();
+  expect(plan,JSON.stringify(plan)).toMatchObject({success:true,ready:false,whole_holdings_assessed:false,source_packet:{[ids.branchA]:{selected_recorded_treasury:expect.arrayContaining([
+   expect.objectContaining({account_id:cashAccount,anchor_id:cashAnchor,digest:expect.any(String),evidence:expect.objectContaining({known_recorded_balance_at_cutoff:50})}),
+   expect.objectContaining({account_id:bankAccount,anchor_id:bankAnchor,digest:expect.any(String),evidence:expect.objectContaining({known_recorded_balance_at_cutoff:70})})])}},
+   proposals:{[ids.branchA]:{cash:{historical_amount:null,known_evidence_protected:true},bank:{historical_amount:null,known_evidence_protected:true}}}});
+  expect(await review(plan.source_digest!,{[ids.branchA]:{bank:{mode:'default_zero_unverified',amount:0,reason:'Cannot erase known bank'}}})).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_CHOICE_CONFLICT',category:'bank'});
+  expect(await review(plan.source_digest!,{[ids.branchA]:{bank:{mode:'carry_known',reason:'Preserve selected source record'}}})).toMatchObject({success:true,ready:false,opening_applied:false});
+  await a.query('ROLLBACK');
   expect(await state()).toEqual(originals);expect(await qty()).toBe(9);expect(await rev()).toBe(4);expect(await receipts()).toBe(0);
   expect((await observer.query('SELECT count(*)::int n FROM private.fiscal_prospective_opening_evidence WHERE capture_id=$1',[cap])).rows[0].n).toBe(0);
   expect((await observer.query('SELECT sealed_through FROM private.fiscal_period_registry WHERE branch_id=$1',[ids.branchA])).rows[0].sealed_through).toBeNull();
