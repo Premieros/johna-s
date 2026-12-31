@@ -76,6 +76,10 @@ BEGIN
  'ledger_ids',old.ledger_ids,'committed_revision',old.committed_revision,'result',old.result); END IF;
  RETURN jsonb_build_object('success',false,'error','FISCAL_PURCHASE_OPERATION_CONFLICT'); END IF;
  IF EXISTS(SELECT 1 FROM public.purchases WHERE branch_id=p_branch AND invoice_number=p_invoice)
+ OR EXISTS(SELECT 1 FROM public.supplier_payments sp WHERE sp.supplier_id=p_supplier AND sp.branch_id=p_branch
+ AND sp.allocation_mode='managed' AND round(sp.amount-public._supplier_payment_net_allocated(sp.id),2)>0)
+ OR EXISTS(SELECT 1 FROM public.raw_fifo_debts d WHERE d.raw_material_id=p_raw AND d.branch_id=p_branch
+ AND d.warehouse_id=p_warehouse AND d.settled_quantity<d.debt_quantity)
  OR NOT EXISTS(SELECT 1 FROM public.suppliers WHERE id=p_supplier AND branch_id=p_branch)
  OR NOT EXISTS(SELECT 1 FROM public.warehouses WHERE id=p_warehouse AND branch_id=p_branch AND is_active)
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PURCHASE_SOURCE_UNSUPPORTED'); END IF;
@@ -116,6 +120,7 @@ BEGIN
  AND l.reference_type='purchase' AND l.reference_id=pid;
  IF jsonb_array_length(ledger_ids)=0 OR EXISTS(SELECT 1 FROM public.inventory_ledger l WHERE ledger_ids ? l.id::text
  AND (l.warehouse_id IS DISTINCT FROM p_warehouse OR l.raw_material_id IS DISTINCT FROM p_raw OR l.product_id IS NOT NULL OR l.quantity<=0))
+ OR EXISTS(SELECT 1 FROM public.raw_fifo_settlements s WHERE ledger_ids ? s.receipt_ledger_id::text)
  OR (SELECT COALESCE(sum(l.quantity),0) FROM public.inventory_ledger l WHERE ledger_ids ? l.id::text)<>p_quantity
  THEN RAISE EXCEPTION 'FISCAL_PURCHASE_STOCK_UNVERIFIED'; END IF;
  revision:=(locked->>p_branch::text)::bigint;
