@@ -31,13 +31,13 @@ describe.skipIf(!local)('inactive prospective treasury reporting projection',()=
   cashAccount=(await db.query<{id:string}>('SELECT id FROM public.treasury_accounts WHERE branch_id=$1 AND account_id=$2',[ids.branchA,ids.coaCashA])).rows[0].id;
   await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','accounting.treasury.transfer'])]);
   const dates=(await db.query<{today:string;first:string;through:string;earlier:string;old_start:Date;old_end:Date;first_start:Date;first_end:Date;today_start:Date}>(`
-   WITH d AS (SELECT (now() AT TIME ZONE 'Africa/Cairo')::date day)
-   SELECT day::text today,(day-1)::text first,(day-2)::text through,(day-3)::text earlier,
-     ((day-2)::timestamp AT TIME ZONE 'Africa/Cairo') old_start,
-     ((day-1)::timestamp AT TIME ZONE 'Africa/Cairo')-interval '1 second' old_end,
-     ((day-1)::timestamp AT TIME ZONE 'Africa/Cairo') first_start,
-     (day::timestamp AT TIME ZONE 'Africa/Cairo')-interval '1 second' first_end,
-     (day::timestamp AT TIME ZONE 'Africa/Cairo') today_start FROM d`)).rows[0];
+   WITH d AS (SELECT (now() AT TIME ZONE 'Africa/Cairo')::date AS work_date)
+   SELECT work_date::text today,(work_date-1)::text first,(work_date-2)::text through,(work_date-3)::text earlier,
+     ((work_date-2)::timestamp AT TIME ZONE 'Africa/Cairo') old_start,
+     ((work_date-1)::timestamp AT TIME ZONE 'Africa/Cairo')-interval '1 second' old_end,
+     ((work_date-1)::timestamp AT TIME ZONE 'Africa/Cairo') first_start,
+     (work_date::timestamp AT TIME ZONE 'Africa/Cairo')-interval '1 second' first_end,
+     (work_date::timestamp AT TIME ZONE 'Africa/Cairo') today_start FROM d`)).rows[0];
   today=dates.today;first=dates.first;through=dates.through;earlier=dates.earlier;
   oldStart=dates.old_start;oldEnd=dates.old_end;firstStart=dates.first_start;firstEnd=dates.first_end;todayStart=dates.today_start;
   // Deliberately synthetic setup: existing generic fixture transaction samples
