@@ -13,7 +13,7 @@ import {activateApprovedRawFixture,installApprovedRawWriterFixture} from './appr
 const originalUrl=getDbUrl();
 let enabled=false;
 try{enabled=process.env.GITHUB_ACTIONS==='true'&&process.env.CI==='true'&&['localhost','127.0.0.1','[::1]'].includes(new URL(originalUrl).hostname);}catch{/* hosted native only */}
-type Result={success?:boolean;error?:string;detail?:string;capture_id?:string;receipt_id?:string;replay?:boolean;shift_id?:string;sale_id?:string;daily_close_id?:string;historically_certified?:boolean;purchase_id?:string};
+type Result={success?:boolean;error?:string;detail?:string;capture_id?:string;receipt_id?:string;replay?:boolean;shift_id?:string;sale_id?:string;daily_close_id?:string;historically_certified?:boolean;purchase_id?:string;source_digest?:string};
 describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected native inventory holding manifest (%s)',engine=>{
  let control:pg.Client,a:pg.Client,b:pg.Client,observer:pg.Client,ids:RlsIds;
  const database='qa_selected_inventory_manifest_'+randomUUID().replace(/-/g,'');
@@ -141,6 +141,10 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
    (SELECT md5(jsonb_agg(to_jsonb(b) ORDER BY id)::text) FROM public.inventory_unit_batches b WHERE branch_id=$3) units,
    (SELECT md5(jsonb_agg(to_jsonb(b) ORDER BY source_kind,source_id)::text) FROM private.raw_approved_price_read_model b WHERE branch_id=$3) approved_prices`,[close.daily_close_id,oldSale,ids.branchA])).rows;
   const originals=await state();
+  const preview=async(digest:string|null=null,choices:unknown={},who=ids.users.owner)=>actor(a,who,
+   'SELECT private.fiscal_preview_bound_opening_plan($1,$2,$3,$4,$5) r',[org,cap,{[ids.branchA]:4},digest,choices]);
+  await a.query('BEGIN');const beforeReview=await preview();expect(beforeReview).toMatchObject({success:true,ready:false,owner_confirmation_available:false,whole_holdings_assessed:false});await a.query('ROLLBACK');
+  expect(beforeReview.source_digest).toBeTruthy();
   const proof=async(purchase:string,lot:string,kind:'product'|'raw')=>
    (await observer.query(`SELECT b.id lot_id,md5(to_jsonb(b)::text) lot_digest,l.id ledger_id,md5(to_jsonb(l)::text) ledger_digest,
     p.id purchase_id,md5(to_jsonb(p)::text) purchase_digest,i.id purchase_item_id,md5(to_jsonb(i)::text) purchase_item_digest,
@@ -170,6 +174,32 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   await a.query('BEGIN');expect(await materialize(a)).toEqual(tentative);await a.query('COMMIT');expect(await count()).toBe(2);
   await a.query('BEGIN');expect(await materialize(a)).toMatchObject({success:true,new_sources:0});await a.query('COMMIT');expect(await count()).toBe(2);
   await a.query('BEGIN');await expect(a.query("UPDATE private.fiscal_selected_inventory_holding_manifest SET source_manifest='{}' WHERE capture_id=$1",[cap])).rejects.toThrow();await a.query('ROLLBACK');
+  await a.query('BEGIN');
+  const obligation=await actor(a,ids.users.owner,'SELECT private.fiscal_materialize_selected_obligation_manifest($1,$2,$3,$4,$5,$6) r',
+    [org,cap,ids.branchA,{[ids.branchA]:4},[],[productPurchase,rawPurchase]]);
+  expect(obligation,JSON.stringify(obligation)).toMatchObject({success:true,new_sources:2,selected_only:true});
+  await a.query('COMMIT');
+  await a.query('BEGIN');
+  expect(await preview(beforeReview.source_digest!)).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_SOURCE_CHANGED'});
+  const review=await preview();expect(review,JSON.stringify(review)).toMatchObject({success:true,ready:false,owner_confirmation_available:false,
+   whole_holdings_assessed:false,physical_cash_verified:false,bank_settlement_verified:false,card_merchant_verified:false,all_obligations_assessed:false,
+   source_packet:{[ids.branchA]:{daily_close_id:close.daily_close_id,daily_close_digest:originals[0].closed,
+    selected_inventory:[{kind:'product',lot_id:productLot},{kind:'raw',lot_id:rawLot}],selected_obligations:expect.arrayContaining([
+     {kind:'supplier_credit',source_id:productPurchase,digest:expect.any(String),evidence:expect.objectContaining({known_selected_due:21})},
+     {kind:'supplier_credit',source_id:rawPurchase,digest:expect.any(String),evidence:expect.objectContaining({known_selected_due:20})}])}},
+   proposals:{[ids.branchA]:{stock:{historical_amount:null,known_evidence_protected:true,whole_category_assessed:false,applied:false},supplier_payable:{known_evidence_protected:true},bank:{historical_amount:null,known_evidence_protected:false}}}});
+  const carry={mode:'carry_known',reason:'Preserve source exactly'};
+  const zero={mode:'default_zero_unverified',amount:0,reason:'Unknown new reporting opening only'};
+  const revise={mode:'owner_adjusted',amount:12,reason:'Owner pending review'};
+  const choices={[ids.branchA]:{stock:carry,supplier_payable:carry,bank:zero}};
+  expect(await preview(review.source_digest!,choices)).toMatchObject({success:true,ready:false,opening_applied:false,proposals:{[ids.branchA]:{stock:{proposal:carry},supplier_payable:{proposal:carry},bank:{proposal:zero,historical_amount:null,applied:false}}}});
+  expect(await preview(review.source_digest!,{[ids.branchA]:{bank:revise}})).toMatchObject({success:true,ready:false,opening_applied:false});
+  expect(await preview(review.source_digest!,{[ids.branchA]:{stock:zero}})).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_CHOICE_CONFLICT',category:'stock'});
+  expect(await preview(review.source_digest!,{[ids.branchA]:{supplier_payable:revise}})).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_CHOICE_CONFLICT',category:'supplier_payable'});
+  expect(await preview(review.source_digest!,{[ids.branchA]:{cash:zero}})).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_CHOICE_CONFLICT',category:'cash'});
+  expect(await preview(null,choices)).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_SOURCE_CHANGED'});
+  expect(await preview(null,{},ids.users.super_admin)).toMatchObject({success:false,error:'FISCAL_OWNER_REQUIRED'});
+  await a.query('ROLLBACK');
   expect(await state()).toEqual(originals);expect(await qty()).toBe(9);expect(await rev()).toBe(4);expect(await receipts()).toBe(0);
   expect((await observer.query('SELECT count(*)::int n FROM private.fiscal_prospective_opening_evidence WHERE capture_id=$1',[cap])).rows[0].n).toBe(0);
   expect((await observer.query('SELECT sealed_through FROM private.fiscal_period_registry WHERE branch_id=$1',[ids.branchA])).rows[0].sealed_through).toBeNull();
