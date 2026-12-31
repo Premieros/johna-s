@@ -118,7 +118,7 @@ test('explicit raw warehouse draft handoff mobile WebKit scroll layout', async (
   });
   await login(page);
   await page.goto('/#/raw-materials/stock');
-  await page.getByTitle(/تسوية رصيد مادة خام|Adjust Raw Material Stock/).click();
+  await page.locator('button[title="تسوية رصيد مادة خام"]:visible, button[title="Adjust Raw Material Stock"]:visible').click();
   const selection = page.getByTestId('raw-adjustment-warehouse');
   await expect(selection).toHaveValue('');
   await expect(page.getByTestId('raw-adjustment-open-count')).toBeDisabled();

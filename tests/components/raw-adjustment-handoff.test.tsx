@@ -41,7 +41,7 @@ function routes(initial: string | {pathname:string;state:unknown}='/raw-material
 }
 const deferred=<T,>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>((r)=>{resolve=r});return {promise,resolve};};
 async function enterHandoff(){
-  fireEvent.click(await screen.findByTitle('adjustRawStock'));
+  fireEvent.click((await screen.findAllByTitle('adjustRawStock'))[0]);
   const warehouse=await screen.findByTestId('raw-adjustment-warehouse');
   expect(warehouse).toHaveValue('');
   expect(screen.getByTestId('raw-adjustment-open-count')).toBeDisabled();
@@ -84,7 +84,7 @@ describe('warehouse count handoff for unavailable branch-total raw adjustment',(
   });
   it('keeps explanation visible without count permission and performs no warehouse read',async()=>{
     m.permissions.delete('inventory.count.create');render(routes());
-    fireEvent.click(await screen.findByTitle('adjustRawStock'));
+    fireEvent.click((await screen.findAllByTitle('adjustRawStock'))[0]);
     expect(screen.getByText(/Direct adjustment of the branch total is currently unavailable/)).toBeVisible();
     expect(screen.getByText(/do not have permission to open and create/)).toBeVisible();
     expect(screen.queryByTestId('raw-adjustment-open-count')).not.toBeInTheDocument();
@@ -93,7 +93,7 @@ describe('warehouse count handoff for unavailable branch-total raw adjustment',(
   it('allows explicit warehouse-read retry but discards its delayed result after scope changes',async()=>{
     m.warehouses.mockRejectedValueOnce(new Error('network'));
     const view=render(routes());
-    fireEvent.click(await screen.findByTitle('adjustRawStock'));
+    fireEvent.click((await screen.findAllByTitle('adjustRawStock'))[0]);
     await screen.findByText('Could not load warehouses. No count was created.');
     const delayed=deferred<typeof one[]>();m.warehouses.mockReturnValueOnce(delayed.promise);
     fireEvent.click(screen.getByRole('button',{name:'Retry'}));
