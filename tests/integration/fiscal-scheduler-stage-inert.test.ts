@@ -769,6 +769,91 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
 
 
  },30000);
+
+ it('actual ordinary manual day closes the real configured due window from staged shift and cash source, never a guessed past date',async()=>{
+  const organization=org[ids.branchB];
+  const branch=(await observer.query<{id:string}>("INSERT INTO public.branches(name,organization_id) VALUES('QA fiscal actual due day',$1) RETURNING id",[organization])).rows[0].id;
+  await observer.query('SELECT public.seed_account_mappings($1)',[branch]);await observer.query('SELECT public.seed_treasury_accounts($1)',[branch]);
+  const wh=(await observer.query<{id:string}>("INSERT INTO public.warehouses(name,branch_id,is_active,is_default) VALUES('QA day warehouse',$1,true,true) RETURNING id",[branch])).rows[0].id;
+  const product=randomUUID(),unit=randomUUID();
+  await observer.query('INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active) VALUES($1,$2,$3,10,20,true)',[product,'QA day actual product',branch]);
+  await observer.query("INSERT INTO public.inventory_units(id,code,name,unit_type,branch_id,cost_price,sale_price,is_active) VALUES($1,$2,'QA day actual unit','ready',$3,10,20,true)",[unit,'QA-DAY-'+unit,branch]);
+  await observer.query('INSERT INTO public.product_unit_links(product_id,unit_id,quantity) VALUES($1,$2,1)',[product,unit]);
+  await observer.query('INSERT INTO public.inventory_unit_batches(unit_id,branch_id,warehouse_id,quantity,unit_cost) VALUES($1,$2,$3,10,10)',[unit,branch,wh]);
+  await attachRawComponentToUnit(observer,unit,branch,wh,10,10);
+  // Actual near-future server cutoff in the isolated fixture; no clock or
+  // persisted event timestamp override. Prepare all other data first.
+  await observer.query("INSERT INTO public.branch_settings(branch_id,business_day_mode,business_day_start,business_day_end) VALUES($1,'fixed_time',((now()-interval '30 minutes') AT TIME ZONE 'Africa/Cairo')::time,((now()+interval '8 seconds') AT TIME ZONE 'Africa/Cairo')::time) ON CONFLICT(branch_id) DO UPDATE SET business_day_mode=EXCLUDED.business_day_mode,business_day_start=EXCLUDED.business_day_start,business_day_end=EXCLUDED.business_day_end",[branch]);
+  const day=(await observer.query<{d:string}>('SELECT private.current_fixed_business_date($1,now())::text d',[branch])).rows[0].d;
+  const cutoff=(await observer.query<{cutoff:Date}>('SELECT private.business_day_fixed_cutoff($1,$2) cutoff',[branch,day])).rows[0].cutoff;
+  await observer.query(`INSERT INTO public.business_day_state(branch_id,business_date,started_at,updated_at)
+   VALUES($1,$2::date,($2::date+(SELECT business_day_start FROM public.branch_settings WHERE branch_id=$1)) AT TIME ZONE 'Africa/Cairo',now())`,[branch,day]);
+  await observer.query('INSERT INTO private.fiscal_period_registry(branch_id,organization_id,sealed_through,first_period_start,evidence_revision) VALUES($1,$2,$3::date-1,$3,0)',[branch,organization,day]);
+  expect((await observer.query<{d:string|null}>('SELECT private.fiscal_stage_current_fixed_date($1,$2)::text d',[organization,branch])).rows[0].d).toBe(day);
+  expect((await observer.query<{ready:boolean}>('SELECT private.fiscal_manual_day_close_ready($1) ready',[organization])).rows[0].ready).toBe(false);
+  await observer.query("CREATE OR REPLACE FUNCTION private.fiscal_manual_day_close_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
+  const qaActor=ids.users.super_admin;
+  async function manualDate(db:pg.Client,targetBranch=branch,targetDay=day){
+   return runAsPersist(db,qaActor,'SELECT public.day_close($1,$2::date) r',[targetBranch,targetDay]);
+  }
+  await a.query('BEGIN');const actualOpen=await runAsPersist(a,qaActor,"SELECT public.open_shift($1,0,'QA due-day opening') r",[branch]);
+  expect(actualOpen.error).toBeUndefined();expect(actualOpen.rows[0].r,JSON.stringify(actualOpen.rows[0].r)).toMatchObject({success:true,already_open:false});
+  const shiftId=(actualOpen.rows[0].r as {shift_id:string}).shift_id;await a.query('COMMIT');
+  await a.query('BEGIN');const openDay=await manualDate(a);expect(openDay.error).toContain('FISCAL_DAY_OPEN_SHIFT_UNSUPPORTED');await a.query('ROLLBACK');
+  expect(await revision(branch)).toBe(1);
+  const items=JSON.stringify([{product_id:product,unit_name:'piece',quantity:1,unit_price:20,discount_amount:0,bonus_quantity:0,total:20}]);
+  await a.query('BEGIN');const actualSale=await runAsPersist(a,qaActor,`SELECT public.process_sale(
+   p_invoice_number := $1,p_branch_id := $2,p_warehouse_id := $3,p_customer_id := NULL,p_salesperson_id := NULL,
+   p_subtotal := 20,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 20,p_paid_amount := 20,
+   p_payment_method := 'cash',p_status := 'completed',p_items := $4::jsonb,p_shift_id := $5,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) r`,
+   ['QA-DUE-DAY-'+randomUUID(),branch,wh,items,shiftId]);
+  expect(actualSale.error).toBeUndefined();expect(actualSale.rows[0].r,JSON.stringify(actualSale.rows[0].r)).toMatchObject({success:true});
+  const saleId=(actualSale.rows[0].r as {sale_id:string}).sale_id;await a.query('COMMIT');
+  await a.query('BEGIN');const actualClose=await runAsPersist(a,qaActor,"SELECT public.close_shift($1,22,'QA due-day counted close') r",[shiftId]);
+  expect(actualClose.error).toBeUndefined();expect(actualClose.rows[0].r,JSON.stringify(actualClose.rows[0].r)).toMatchObject({success:true,expected:20,actual:22,difference:2});await a.query('COMMIT');
+  expect(await revision(branch)).toBe(3);
+  const originalOpen=(await observer.query('SELECT * FROM private.fiscal_shift_open_source WHERE shift_id=$1',[shiftId])).rows;
+  const originalCount=(await observer.query('SELECT * FROM private.fiscal_shift_close_source WHERE shift_id=$1',[shiftId])).rows;
+  const originalSale=(await observer.query('SELECT * FROM private.fiscal_sale_source WHERE sale_id=$1',[saleId])).rows;
+  expect(originalOpen).toHaveLength(1);expect(originalCount).toHaveLength(1);expect(originalSale).toHaveLength(1);
+  await a.query('BEGIN');const early=await manualDate(a);expect(early.error).toBeUndefined();expect(early.rows[0].r).toMatchObject({success:false,error:'BUSINESS_DAY_NOT_FINISHED'});await a.query('ROLLBACK');
+  expect(await saved(observer,branch,day)).toHaveLength(0);expect(await revision(branch)).toBe(3);
+  // Wait until the real configured cutoff using the database's actual clock.
+  // Next transaction has a new server now(); no simulated clock or old date.
+  await observer.query('SELECT pg_sleep(GREATEST(0,extract(epoch FROM ($1::timestamptz-clock_timestamp()))+0.15)::float8)',[cutoff]);
+  expect((await observer.query<{due:boolean}>('SELECT now()>=$1::timestamptz due',[cutoff])).rows[0].due).toBe(true);
+  const priorState=(await observer.query('SELECT to_jsonb(s) state FROM public.business_day_state s WHERE branch_id=$1',[branch])).rows;
+  const oldBranchA=(await saved(observer,ids.branchA,due[ids.branchA]));
+  const revA=await revision(ids.branchA);
+  await a.query('BEGIN');await a.query('UPDATE private.fiscal_period_registry SET sealed_through=$2 WHERE branch_id=$1',[branch,day]);
+  const sealed=await manualDate(a);expect(sealed.error).toContain('FISCAL_PERIOD_SEALED');await a.query('ROLLBACK');
+  await a.query('BEGIN');await a.query('DELETE FROM public.business_day_state WHERE branch_id=$1',[branch]);
+  const unknown=await manualDate(a);expect(unknown.error).toContain('FISCAL_DAY_STATE_REQUIRED');await a.query('ROLLBACK');
+  await a.query('BEGIN');const oldUnknown=await manualDate(a,ids.branchA,due[ids.branchA]);expect(oldUnknown.error).toContain('FISCAL_DAY_CLOSE_SOURCE_UNKNOWN');await a.query('ROLLBACK');
+  expect(await saved(observer,ids.branchA,due[ids.branchA])).toEqual(oldBranchA);expect(await revision(ids.branchA)).toBe(revA);
+  await a.query('BEGIN');await a.query(`CREATE FUNCTION private.qa_manual_day_touch_failure() RETURNS trigger LANGUAGE plpgsql AS $q$
+   BEGIN RAISE EXCEPTION 'QA_MANUAL_DAY_TOUCH_FAILED'; END;$q$;
+   CREATE TRIGGER qa_manual_day_touch_failure BEFORE UPDATE ON private.fiscal_period_registry FOR EACH ROW EXECUTE FUNCTION private.qa_manual_day_touch_failure();`);
+  const failed=await manualDate(a);expect(failed.error).toContain('QA_MANUAL_DAY_TOUCH_FAILED');await a.query('ROLLBACK');
+  expect(await saved(observer,branch,day)).toHaveLength(0);expect((await observer.query('SELECT to_jsonb(s) state FROM public.business_day_state s WHERE branch_id=$1',[branch])).rows).toEqual(priorState);expect(await revision(branch)).toBe(3);
+  await a.query('BEGIN');const pending=await manualDate(a);expect(pending.error,JSON.stringify(pending)).toBeUndefined();expect(pending.rows[0].r).toMatchObject({success:true,already_closed:false});
+  await observer.query('BEGIN');try{expect((await observer.query('SELECT branch_id FROM private.fiscal_period_registry WHERE branch_id=$1 FOR UPDATE NOWAIT',[ids.branchA])).rows).toHaveLength(1);}finally{await observer.query('ROLLBACK');}
+  await a.query('ROLLBACK');expect(await saved(observer,branch,day)).toHaveLength(0);expect((await observer.query('SELECT to_jsonb(s) state FROM public.business_day_state s WHERE branch_id=$1',[branch])).rows).toEqual(priorState);expect(await revision(branch)).toBe(3);
+  await a.query('BEGIN');const completed=await manualDate(a);expect(completed.error,JSON.stringify(completed)).toBeUndefined();expect(completed.rows[0].r).toMatchObject({success:true,already_closed:false});await a.query('COMMIT');
+  const result=completed.rows[0].r as CloseResult&{report:Record<string,unknown>};
+  const actual=(await saved(observer,branch,day));expect(actual).toHaveLength(1);expect(actual[0].id).toBe(result.daily_close_id);
+  expect(actual[0].report_snapshot).toEqual(result.report);expect(result.report).toMatchObject({cash_sales:20,cash_after_outflows:20,net_sales:20,shifts:[expect.objectContaining({shift_id:shiftId,expected_amount:20,actual_amount:22,difference:2})],sales_details:[expect.objectContaining({sale_id:saleId,paid_amount:20,payment_method:'cash'})]});
+  const receipt=(await observer.query('SELECT s.daily_close_id,s.branch_id,s.effective_date::text effective_date,s.closed_by,s.window_end,s.snapshot_digest,md5(c.report_snapshot::text) actual_digest FROM private.fiscal_manual_day_close_source s JOIN public.daily_closes c ON c.id=s.daily_close_id WHERE s.branch_id=$1',[branch])).rows;
+  expect(receipt).toEqual([{daily_close_id:result.daily_close_id,branch_id:branch,effective_date:day,closed_by:qaActor,window_end:cutoff,snapshot_digest:expect.any(String),actual_digest:expect.any(String)}]);expect(receipt[0].snapshot_digest).toBe(receipt[0].actual_digest);
+  const nextDay=(await observer.query<{d:string}>('SELECT ($1::date+1)::text d',[day])).rows[0].d;
+  expect((await state(branch)).work_date).toBe(nextDay);expect(await revision(branch)).toBe(4);
+  await a.query('BEGIN');await a.query('UPDATE private.fiscal_period_registry SET sealed_through=$2 WHERE branch_id=$1',[branch,day]);
+  const replay=await manualDate(a);expect(replay.error).toBeUndefined();expect(replay.rows[0].r).toMatchObject({success:true,already_closed:true,daily_close_id:result.daily_close_id});await a.query('ROLLBACK');
+  expect(await saved(observer,branch,day)).toEqual(actual);expect(await revision(branch)).toBe(4);expect(await saved(observer,ids.branchA,due[ids.branchA])).toEqual(oldBranchA);expect(await revision(ids.branchA)).toBe(revA);
+  expect((await observer.query('SELECT * FROM private.fiscal_shift_open_source WHERE shift_id=$1',[shiftId])).rows).toEqual(originalOpen);
+  expect((await observer.query('SELECT * FROM private.fiscal_shift_close_source WHERE shift_id=$1',[shiftId])).rows).toEqual(originalCount);
+  expect((await observer.query('SELECT * FROM private.fiscal_sale_source WHERE sale_id=$1',[saleId])).rows).toEqual(originalSale);
+ },35000);
  it('catalogue exact installed workflow candidates and trigger bindings for remaining integration review',async()=>{
   // Metadata only from the owned synthetic schema; source text is not printed.
   const inventory=(await observer.query<{schema:string;name:string;signature:string;mutation_candidate:boolean;dynamic_candidate:boolean}>(`SELECT n.nspname schema,p.proname name,pg_get_function_identity_arguments(p.oid) signature,
