@@ -96,6 +96,7 @@ export const accounting = {
   paySupplierFromTreasury(p: { p_supplier_id: string; p_branch_id: string; p_amount: number; p_treasury_account_id: string; p_purchase_id: string | null; p_notes: string | null }): ApiResult<RpcResult> { return rpc('pay_supplier_from_treasury', p); },
   getTreasuryBalances(p: { p_branch_id: string | null }): ApiResult<TreasuryBalance[]> { return rpc('get_treasury_balances', p); },
   getAccessibleTreasuryAccounts(p: { p_branch_id: string }): ApiResult<TreasurySource[]> { return rpc('get_accessible_treasury_accounts', p); },
+  canReviewFiscalPeriod(p: { p_branch_id: string }, signal?: AbortSignal): ApiResult<boolean> { return rpc('can_review_fiscal_period', p, signal); },
   getBranchTreasuryFinalCloses(p: { p_branch_id: string; p_limit: number }): ApiResult<{
     success: boolean;
     branch_id?: string;
