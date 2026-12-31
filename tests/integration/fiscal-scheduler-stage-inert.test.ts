@@ -170,7 +170,7 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   }finally{await observer.query('ROLLBACK');}
  },30000);
  it('actual branch treasury writers preserve inactive behavior and share the staged fence only in owned QA',async()=>{
-  type TreasuryResult={success?:boolean;error?:string;detail?:string;transaction_id?:string};
+  type TreasuryResult={success?:boolean;error?:string;detail?:string;transaction_id?:string;reference_number?:string};
   async function cash(branch:string){
    return (await observer.query<{id:string}>("SELECT id FROM public.treasury_accounts WHERE branch_id=$1 AND scope='branch' AND kind='branch_cash' AND is_active ORDER BY is_primary DESC,created_at LIMIT 1",[branch])).rows[0].id;
   }
@@ -184,8 +184,21 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   const ca=await cash(ids.branchA),cb=await cash(ids.branchB),ra=await revision(ids.branchA),rb=await revision(ids.branchB);
   await a.query('BEGIN');const inactive=await write(a,ids.branchA,ca,'deposit',100);expect(inactive.success,JSON.stringify(inactive)).toBe(true);await a.query('COMMIT');
   expect(await posted(inactive.transaction_id)).toBe(1);expect(await revision(ids.branchA)).toBe(ra);
+  async function nextTreasury(){
+   return Number((await observer.query<{next_value:string}>("SELECT next_value::text FROM public.document_sequences WHERE seq_type='treasury'")).rows[0].next_value);
+  }
+  // Actual installed allocator contract: one transactionally updated family
+  // counter, no organization or branch selector in the treasury call.
+  const allocator=(await observer.query<{definition:string}>("SELECT pg_get_functiondef('public.next_document_number(text)'::regprocedure) definition")).rows[0].definition;
+  expect(allocator).toMatch(/UPDATE\s+public\.document_sequences/i);
+  expect(allocator).toMatch(/WHERE\s+seq_type\s*=\s*p_type/i);
+  const numberAcl=(await observer.query("SELECT has_function_privilege('authenticated','public.next_document_number(text)','EXECUTE') auth,has_function_privilege('anon','public.next_document_number(text)','EXECUTE') anon")).rows[0];
+  expect(numberAcl).toEqual({auth:false,anon:false});
   async function contendedDeposit(){
+   const beforeNumber=await nextTreasury();
    await a.query('BEGIN');const pending=await write(a,ids.branchA,ca,'deposit',20);expect(pending.success,JSON.stringify(pending)).toBe(true);
+   expect(await nextTreasury()).toBe(beforeNumber); // uncommitted allocation not visible
+   expect(pending.reference_number).toBeTruthy();
    // Selected-branch A fiscal scope itself does not lock branch B.
    await observer.query('BEGIN');
    try{expect((await observer.query('SELECT branch_id FROM private.fiscal_period_registry WHERE branch_id=$1 FOR UPDATE NOWAIT',[ids.branchB])).rows).toHaveLength(1);}
@@ -207,6 +220,8 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
     await a.query('ROLLBACK');
     const second=await waiting;expect(second.success,JSON.stringify(second)).toBe(true);await b.query('COMMIT');
     expect(await posted(pending.transaction_id)).toBe(0);expect(await posted(second.transaction_id)).toBe(1);
+    expect(second.reference_number).toBe(pending.reference_number); // rollback frees number, no committed duplicate
+    expect(await nextTreasury()).toBe(beforeNumber+1);
     return relations;
    }finally{await a.query('ROLLBACK').catch(()=>{});await waiting.catch(()=>{});await b.query('ROLLBACK').catch(()=>{});}
   }
@@ -229,6 +244,8 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   await a.query('BEGIN');const paid=await write(a,ids.branchA,ca,'deposit',20);expect(paid.success,JSON.stringify(paid)).toBe(true);await a.query('COMMIT');
   await a.query('BEGIN');const withdrawn=await write(a,ids.branchA,ca,'withdrawal',5);expect(withdrawn.success,JSON.stringify(withdrawn)).toBe(true);await a.query('COMMIT');
   expect(await revision(ids.branchA)).toBe(ra+2);
+  expect(paid.reference_number).toBeTruthy();expect(withdrawn.reference_number).toBeTruthy();
+  expect(paid.reference_number).not.toBe(withdrawn.reference_number);
   const rows=(await observer.query('SELECT transaction_type,amount::float8 amount FROM public.treasury_transactions WHERE id=ANY($1::uuid[]) ORDER BY transaction_type',[[paid.transaction_id,withdrawn.transaction_id]])).rows;
   expect(rows).toEqual([{transaction_type:'deposit',amount:20},{transaction_type:'withdrawal',amount:5}]);
   for(const id of [paid.transaction_id,withdrawn.transaction_id]){
