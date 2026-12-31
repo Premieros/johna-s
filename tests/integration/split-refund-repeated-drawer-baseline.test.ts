@@ -12,7 +12,7 @@ let enabled=false;
 try { enabled=process.env.GITHUB_ACTIONS==='true' && process.env.CI==='true' && ['localhost','127.0.0.1','[::1]'].includes(new URL(originalUrl).hostname); } catch { /* CI-only */ }
 type Result={success:boolean;error?:string;detail?:string;sale_id?:string;request_id?:string;status?:string;refunded_amount?:number;fully_refunded?:boolean;split_refund?:boolean};
 describe.skipIf(!enabled).each(['baseline','corrected'] as const)('actual repeated partial split refund drawer trace (%s)',(mode)=>{
- let control:pg.Client, client:pg.Client, observer:pg.Client, ids:RlsIds;
+ let control:pg.Client, client:pg.Client, observer:pg.Client, closer:pg.Client, ids:RlsIds;
  let created=false;
  const database='qa_partial_split_'+randomUUID().replace(/-/g,'');
  const product=randomUUID(),unit=randomUUID();
@@ -29,8 +29,17 @@ describe.skipIf(!enabled).each(['baseline','corrected'] as const)('actual repeat
   const migrate=(args:string[])=>execFileSync(process.execPath,['scripts/db/apply-migration.js',...args],{env:{...process.env,SUPABASE_DB_URL:dbUrl},encoding:'utf8',maxBuffer:20*1024*1024});
   migrate(['--file','supabase/ci/stub_auth.sql']);migrate(['--dir','supabase/migrations']);
   for(const path of ['supabase/ci/disable_subscription_guard.sql','supabase/ci/seed_raw_material_branch.sql','supabase/ci/permission_first_role_fixture.sql'])migrate(['--file',path]);
-  client=openDb(dbUrl);observer=openDb(dbUrl);await client.connect();await observer.connect();
+  client=openDb(dbUrl);observer=openDb(dbUrl);closer=openDb(dbUrl);await client.connect();await observer.connect();await closer.connect();
+  const metadata=()=>q(`SELECT p.oid::regprocedure::text signature,md5(pg_get_functiondef(p.oid)) definition_hash,md5(p.prosrc) body_hash,
+    p.proacl::text acl,pg_get_userbyid(p.proowner) owner_name,p.proconfig config,p.prosecdef secdef
+    FROM pg_proc p WHERE p.oid IN('public.process_refund(uuid,jsonb,text)'::regprocedure,'public._process_refund_single_core(uuid,jsonb,text)'::regprocedure,'public.close_shift(uuid,numeric,text)'::regprocedure)
+    ORDER BY p.oid::regprocedure::text`);
+  const before=await metadata();
   if(mode==='corrected') await observer.query(readFileSync(new URL('../../scripts/candidates/repeat-split-refund-drawer-INERT_NOT_FOR_PRODUCTION.sql',import.meta.url),'utf8'));
+  const after=await metadata();
+  const identity=(rows:Record<string,unknown>[])=>rows.map(p=>({signature:p.signature,acl:p.acl,owner_name:p.owner_name,config:p.config,secdef:p.secdef}));
+  expect(identity(after)).toEqual(identity(before));
+  console.info('QA_SPLIT_REFUND_METADATA',JSON.stringify({mode,before,after}));
   await observer.query('BEGIN');ids=await seedRlsFixture(observer);expect(await canImpersonate(observer)).toBe(true);
   await observer.query("UPDATE public.roles SET permissions=COALESCE(permissions,'[]'::jsonb)||'[\"sales.refund.create\"]'::jsonb WHERE role='cashier' AND NOT COALESCE(permissions,'[]'::jsonb)?'sales.refund.create'");
   await observer.query('UPDATE public.warehouses SET is_default=(id=$1::uuid) WHERE branch_id=$2',[ids.whA,ids.branchA]);
@@ -44,7 +53,7 @@ describe.skipIf(!enabled).each(['baseline','corrected'] as const)('actual repeat
   await observer.query('COMMIT');
  },180000);
  afterAll(async()=>{
-  for(const db of [client,observer])if(db){await db.query('ROLLBACK').catch(()=>{});await db.end().catch(()=>{});}
+  for(const db of [client,observer,closer])if(db){await db.query('ROLLBACK').catch(()=>{});await db.end().catch(()=>{});}
   if(control){if(created)await control.query('DROP DATABASE "'+database+'" WITH (FORCE)');await control.end();}
  },30000);
  it('two authorized committed one-unit returns retain tender/stock/journal evidence; corrected candidate preserves both drawer events',async()=>{
@@ -142,5 +151,127 @@ describe.skipIf(!enabled).each(['baseline','corrected'] as const)('actual repeat
   expect(firstLedger.length).toBeGreaterThan(originalLedger.length);
   expect(secondLedger.length).toBeGreaterThan(firstLedger.length);
   console.info('QA_SPLIT_REFUND_RESULT',JSON.stringify({mode,originalTenderTotal:60,refundedTenderTotal:40,refundJournalCount:secondJournals.length,drawerRefundTotal:secondDrawer.reduce((n,x)=>n+Number(x.amount),0),originalDrawerEventsRetained:mode==='corrected',expectedCashDelta:(await expected())-expectedBefore,stockFinal:await qty()}));
+ },30000);
+
+ // Separate canonical workflows; all remain in disposable synthetic schema.
+ const money=(n:unknown)=>Math.round(Number(n)*100);
+ async function activeShift(){return (await q<{id:string}>("SELECT id FROM public.shifts WHERE branch_id=$1 AND status='open'",[ids.branchA]))[0]?.id;}
+ async function paymentRows(id:string){return q<{id:string;payment_method:string;amount:string;refunded:string}>('SELECT id,payment_method,amount::text amount,refunded_amount::text refunded FROM public.sale_payments WHERE sale_id=$1 ORDER BY id',[id]);}
+ async function movements(id:string){return q<{id:string;payment_method:string;amount:string;shift_id:string}>("SELECT id,payment_method,amount::text amount,shift_id FROM public.shift_operations WHERE operation_type='refund' AND reference_type='refund' AND reference_id=$1 ORDER BY id",[id]);}
+ async function journalRows(number:string){return q<{id:string;cash:string;bank:string;net:string;hash:string}>(`SELECT j.id,sum(CASE WHEN l.account_id=$3 THEN l.credit ELSE 0 END)::text cash,
+  sum(CASE WHEN l.account_id=$4 THEN l.credit ELSE 0 END)::text bank,sum(l.debit-l.credit)::text net,
+  md5(to_jsonb(j)::text||jsonb_agg(to_jsonb(l) ORDER BY l.id)::text) hash
+ FROM public.journal_entries j JOIN public.journal_entry_lines l ON l.journal_entry_id=j.id
+ WHERE j.branch_id=$1 AND j.reference_type='refund' AND j.reference_number=$2 GROUP BY j.id ORDER BY j.id`,[ids.branchA,number,ids.coaCashA,ids.coaBankA]);}
+ async function newSale(name:string,discount:number,tax:number,payments:{payment_method:string;amount:number}[]){
+  const number='QA-'+name+'-'+randomUUID(),total=60-discount+tax;
+  const shift=await activeShift();expect(shift).toBeTruthy();
+  await client.query('BEGIN');
+  const r=await rpc(ids.users.cashier,`SELECT public.process_sale_split(p_invoice_number:=$1,p_branch_id:=$2,p_warehouse_id:=$3,p_customer_id:=NULL,p_salesperson_id:=$4,p_subtotal:=60,p_discount_amount:=$5,p_discount_type:='amount',p_tax_amount:=$6,p_bonus_amount:=0,p_total:=$7,p_payments:=$8::jsonb,p_status:='completed',p_items:=$9::jsonb,p_shift_id:=$10,p_order_type:='takeaway',p_table_id:=NULL,p_order_id:=NULL,p_guest_count:=NULL) r`,
+   [number,ids.branchA,ids.whA,ids.users.cashier,discount,tax,total,JSON.stringify(payments),JSON.stringify([{product_id:product,unit_name:'piece',quantity:3,unit_price:20,discount_amount:0,bonus_quantity:0,total:60}]),shift]);
+  expect(r,JSON.stringify(r)).toMatchObject({success:true});await client.query('COMMIT');
+  const id=r.sale_id!,item=(await q<{id:string}>('SELECT id FROM public.sale_items WHERE sale_id=$1',[id]))[0].id;
+  const recorded=(await q<{total:string;tax_amount:string;discount_amount:string}>('SELECT total::text,tax_amount::text,discount_amount::text FROM public.sales WHERE id=$1',[id]))[0];
+  expect(money(recorded.total)).toBe(money(total));expect(money(recorded.tax_amount)).toBe(money(tax));expect(money(recorded.discount_amount)).toBe(money(discount));
+  return {id,item,number,shift,total};
+ }
+ async function approvalFor(sale:{id:string;item:string;number:string},reason:string){
+   const items=[{sale_item_id:sale.item,quantity:1}];
+   const request=await rpc(ids.users.cashier,'SELECT public.request_manager_approval($1,$2,$3,$4::jsonb,$5) r',
+      ['refund','sale',sale.id,JSON.stringify({items,reason,refund_total:20,invoice_number:sale.number}),reason]);
+   expect(request,JSON.stringify(request)).toMatchObject({success:true});
+   const decision=await rpc(ids.users.branch_manager,'SELECT public.decide_manager_approval($1,true,$2) r',[request.request_id,'QA independently approved']);
+   expect(decision).toMatchObject({success:true,status:'approved'});return {items,requestId:request.request_id!};
+ }
+ async function submit(sale:{id:string},items:unknown,reason:string){
+   return rpc(ids.users.cashier,'SELECT public.process_refund($1,$2::jsonb,$3) r',[sale.id,JSON.stringify(items),reason]);
+ }
+ async function checkedRefund(sale:{id:string;item:string;number:string},reason:string,shiftless=false){
+  const before=await paymentRows(sale.id),oldMoves=await movements(sale.id),oldJournals=await journalRows(sale.number),stock=await qty();
+  await client.query('BEGIN');
+  const {items,requestId}=await approvalFor(sale,reason);const result=await submit(sale,items,reason);
+  expect(result,JSON.stringify(result)).toMatchObject({success:true,split_refund:true});await client.query('COMMIT');
+  const after=await paymentRows(sale.id),afterMoves=await movements(sale.id),afterJournals=await journalRows(sale.number);
+  const changes=after.map(row=>({method:row.payment_method,amount:money(row.refunded)-money(before.find(x=>x.id===row.id)!.refunded),cap:money(row.amount)}));
+  expect(changes.every(x=>x.amount>=0&&x.amount<=x.cap)).toBe(true);
+  const total=money(result.refunded_amount);expect(changes.reduce((n,x)=>n+x.amount,0)).toBe(total);
+  expect(after.map(x=>[x.id,x.amount])).toEqual(before.map(x=>[x.id,x.amount]));
+  const newJournal=afterJournals.filter(x=>!oldJournals.some(y=>y.id===x.id));expect(newJournal).toHaveLength(1);
+  expect(money(newJournal[0].net)).toBe(0);expect(money(newJournal[0].cash)).toBe(changes.filter(x=>x.method==='cash').reduce((n,x)=>n+x.amount,0));
+  expect(money(newJournal[0].bank)).toBe(changes.filter(x=>x.method!=='cash').reduce((n,x)=>n+x.amount,0));
+  for(const row of oldJournals)expect(afterJournals).toContainEqual(row);
+  if(shiftless){expect(afterMoves).toEqual(oldMoves);}
+  else {
+   const newMoves=afterMoves.filter(x=>!oldMoves.some(y=>y.id===x.id));
+   expect(newMoves.map(x=>[x.payment_method,money(x.amount)]).sort()).toEqual(changes.filter(x=>x.amount>0).map(x=>[x.method,x.amount]).sort());
+   if(mode==='corrected')for(const row of oldMoves)expect(afterMoves).toContainEqual(row);
+  }
+  expect(await qty()).toBe(stock+1);expect((await q('SELECT status FROM public.approval_requests WHERE id=$1',[requestId]))[0]).toMatchObject({status:'consumed'});
+  return {total,changes,result};
+ }
+ it('transfer and cent residual preserve original tender allocations; tax/header discount outcome is recorded without changing canonical allocation',async()=>{
+  // Three real original tender rows; actual canonical rounding order may depend
+  // on their IDs. Validate exact recorded per-tender deltas, GL and drawer.
+  const plain=await newSale('ROUNDING',0,0,[{payment_method:'cash',amount:13.01},{payment_method:'card',amount:19.98},{payment_method:'transfer',amount:27.01}]);
+  const first=await checkedRefund(plain,'QA rounding first'),second=await checkedRefund(plain,'QA rounding second'),third=await checkedRefund(plain,'QA rounding third');
+  expect(first.total+second.total+third.total).toBe(6000);expect(third.result.fully_refunded).toBe(true);
+  expect((await paymentRows(plain.id)).map(x=>money(x.amount)-money(x.refunded))).toEqual([0,0,0]);
+  const roundedDrawer=(await movements(plain.id)).reduce((n,x)=>n+money(x.amount),0);
+  expect(roundedDrawer).toBe(mode==='corrected'?6000:third.total);
+  // Canonical configured tax and legitimate explicit discount permission; this
+  // is a separate synthetic role setting, not an application permission change.
+  await observer.query("UPDATE public.roles SET permissions=COALESCE(permissions,'[]'::jsonb)||'[\"pos.discount\"]'::jsonb WHERE role='cashier' AND NOT COALESCE(permissions,'[]'::jsonb)?'pos.discount'");
+  await observer.query("UPDATE public.settings SET tax_enabled=true,tax_rate=14");
+  await observer.query("INSERT INTO public.branch_settings(branch_id,tax_enabled,tax_rate) VALUES($1,true,14) ON CONFLICT(branch_id) DO UPDATE SET tax_enabled=true,tax_rate=14",[ids.branchA]);
+  const taxed=await newSale('TAX-DISCOUNT',3,7.98,[{payment_method:'cash',amount:17.13},{payment_method:'card',amount:20.02},{payment_method:'transfer',amount:27.83}]);
+  const tx1=await checkedRefund(taxed,'QA taxable first'),tx2=await checkedRefund(taxed,'QA taxable second'),tx3=await checkedRefund(taxed,'QA taxable third');
+  const actual=tx1.total+tx2.total+tx3.total;
+  const residual=(await paymentRows(taxed.id)).reduce((n,x)=>n+money(x.amount)-money(x.refunded),0);
+  expect(actual+residual).toBe(money(taxed.total));expect(tx3.result.fully_refunded).toBe(true);
+  expect((await movements(taxed.id)).reduce((n,x)=>n+money(x.amount),0)).toBe(mode==='corrected'?actual:tx3.total);
+  console.info('QA_SPLIT_REFUND_VARIANTS',JSON.stringify({mode,rounding:{original:6000,drawer:roundedDrawer,allocations:[first.changes,second.changes,third.changes]},
+   taxed:{original:money(taxed.total),actual,residual,allocations:[tx1.changes,tx2.changes,tx3.changes]}}));
+  await observer.query('UPDATE public.settings SET tax_enabled=false,tax_rate=0');
+  await observer.query('UPDATE public.branch_settings SET tax_enabled=false,tax_rate=0 WHERE branch_id=$1',[ids.branchA]);
+ },30000);
+ it('legitimate post-close shiftless refund preserves saved old shift row and does not create a drawer movement',async()=>{
+   const sale=await newSale('SHIFTLESS',0,0,[{payment_method:'cash',amount:15},{payment_method:'card',amount:45}]);
+   // Existing shared policy fixture order exists only for RLS probes.
+   await observer.query("UPDATE public.orders SET status='completed',payment_status='paid' WHERE branch_id=$1 AND status IN('open','held')",[ids.branchA]);
+   const amount=Number((await q<{n:string}>('SELECT public._compute_shift_expected_cash($1)::text n',[sale.shift]))[0].n);
+   await client.query('BEGIN');const closed=await rpc(ids.users.cashier,'SELECT public.close_shift($1,$2,$3) r',[sale.shift,amount,'QA legitimate closed shift']);
+   expect(closed,JSON.stringify(closed)).toMatchObject({success:true});await client.query('COMMIT');expect(await activeShift()).toBeUndefined();
+   const saved=await q('SELECT to_jsonb(s) original FROM public.shifts s WHERE id=$1',[sale.shift]);
+   const result=await checkedRefund(sale,'QA actual unshifted refund',true);expect(result.total).toBe(2000);
+   expect(await q('SELECT to_jsonb(s) original FROM public.shifts s WHERE id=$1',[sale.shift])).toEqual(saved);
+   console.info('QA_SPLIT_REFUND_SHIFTLESS',JSON.stringify({mode,amount:result.total,drawerRows:(await movements(sale.id)).length,savedShiftUnchanged:true}));
+ },30000);
+ it.skipIf(mode==='baseline')('actual concurrent close consumes successful pending correction, and close-first refuses stale drawer event atomically',async()=>{
+   const open=async()=>{await client.query('BEGIN');const r=await rpc(ids.users.cashier,'SELECT public.open_shift($1,0,$2) r',[ids.branchA,'QA actual next shared shift']);expect(r,JSON.stringify(r)).toMatchObject({success:true});await client.query('COMMIT');};
+   const closeAs=async(shift:string,amount:number)=>{const r=await runAsPersist(closer,ids.users.cashier,'SELECT public.close_shift($1,$2,$3) r',[shift,amount,'QA actual concurrent close']);expect(r.error).toBeUndefined();return r.rows[0].r as Result;};
+   const pid=async(db:pg.Client)=>Number((await db.query('SELECT pg_backend_pid() n')).rows[0].n);
+   const waitForLock=async(id:number)=>{
+    for(let i=0;i<80;i++){const row=(await q<{w:string}>("SELECT wait_event_type w FROM pg_stat_activity WHERE pid=$1",[id]))[0];if(row?.w==='Lock')return true;await new Promise(r=>setTimeout(r,25));}
+    return false;
+   };
+   await open();const first=await newSale('REFUND-WINS',0,0,[{payment_method:'cash',amount:15},{payment_method:'card',amount:45}]);
+   await client.query('BEGIN');const approved=await approvalFor(first,'QA refund first lock');const pending=await submit(first,approved.items,'QA refund first lock');expect(pending).toMatchObject({success:true});
+   const expected=Number((await client.query('SELECT public._compute_shift_expected_cash($1)::text n',[first.shift])).rows[0].n);
+   const closePid=await pid(closer);await closer.query('BEGIN');await closer.query("SET LOCAL lock_timeout='10s'");const waitingClose=closeAs(first.shift!,expected);
+   const closeWait=await waitForLock(closePid);await client.query('COMMIT');const finishedClose=await waitingClose;expect(closeWait).toBe(true);
+   expect(finishedClose,JSON.stringify(finishedClose)).toMatchObject({success:true});await closer.query('COMMIT');
+   expect((await q('SELECT status,expected_amount::float8 expected FROM public.shifts WHERE id=$1',[first.shift]))[0]).toMatchObject({status:'closed',expected});
+   expect((await movements(first.id)).reduce((n,x)=>n+money(x.amount),0)).toBe(2000);
+   await open();const second=await newSale('CLOSE-WINS',0,0,[{payment_method:'cash',amount:15},{payment_method:'card',amount:45}]);
+   await client.query('BEGIN');const prepared=await approvalFor(second,'QA close first lock');await client.query('COMMIT');
+   const before=await paymentRows(second.id),beforeStock=await qty(),beforeJournals=await journalRows(second.number);
+   const count=Number((await q<{n:string}>('SELECT public._compute_shift_expected_cash($1)::text n',[second.shift]))[0].n);
+   await closer.query('BEGIN');const closeFirst=await closeAs(second.shift!,count);expect(closeFirst,JSON.stringify(closeFirst)).toMatchObject({success:true});
+   const refundPid=await pid(client);await client.query('BEGIN');await client.query("SET LOCAL lock_timeout='10s'");const waitingRefund=submit(second,prepared.items,'QA close first lock');
+   const refundWait=await waitForLock(refundPid);await closer.query('COMMIT');const refused=await waitingRefund;expect(refundWait).toBe(true);
+   expect(refused).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(refused.detail).toContain('SPLIT_REFUND_DRAWER_IDENTITY_UNVERIFIED');
+   expect((await client.query('SELECT status FROM public.approval_requests WHERE id=$1',[prepared.requestId])).rows).toEqual([{status:'approved'}]);await client.query('ROLLBACK');
+   expect(await paymentRows(second.id)).toEqual(before);expect(await qty()).toBe(beforeStock);expect(await journalRows(second.number)).toEqual(beforeJournals);expect(await movements(second.id)).toEqual([]);
+   console.info('QA_SPLIT_REFUND_CONCURRENT_CLOSE',JSON.stringify({refundWins:closeWait,closeWins:refundWait,closedExpected:expected,refusedAtomically:true}));
  },30000);
 });
