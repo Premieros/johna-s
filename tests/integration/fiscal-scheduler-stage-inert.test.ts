@@ -511,6 +511,68 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   }
   expect((await observer.query('SELECT id,report_snapshot,closed_at FROM public.daily_closes WHERE branch_id=$1 ORDER BY business_date,id',[branch])).rows).toEqual(oldReports);
 
+  // Only the first, complete split refund has an unambiguous original tender allocation.
+  const splitSale=directSplit.sale_id!,splitItem=await getItem(splitSale);
+  const priorSplitSource=(await observer.query('SELECT * FROM private.fiscal_split_sale_source WHERE sale_id=$1',[splitSale])).rows;
+  const oldSplitSale=inactiveSplit.sale_id!,oldSplitItem=await getItem(oldSplitSale),refundSplitReason='QA staged complete split refund';
+  async function refundSplit(db:pg.Client,id=splitSale,line=splitItem,quantity=1){
+   const r=await runAsPersist(db,ids.users.cashier_b,'SELECT public.process_refund($1,$2::jsonb,$3) r',[id,JSON.stringify([{sale_item_id:line,quantity}]),refundSplitReason]);
+   expect(r.error).toBeUndefined();return r.rows[0].r as RefundResult;
+  }
+  async function noContext(db:pg.Client){expect((await db.query('SELECT sale_id FROM private.fiscal_split_refund_context')).rows).toHaveLength(0);}
+  expect((await observer.query<{ready:boolean}>('SELECT private.fiscal_split_refund_stage_ready($1) ready',[org[branch]])).rows[0].ready).toBe(false);
+  await a.query('BEGIN');const disabledRefund=await refundSplit(a);expect(disabledRefund).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(disabledRefund.detail).toContain('FISCAL_REFUND_SCOPE_UNSUPPORTED');await a.query('ROLLBACK');
+  await observer.query("CREATE OR REPLACE FUNCTION private.fiscal_split_refund_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
+  await a.query('BEGIN');const missingSplit=await refundSplit(a,oldSplitSale,oldSplitItem);expect(missingSplit).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(missingSplit.detail).toContain('FISCAL_SPLIT_REFUND_SOURCE_UNKNOWN');await a.query('ROLLBACK');
+  await a.query('BEGIN');await a.query('UPDATE private.fiscal_period_registry SET sealed_through=$2 WHERE branch_id=$1',[branch,date]);
+  const sealedRefund=await refundSplit(a);expect(sealedRefund).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(sealedRefund.detail).toContain('FISCAL_PERIOD_SEALED');await a.query('ROLLBACK');
+  await a.query('BEGIN');await a.query('DELETE FROM public.business_day_state WHERE branch_id=$1',[branch]);
+  const unknownRefund=await refundSplit(a);expect(unknownRefund).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(unknownRefund.detail).toContain('FISCAL_EFFECTIVE_DATE_UNKNOWN');await a.query('ROLLBACK');
+  await a.query('BEGIN');const partialRefund=await refundSplit(a,splitSale,splitItem,0.5);expect(partialRefund).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(partialRefund.detail).toContain('FISCAL_SPLIT_REFUND_SCOPE_UNSUPPORTED');await a.query('ROLLBACK');
+  await a.query('BEGIN');expect(await refundSplit(a)).toMatchObject({success:false,error:'APPROVAL_REQUIRED'});await noContext(a);await a.query('ROLLBACK');
+  expect(await qty()).toBe(5);expect(await revision(branch)).toBe(rb+5);
+  const splitInv=(await observer.query<{invoice_number:string}>('SELECT invoice_number FROM public.sales WHERE id=$1',[splitSale])).rows[0].invoice_number;
+  await a.query('BEGIN');const splitRequest=await runAsPersist(a,ids.users.cashier_b,'SELECT public.request_manager_approval($1,$2,$3,$4::jsonb,$5) r',
+   ['refund','sale',splitSale,JSON.stringify({items:[{sale_item_id:splitItem,quantity:1}],reason:refundSplitReason,refund_total:20,invoice_number:splitInv}),refundSplitReason]);
+  expect(splitRequest.error).toBeUndefined();expect(splitRequest.rows[0].r).toMatchObject({success:true});
+  const splitApproval=(splitRequest.rows[0].r as {request_id:string}).request_id;
+  const splitDecision=await runAsPersist(a,ids.users.super_admin,'SELECT public.decide_manager_approval($1,true,$2) r',[splitApproval,'QA independent split approval']);
+  expect(splitDecision.error).toBeUndefined();expect(splitDecision.rows[0].r).toMatchObject({success:true,status:'approved'});await a.query('COMMIT');
+  await a.query('BEGIN');
+  await a.query(`CREATE FUNCTION private.qa_split_refund_touch_failure() RETURNS trigger LANGUAGE plpgsql AS $q$
+    BEGIN RAISE EXCEPTION 'QA_SPLIT_REFUND_TOUCH_FAILED'; END;$q$;
+    CREATE TRIGGER qa_split_refund_touch_failure BEFORE UPDATE ON private.fiscal_period_registry FOR EACH ROW EXECUTE FUNCTION private.qa_split_refund_touch_failure();`);
+  const splitFault=await refundSplit(a);expect(splitFault).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(splitFault.detail).toContain('QA_SPLIT_REFUND_TOUCH_FAILED');
+  expect((await a.query('SELECT status FROM public.approval_requests WHERE id=$1',[splitApproval])).rows[0].status).toBe('approved');
+  expect((await a.query('SELECT refunded_quantity::float8 qty FROM public.sale_items WHERE id=$1',[splitItem])).rows[0].qty).toBe(0);
+  expect((await a.query('SELECT refunded_amount::float8 amount FROM public.sale_payments WHERE sale_id=$1 ORDER BY payment_method',[splitSale])).rows).toEqual([{amount:0},{amount:0}]);
+  await noContext(a);expect((await a.query("SELECT id FROM public.journal_entries WHERE branch_id=$1 AND reference_type='refund' AND reference_number=$2",[branch,splitInv])).rows).toHaveLength(0);
+  await a.query('ROLLBACK');expect(await qty()).toBe(5);expect(await revision(branch)).toBe(rb+5);
+  await a.query('BEGIN');const pendingSplitRefund=await refundSplit(a);expect(pendingSplitRefund,JSON.stringify(pendingSplitRefund)).toMatchObject({success:true,refunded_amount:20,fully_refunded:true,split_refund:true});
+  await observer.query('BEGIN');try{expect((await observer.query('SELECT branch_id FROM private.fiscal_period_registry WHERE branch_id=$1 FOR UPDATE NOWAIT',[ids.branchA])).rows).toHaveLength(1);}finally{await observer.query('ROLLBACK');}
+  await a.query('ROLLBACK');expect(await qty()).toBe(5);expect(await revision(branch)).toBe(rb+5);
+  expect((await observer.query('SELECT status FROM public.approval_requests WHERE id=$1',[splitApproval])).rows[0].status).toBe('approved');
+  expect((await observer.query('SELECT sale_id FROM private.fiscal_split_refund_source WHERE sale_id=$1',[splitSale])).rows).toHaveLength(0);
+  await a.query('BEGIN');const committedSplitRefund=await refundSplit(a);expect(committedSplitRefund,JSON.stringify(committedSplitRefund)).toMatchObject({success:true,refunded_amount:20,fully_refunded:true,split_refund:true});await a.query('COMMIT');
+  expect(await qty()).toBe(6);expect(await revision(branch)).toBe(rb+6);expect(await revision(ids.branchA)).toBe(ra);
+  expect((await observer.query('SELECT status FROM public.approval_requests WHERE id=$1',[splitApproval])).rows[0].status).toBe('consumed');
+  expect((await observer.query('SELECT status,refunded_amount::float8 amount FROM public.sales WHERE id=$1',[splitSale])).rows).toEqual([{status:'returned',amount:20}]);
+  const expectedRefundTender=[{payment_method:'card',amount:15},{payment_method:'cash',amount:5}];
+  expect((await observer.query('SELECT payment_method,refunded_amount::float8 amount FROM public.sale_payments WHERE sale_id=$1 ORDER BY payment_method',[splitSale])).rows).toEqual(expectedRefundTender);
+  expect((await observer.query("SELECT payment_method,amount::float8 amount FROM public.shift_operations WHERE reference_type='refund' AND reference_id=$1 AND shift_id=$2 ORDER BY payment_method",[splitSale,shift])).rows).toEqual(expectedRefundTender);
+  const reversal=(await observer.query<{id:string;debit:number;credit:number;cash:number;bank:number}>(`SELECT j.id,sum(l.debit)::float8 debit,sum(l.credit)::float8 credit,
+    sum(CASE WHEN l.account_id=$3 THEN l.credit ELSE 0 END)::float8 cash,
+    sum(CASE WHEN l.account_id=$4 THEN l.credit ELSE 0 END)::float8 bank
+    FROM public.journal_entries j JOIN public.journal_entry_lines l ON l.journal_entry_id=j.id
+    WHERE j.branch_id=$1 AND j.reference_type='refund' AND j.reference_number=$2 GROUP BY j.id`,[branch,splitInv,ids.coaCashB,ids.coaBankB])).rows;
+  expect(reversal).toHaveLength(1);expect(reversal[0]).toMatchObject({cash:5,bank:15});expect(reversal[0].debit).toBe(reversal[0].credit);
+  expect((await observer.query('SELECT branch_id,shift_id,effective_date::text effective_date,refund_journal_id,tender_snapshot FROM private.fiscal_split_refund_source WHERE sale_id=$1',[splitSale])).rows).toEqual([{branch_id:branch,shift_id:shift,effective_date:date,refund_journal_id:reversal[0].id,tender_snapshot:priorSplitSource[0].tender_snapshot}]);
+  await noContext(observer);
+  await a.query('BEGIN');expect(await refundSplit(a)).toMatchObject({success:false,error:'ALREADY_RETURNED'});await noContext(a);await a.query('ROLLBACK');
+  expect(await qty()).toBe(6);expect(await revision(branch)).toBe(rb+6);
+  expect((await observer.query('SELECT * FROM private.fiscal_split_sale_source WHERE sale_id=$1',[splitSale])).rows).toEqual(priorSplitSource);
+  expect((await observer.query('SELECT id,report_snapshot,closed_at FROM public.daily_closes WHERE branch_id=$1 ORDER BY business_date,id',[branch])).rows).toEqual(oldReports);
+
 
  },30000);
  it('catalogue exact installed workflow candidates and trigger bindings for remaining integration review',async()=>{
