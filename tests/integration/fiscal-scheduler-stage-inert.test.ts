@@ -692,6 +692,81 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   expect((await observer.query('SELECT to_jsonb(s) record FROM public.shifts s WHERE id=$1',[shift])).rows).toEqual(originalShift);
   expect((await observer.query('SELECT id,report_snapshot,closed_at FROM public.daily_closes WHERE branch_id=$1 ORDER BY business_date,id',[branch])).rows).toEqual(oldReports);
 
+  // Counted close binds only to the immutable opening just committed, never
+  // to prior or spanning shifts. Real canonical tender operations exercise
+  // the original cash-only expected-drawer calculation.
+  const newShift=committedOpen.shift_id!;
+  const initialOpeningProof=(await observer.query('SELECT * FROM private.fiscal_shift_open_source WHERE shift_id=$1',[newShift])).rows;
+  async function newShiftSale(db:pg.Client,splitPayment=false){
+   const tenderArg=splitPayment?"p_payments := $6::jsonb":"p_paid_amount := $6::numeric,p_payment_method := 'cash'";
+   const fn=splitPayment?'process_sale_split':'process_sale';
+   const r=await runAsPersist(db,ids.users.cashier_b,`SELECT public.${fn}(
+    p_invoice_number := $1,p_branch_id := $2,p_warehouse_id := $3,p_customer_id := NULL,p_salesperson_id := NULL,
+    p_subtotal := 20,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 20,${tenderArg},
+    p_status := 'completed',p_items := $4::jsonb,p_shift_id := $5,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) r`,
+    ['QA-NEW-SHIFT-'+randomUUID(),branch,ids.whB,items,newShift,splitPayment?tender:20]);
+   expect(r.error).toBeUndefined();expect(r.rows[0].r,JSON.stringify(r.rows[0].r)).toMatchObject({success:true});return r.rows[0].r as SaleResult;
+  }
+  await a.query('BEGIN');await newShiftSale(a);await newShiftSale(a,true);await a.query('COMMIT');
+  expect(await qty()).toBe(4);expect(await revision(branch)).toBe(rb+10);
+  const expectedCash=Number((await observer.query<{n:string}>('SELECT public._compute_shift_expected_cash($1)::text n',[newShift])).rows[0].n);
+  expect(expectedCash).toBe(25);const counted=27;
+  const priorNewState=(await observer.query('SELECT to_jsonb(s) record FROM public.shifts s WHERE id=$1',[newShift])).rows;
+  const priorNewOps=(await observer.query('SELECT to_jsonb(so) record FROM public.shift_operations so WHERE shift_id=$1 ORDER BY id',[newShift])).rows;
+  async function closeCount(db:pg.Client,target=newShift,amount:number|null=counted,actor=ids.users.cashier_b){
+   const r=await runAsPersist(db,actor,"SELECT public.close_shift($1,$2,'QA verified counted close') r",[target,amount]);
+   expect(r.error).toBeUndefined();return r.rows[0].r as RefundResult;
+  }
+  async function currentShiftUnchanged(){
+   expect((await observer.query('SELECT to_jsonb(s) record FROM public.shifts s WHERE id=$1',[newShift])).rows).toEqual(priorNewState);
+   expect((await observer.query('SELECT to_jsonb(so) record FROM public.shift_operations so WHERE shift_id=$1 ORDER BY id',[newShift])).rows).toEqual(priorNewOps);
+   expect((await observer.query('SELECT shift_id FROM private.fiscal_shift_close_source WHERE shift_id=$1',[newShift])).rows).toHaveLength(0);
+   expect(await revision(branch)).toBe(rb+10);
+  }
+  expect((await observer.query<{ready:boolean}>('SELECT private.fiscal_shift_close_stage_ready($1) ready',[org[branch]])).rows[0].ready).toBe(false);
+  // Disabled close remains ordinary actual canonical behavior in a rolled-back fixture.
+  await a.query('BEGIN');expect(await closeCount(a)).toMatchObject({success:true,expected:25,actual:27,difference:2});await a.query('ROLLBACK');await currentShiftUnchanged();
+  await observer.query("CREATE OR REPLACE FUNCTION private.fiscal_shift_close_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
+  await a.query('BEGIN');expect(await closeCount(a,shift,0)).toMatchObject({success:false,error:'SHIFT_CLOSED'});await a.query('ROLLBACK');
+  // An actual prior-style open without staged provenance cannot be attributed;
+  // the disposable transaction uses the other branch and rolls back entirely.
+  await a.query('BEGIN');
+  await a.query("CREATE OR REPLACE FUNCTION private.fiscal_shift_open_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT false $qa$");
+  const unknownShift=await runAsPersist(a,ids.users.cashier,"SELECT public.open_shift($1,0,'QA unstaged opening') r",[ids.branchA]);
+  expect(unknownShift.error).toBeUndefined();expect(unknownShift.rows[0].r).toMatchObject({success:true,already_open:false});
+  const unknownShiftId=(unknownShift.rows[0].r as OpenResult).shift_id!;
+  const noOpening=await closeCount(a,unknownShiftId,0,ids.users.cashier);expect(noOpening).toMatchObject({success:false,error:'UNKNOWN_ERROR'});expect(noOpening.detail).toContain('FISCAL_SHIFT_OPEN_SOURCE_UNKNOWN');
+  await a.query('ROLLBACK');expect(await revision(ids.branchA)).toBe(ra);
+  await a.query('BEGIN');await a.query('UPDATE private.fiscal_period_registry SET sealed_through=$2 WHERE branch_id=$1',[branch,date]);
+  const sealedClose=await closeCount(a);expect(sealedClose).toMatchObject({success:false,error:'UNKNOWN_ERROR'});expect(sealedClose.detail).toContain('FISCAL_PERIOD_SEALED');await a.query('ROLLBACK');
+  await a.query('BEGIN');await a.query('DELETE FROM public.business_day_state WHERE branch_id=$1',[branch]);
+  const unresolvedClose=await closeCount(a);expect(unresolvedClose).toMatchObject({success:false,error:'UNKNOWN_ERROR'});expect(unresolvedClose.detail).toContain('FISCAL_EFFECTIVE_DATE_UNKNOWN');await a.query('ROLLBACK');
+  await a.query('BEGIN');const missingCount=await closeCount(a,newShift,null);expect(missingCount).toMatchObject({success:false,error:'UNKNOWN_ERROR'});expect(missingCount.detail).toContain('FISCAL_SHIFT_COUNT_REQUIRED');await a.query('ROLLBACK');
+  await a.query('BEGIN');const unresolvedOrder=await runAsPersist(a,ids.users.cashier_b,"SELECT public.create_order($1,'takeaway',NULL,NULL,NULL,NULL,$2::jsonb,20,0,'amount',0,20,$3) r",[branch,items,ids.users.cashier_b]);
+  expect(unresolvedOrder.error).toBeUndefined();expect(unresolvedOrder.rows[0].r,JSON.stringify(unresolvedOrder.rows[0].r)).toMatchObject({success:true});
+  expect(await closeCount(a)).toMatchObject({success:false,error:'OPEN_ORDERS_BLOCK_SHIFT_CLOSE'});await a.query('ROLLBACK');await currentShiftUnchanged();
+  await a.query('BEGIN');await a.query(`CREATE FUNCTION private.qa_counted_close_fault() RETURNS trigger LANGUAGE plpgsql AS $q$
+    BEGIN RAISE EXCEPTION 'QA_COUNTED_CLOSE_TOUCH_FAILED'; END;$q$;
+    CREATE TRIGGER qa_counted_close_fault BEFORE UPDATE ON private.fiscal_period_registry FOR EACH ROW EXECUTE FUNCTION private.qa_counted_close_fault();`);
+  const countedFault=await closeCount(a);expect(countedFault).toMatchObject({success:false,error:'UNKNOWN_ERROR'});expect(countedFault.detail).toContain('QA_COUNTED_CLOSE_TOUCH_FAILED');
+  expect((await a.query('SELECT to_jsonb(s) record FROM public.shifts s WHERE id=$1',[newShift])).rows).toEqual(priorNewState);
+  expect((await a.query('SELECT shift_id FROM private.fiscal_shift_close_source WHERE shift_id=$1',[newShift])).rows).toHaveLength(0);
+  await a.query('ROLLBACK');await currentShiftUnchanged();
+  await a.query('BEGIN');const pendingCount=await closeCount(a);expect(pendingCount,JSON.stringify(pendingCount)).toMatchObject({success:true,expected:25,actual:27,difference:2});
+  await observer.query('BEGIN');try{expect((await observer.query('SELECT branch_id FROM private.fiscal_period_registry WHERE branch_id=$1 FOR UPDATE NOWAIT',[ids.branchA])).rows).toHaveLength(1);}finally{await observer.query('ROLLBACK');}
+  await a.query('ROLLBACK');await currentShiftUnchanged();
+  await a.query('BEGIN');const committedCount=await closeCount(a);expect(committedCount,JSON.stringify(committedCount)).toMatchObject({success:true,expected:25,actual:27,difference:2});await a.query('COMMIT');
+  const savedCount=(await observer.query('SELECT id,opened_at,closed_at,status,expected_amount::float8 expected,actual_amount::float8 actual,difference::float8 difference FROM public.shifts WHERE id=$1',[newShift])).rows;
+  expect(savedCount).toEqual([{id:newShift,opened_at:actualNew[0].opened_at,closed_at:expect.any(Date),status:'closed',expected:25,actual:27,difference:2}]);
+  const closeProof=(await observer.query('SELECT shift_id,branch_id,effective_date::text effective_date,opened_at,closed_at,opening_operation_id,closed_by,expected_amount::float8 expected,actual_amount::float8 actual,difference::float8 difference FROM private.fiscal_shift_close_source WHERE shift_id=$1',[newShift])).rows;
+  expect(closeProof).toEqual([{shift_id:newShift,branch_id:branch,effective_date:date,opened_at:savedCount[0].opened_at,closed_at:savedCount[0].closed_at,opening_operation_id:actualOpening[0].id,closed_by:ids.users.cashier_b,expected:25,actual:27,difference:2}]);
+  expect(await revision(branch)).toBe(rb+11);expect(await revision(ids.branchA)).toBe(ra);expect(await qty()).toBe(4);
+  await a.query('BEGIN');expect(await closeCount(a)).toMatchObject({success:false,error:'SHIFT_CLOSED'});await a.query('ROLLBACK');
+  expect(await revision(branch)).toBe(rb+11);expect((await observer.query('SELECT to_jsonb(so) record FROM public.shift_operations so WHERE shift_id=$1 ORDER BY id',[newShift])).rows).toEqual(priorNewOps);
+  expect((await observer.query('SELECT * FROM private.fiscal_shift_open_source WHERE shift_id=$1',[newShift])).rows).toEqual(initialOpeningProof);
+  expect((await observer.query('SELECT to_jsonb(s) record FROM public.shifts s WHERE id=$1',[shift])).rows).toEqual(originalShift);
+  expect((await observer.query('SELECT id,report_snapshot,closed_at FROM public.daily_closes WHERE branch_id=$1 ORDER BY business_date,id',[branch])).rows).toEqual(oldReports);
+
 
  },30000);
  it('catalogue exact installed workflow candidates and trigger bindings for remaining integration review',async()=>{
