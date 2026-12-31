@@ -9,15 +9,17 @@ import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import type pg from 'pg';
 import {getDbUrl,openDb} from './db';
 import {canImpersonate,runAsPersist,seedRlsFixture,type RlsIds} from './rls';
+import {attachRawComponentToUnit} from './componentTestFixtures';
 const originalUrl=getDbUrl();
 let enabled=false;
 try{enabled=process.env.GITHUB_ACTIONS==='true'&&process.env.CI==='true'&&['localhost','127.0.0.1','[::1]'].includes(new URL(originalUrl).hostname);}catch{/* disposable service only */}
 type State={revision:string;sealed_through:string|null};
-type Result={success?:boolean;error?:string;expense_id?:string;transaction_id?:string};
+type Result={success?:boolean;error?:string;expense_id?:string;transaction_id?:string;sale_id?:string;stock_count_id?:string;idempotent_replay?:boolean;items_applied?:number};
 describe.skipIf(!enabled)('fiscal common committed fence: canonical family proof in owned synthetic database',()=>{
  let control:pg.Client,a:pg.Client,b:pg.Client,observer:pg.Client,ids:RlsIds;
  const database='qa_fiscal_'+randomUUID().replace(/-/g,'');
  let created=false,cashA='',cashB='',expenseAccount='',day='',end='',oldClose='';
+ const saleProduct=randomUUID(),saleUnit=randomUUID(),countProduct=randomUUID();
  const permissions=['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage'];
  async function state(db:pg.Client,branch:string,lock=false):Promise<State>{
   return (await db.query<State>('SELECT revision::text,sealed_through::text FROM private.qa_fiscal_scope WHERE branch_id=$1'+(lock?' FOR UPDATE':''),[branch])).rows[0];
@@ -52,6 +54,37 @@ describe.skipIf(!enabled)('fiscal common committed fence: canonical family proof
   expect(r.error).toBeUndefined();const result=r.rows[0].result as Result&{already_posted?:boolean};
   if(result.success&&!result.already_posted)await db.query('UPDATE private.qa_fiscal_scope SET revision=revision+1 WHERE branch_id=$1',[ids.branchA]);
   return result;
+ }
+ async function sale(db:pg.Client,effectiveDate:string,key:string,invoice:string){
+  const current=await state(db,ids.branchA,true);
+  if(current.sealed_through&&effectiveDate<=current.sealed_through)return {success:false,error:'QA_SEALED_PERIOD'} as Result;
+  const items=JSON.stringify([{product_id:saleProduct,unit_name:'piece',quantity:1,unit_price:20,discount_amount:0,bonus_quantity:0,total:20}]);
+  const r=await runAsPersist(db,ids.users.cashier,`SELECT public.process_sale_idempotent(
+    p_client_operation_key := $1,p_invoice_number := $2,p_branch_id := $3,p_warehouse_id := $4,
+    p_customer_id := NULL,p_salesperson_id := NULL,p_subtotal := 20,p_discount_amount := 0,
+    p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 20,
+    p_paid_amount := 20,p_payment_method := 'cash',p_status := 'completed',p_items := $5::jsonb,p_shift_id := $6,
+    p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) result`,
+    [key,invoice,ids.branchA,ids.whA,items,ids.shiftA]);
+  expect(r.error).toBeUndefined();const result=r.rows[0].result as Result;
+  if(result.success&&!result.idempotent_replay)await db.query('UPDATE private.qa_fiscal_scope SET revision=revision+1 WHERE branch_id=$1',[ids.branchA]);
+  return result;
+ }
+ async function countAction(db:pg.Client,effectiveDate:string,action:'create'|'submit'|'approve'|'apply',id?:string){
+  const current=await state(db,ids.branchA,true);
+  if(current.sealed_through&&effectiveDate<=current.sealed_through)return {success:false,error:'QA_SEALED_PERIOD'} as Result;
+  const r=action==='create'
+   ?await runAsPersist(db,ids.users.super_admin,"SELECT public.create_stock_count($1,$2,'cycle','QA committed count',$3::jsonb) result",[ids.branchA,ids.whA,JSON.stringify([{product_id:countProduct,counted_quantity:7,reason:'QA physical count'}])])
+   :await runAsPersist(db,ids.users.super_admin,`SELECT public.${action}_stock_count($1) result`,[id]);
+  expect(r.error).toBeUndefined();const result=r.rows[0].result as Result;
+  if(result.success)await db.query('UPDATE private.qa_fiscal_scope SET revision=revision+1 WHERE branch_id=$1',[ids.branchA]);
+  return result;
+ }
+ async function countQty(){
+  return Number((await observer.query<{q:string}>('SELECT quantity::text q FROM public.inventory WHERE product_id=$1 AND warehouse_id=$2',[countProduct,ids.whA])).rows[0].q);
+ }
+ async function saleQty(){
+  return Number((await observer.query<{q:string}>('SELECT COALESCE(sum(quantity),0)::text q FROM public.inventory_unit_batches WHERE unit_id=$1 AND branch_id=$2 AND warehouse_id=$3',[saleUnit,ids.branchA,ids.whA])).rows[0].q);
  }
  async function evidence(db:pg.Client){
   return (await db.query<{report:unknown}>('SELECT to_jsonb(c) report FROM public.daily_closes c WHERE id=$1',[oldClose])).rows[0].report;
@@ -93,6 +126,15 @@ describe.skipIf(!enabled)('fiscal common committed fence: canonical family proof
   const cash=async(branch:string)=>(await observer.query<{id:string}>("SELECT id FROM public.treasury_accounts WHERE branch_id=$1 AND scope='branch' AND kind='branch_cash' AND is_active ORDER BY is_primary DESC,created_at LIMIT 1",[branch])).rows[0].id;
   cashA=await cash(ids.branchA);cashB=await cash(ids.branchB);
   expenseAccount=(await observer.query<{id:string}>("SELECT id FROM public.chart_of_accounts WHERE branch_id=$1 AND account_type='expense' AND is_active LIMIT 1",[ids.branchA])).rows[0].id;
+  await observer.query('UPDATE public.warehouses SET is_default=(id=$1::uuid) WHERE branch_id=$2',[ids.whA,ids.branchA]);
+  await observer.query('INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active) VALUES($1,$2,$3,10,20,true),($4,$5,$3,5,10,true)',[saleProduct,'QA committed sale product',ids.branchA,countProduct,'QA committed count product']);
+  await observer.query("INSERT INTO public.inventory_units(id,code,name,unit_type,branch_id,cost_price,sale_price,is_active) VALUES($1,$2,'QA committed sale unit','ready',$3,10,20,true)",[saleUnit,'QA-COMMITTED-'+saleUnit,ids.branchA]);
+  await observer.query('INSERT INTO public.product_unit_links(product_id,unit_id,quantity) VALUES($1,$2,1)',[saleProduct,saleUnit]);
+  await observer.query('INSERT INTO public.inventory_unit_batches(unit_id,branch_id,warehouse_id,quantity,unit_cost) VALUES($1,$2,$3,10,10)',[saleUnit,ids.branchA,ids.whA]);
+  await attachRawComponentToUnit(observer,saleUnit,ids.branchA,ids.whA,10,10);
+  await observer.query('INSERT INTO public.inventory(product_id,warehouse_id,branch_id,quantity) VALUES($1,$2,$3,5)',[countProduct,ids.whA,ids.branchA]);
+  await observer.query("INSERT INTO public.inventory_batches(product_id,warehouse_id,branch_id,batch_number,quantity,unit_cost,source_type) VALUES($1,$2,$3,'QA-COMMITTED-COUNT',5,5,'opening')",[countProduct,ids.whA,ids.branchA]);
+  await observer.query('UPDATE public.settings SET tax_enabled=false,tax_rate=0');
   const dates=(await observer.query<{day:string;prior:string}>("SELECT (opened_at AT TIME ZONE 'Africa/Cairo')::date::text AS day,((opened_at AT TIME ZONE 'Africa/Cairo')::date-1)::text AS prior FROM public.shifts WHERE id=$1",[ids.shiftA])).rows[0];day=dates.day;end=dates.prior;
   oldClose=(await observer.query<{id:string}>(`INSERT INTO public.daily_closes(branch_id,business_date,status,closed_at,report_snapshot)
     VALUES($1,$2,'closed',now()-interval '1 day',jsonb_build_object('sentinel','QA original immutable previous day')) RETURNING id`,[ids.branchA,end])).rows[0].id;
@@ -140,5 +182,38 @@ describe.skipIf(!enabled)('fiscal common committed fence: canonical family proof
   expect(await evidence(observer)).toEqual(original);
   const seals=(await observer.query<{owner_id:string;source_close_id:string;opening_cash:string;evidence_ref:string}>('SELECT owner_id,source_close_id,opening_cash::text,evidence_ref FROM private.qa_fiscal_seals WHERE branch_id=$1',[ids.branchA])).rows;
   expect(seals).toEqual([{owner_id:ids.users.owner,source_close_id:oldClose,opening_cash:'100',evidence_ref:'QA synthetic owner count evidence'}]);
+ },30000);
+ it('new-period sale and actual count workflow share the same committed fence, without rewriting historical evidence',async()=>{
+  const original=await evidence(observer),before=(await state(observer,ids.branchA)).revision;
+  expect(await state(observer,ids.branchA)).toEqual({revision:'4',sealed_through:end});
+  expect(await countQty()).toBe(5);expect(await saleQty()).toBe(10);
+  const key=randomUUID(),invoice='QA-FISCAL-'+randomUUID();
+  await a.query('BEGIN');expect(await sale(a,end,key,invoice)).toMatchObject({success:false,error:'QA_SEALED_PERIOD'});
+  expect(await countAction(a,end,'create')).toMatchObject({success:false,error:'QA_SEALED_PERIOD'});await a.query('COMMIT');
+  expect((await state(observer,ids.branchA)).revision).toBe(before);
+  // These actual new-period workflow actions are separate readiness effects.
+  await a.query('BEGIN');const created=await countAction(a,day,'create');expect(created.success,JSON.stringify(created)).toBe(true);
+  const count=created.stock_count_id!;
+  expect((await countAction(a,day,'submit',count)).success).toBe(true);
+  expect((await countAction(a,day,'approve',count)).success).toBe(true);await a.query('COMMIT');
+  expect((await state(observer,ids.branchA)).revision).toBe('7');expect(await countQty()).toBe(5);
+  await a.query('BEGIN');const paid=await sale(a,day,key,invoice);expect(paid.success,JSON.stringify(paid)).toBe(true);
+  await b.query('BEGIN');await b.query("SET LOCAL lock_timeout='8s'");
+  const pid=(await b.query<{pid:number}>('SELECT pg_backend_pid() pid')).rows[0].pid;
+  const pending=countAction(b,day,'apply',count);
+  try{
+   await waitForBlock(pid);expect(await countQty()).toBe(5);expect(await saleQty()).toBe(10);
+   await a.query('COMMIT');const applied=await pending;expect(applied).toMatchObject({success:true,items_applied:1});await b.query('COMMIT');
+  }finally{await a.query('ROLLBACK').catch(()=>{});await pending.catch(()=>{});await b.query('ROLLBACK').catch(()=>{});}
+  expect((await state(observer,ids.branchA)).revision).toBe('9');
+  expect(await saleQty()).toBe(9);expect(await countQty()).toBe(7);
+  const journal=(await observer.query<{n:number;debit:number;credit:number}>(`SELECT count(DISTINCT j.id)::int n,COALESCE(sum(l.debit),0)::float8 debit,COALESCE(sum(l.credit),0)::float8 credit FROM public.journal_entries j JOIN public.journal_entry_lines l ON l.journal_entry_id=j.id WHERE j.reference_type='stock_count' AND j.reference_id=$1`,[count])).rows[0];
+  expect(journal).toEqual({n:1,debit:10,credit:10});
+  expect((await observer.query<{payment_method:string;amount:number}>('SELECT payment_method,amount::float8 amount FROM public.sale_payments WHERE sale_id=$1',[paid.sale_id])).rows).toEqual([{payment_method:'cash',amount:20}]);
+  await a.query('BEGIN');expect(await sale(a,day,key,invoice)).toMatchObject({success:true,idempotent_replay:true,sale_id:paid.sale_id});
+  expect(await countAction(a,day,'apply',count)).toMatchObject({success:false,error:'COUNT_NOT_APPROVED'});await a.query('COMMIT');
+  expect((await state(observer,ids.branchA)).revision).toBe('9');
+  expect((await state(observer,ids.branchB)).revision).toBe('1');
+  expect(await countQty()).toBe(7);expect(await saleQty()).toBe(9);expect(await evidence(observer)).toEqual(original);
  },30000);
 });
