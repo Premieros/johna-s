@@ -12,10 +12,10 @@ describe.skipIf(!local)('inert owner-only staged fiscal metadata seal, no financ
  let db:pg.Client,ids:RlsIds,available=false,org='',branch2='',periodEnd='',periodStart='';
  const closes:Record<string,string>={},packets:Record<string,unknown>={};
  const packet=(branch:string)=>Object.fromEntries(['cash','bank','card','receivables','payables','inventory','transfers','open_work','period_boundary'].map(domain=>[domain,{reference:'QA synthetic evidence '+branch+' '+domain}]));
- const evidence=(scope:string[])=>({period_kind:'month',period_start:periodStart,branches:Object.fromEntries(scope.map(b=>[b,packets[b]]))});
- async function proposal(revisions:Record<string,number>,scope:string[],request=randomUUID(),actor=ids.users.owner){
+ const evidence=(scope:string[],start=periodStart,kind='month')=>({period_kind:kind,period_start:start,branches:Object.fromEntries(scope.map(b=>[b,packets[b]]))});
+ async function proposal(revisions:Record<string,number>,scope:string[],request=randomUUID(),actor=ids.users.owner,start=periodStart,end=periodEnd,kind='month'){
   const id=randomUUID();
-  await db.query('INSERT INTO private.fiscal_close_proposal(id,organization_id,proposed_by,request_id,period_end,branch_revisions,evidence) VALUES($1,$2,$3,$4,$5,$6,$7)',[id,org,actor,request,periodEnd,revisions,evidence(scope)]);
+  await db.query('INSERT INTO private.fiscal_close_proposal(id,organization_id,proposed_by,request_id,period_end,branch_revisions,evidence) VALUES($1,$2,$3,$4,$5,$6,$7)',[id,org,actor,request,end,revisions,evidence(scope,start,kind)]);
   return {id,request};
  }
  async function confirm(actor:string,p:{id:string;request:string}):Promise<Result>{
@@ -35,9 +35,9 @@ describe.skipIf(!local)('inert owner-only staged fiscal metadata seal, no financ
   try{await expect(db.query(statement,args)).rejects.toThrow(match);}
   finally{await db.query('ROLLBACK TO SAVEPOINT stage_reject');await db.query('RELEASE SAVEPOINT stage_reject');}
  }
- async function verified(branch:string,revision:number){
+ async function verified(branch:string,revision:number,end=periodEnd,close=closes[branch]){
   await db.query(`INSERT INTO private.fiscal_verified_branch_packet(organization_id,branch_id,period_end,evidence_revision,daily_close_id,original_close_digest,packet)
-   SELECT $1,$2,$3,$4,c.id,md5(to_jsonb(c)::text),$6 FROM public.daily_closes c WHERE c.id=$5`,[org,branch,periodEnd,revision,closes[branch],packets[branch]]);
+   SELECT $1,$2,$3,$4,c.id,md5(to_jsonb(c)::text),$6 FROM public.daily_closes c WHERE c.id=$5`,[org,branch,end,revision,close,packets[branch]]);
  }
  beforeAll(async()=>{
   db=openDb(url!);await db.connect();await db.query('BEGIN');
@@ -45,12 +45,12 @@ describe.skipIf(!local)('inert owner-only staged fiscal metadata seal, no financ
   org=(await db.query<{organization_id:string}>('SELECT organization_id FROM public.branches WHERE id=$1',[ids.branchA])).rows[0].organization_id;
   branch2=(await db.query<{id:string}>("INSERT INTO public.branches(name,organization_id) VALUES('QA fiscal second active branch',$1) RETURNING id",[org])).rows[0].id;
   await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','branch_manager','super_admin')",[JSON.stringify(required)]);
-  const d=(await db.query<{last:string;first:string}>("SELECT (date_trunc('month',now() AT TIME ZONE 'Africa/Cairo')::date-1)::text last,(date_trunc('month',now() AT TIME ZONE 'Africa/Cairo')::date-interval '1 month')::date::text first")).rows[0];periodEnd=d.last;periodStart=d.first;
+  const d=(await db.query<{last:string;first:string}>("SELECT (date_trunc('year',now() AT TIME ZONE 'Africa/Cairo')::date-interval '1 year'+interval '1 month'-interval '1 day')::date::text last,(date_trunc('year',now() AT TIME ZONE 'Africa/Cairo')::date-interval '1 year')::date::text first")).rows[0];periodEnd=d.last;periodStart=d.first;
   for(const branch of [ids.branchA,branch2]){
    closes[branch]=(await db.query<{id:string}>(`INSERT INTO public.daily_closes(branch_id,business_date,status,closed_at,report_snapshot)
      VALUES($1,$2,'closed',now()-interval '1 day',jsonb_build_object('sentinel','QA original immutable close')) RETURNING id`,[branch,periodEnd])).rows[0].id;
    packets[branch]=packet(branch);
-   await db.query('INSERT INTO private.fiscal_period_registry(branch_id,organization_id,evidence_revision) VALUES($1,$2,0)',[branch,org]);
+   await db.query('INSERT INTO private.fiscal_period_registry(branch_id,organization_id,evidence_revision,first_period_start) VALUES($1,$2,0,$3)',[branch,org,periodStart]);
   }
  },30000);
  afterAll(async()=>{if(db){await db.query('ROLLBACK').catch(()=>{});await db.end();}});
@@ -95,6 +95,9 @@ describe.skipIf(!local)('inert owner-only staged fiscal metadata seal, no financ
    await db.query('UPDATE private.fiscal_period_registry SET evidence_revision=1 WHERE branch_id=$1',[ids.branchA]);
    expect(await confirm(ids.users.owner,stale)).toMatchObject({success:false,error:'FISCAL_STALE_PROPOSAL'});
    const current=await proposal({[ids.branchA]:1,[branch2]:0},[ids.branchA,branch2]);
+   await db.query('UPDATE private.fiscal_period_registry SET first_period_start=NULL WHERE branch_id=$1',[branch2]);
+   expect(await confirm(ids.users.owner,current)).toMatchObject({success:false,error:'FISCAL_OPENING_BOUNDARY_REQUIRED'});
+   await db.query('UPDATE private.fiscal_period_registry SET first_period_start=$2 WHERE branch_id=$1',[branch2,periodStart]);
    expect(await confirm(ids.users.owner,current)).toMatchObject({success:false,error:'FISCAL_VERIFIED_EVIDENCE_REQUIRED'});
    await verified(ids.branchA,1);expect(await confirm(ids.users.owner,current)).toMatchObject({success:false,error:'FISCAL_VERIFIED_EVIDENCE_REQUIRED'});
    await verified(branch2,0);
@@ -108,12 +111,48 @@ describe.skipIf(!local)('inert owner-only staged fiscal metadata seal, no financ
    const confirmed=await confirm(ids.users.owner,current);expect(confirmed).toMatchObject({success:true,replay:false});expect(await receipts()).toBe(1);
    expect((await registry()).every(r=>r.sealed_through===periodEnd)).toBe(true);
    expect(await confirm(ids.users.owner,current)).toMatchObject({success:true,replay:true,receipt_id:confirmed.receipt_id});
+   // Exact replay must revalidate current access and complete organization topology.
+   await db.query('DELETE FROM public.user_branch_access WHERE user_id=$1 AND branch_id=$2',[ids.users.owner,branch2]);
+   expect(await confirm(ids.users.owner,current)).toMatchObject({success:false,error:'FISCAL_SCOPE_UNKNOWN'});
+   await db.query('INSERT INTO public.user_branch_access(user_id,branch_id) VALUES($1,$2)',[ids.users.owner,branch2]);
+   await db.query('SAVEPOINT topology_change');
+   try{
+    const added=(await db.query<{id:string}>("INSERT INTO public.branches(name,organization_id) VALUES('QA topology addition',$1) RETURNING id",[org])).rows[0].id;
+    await db.query('INSERT INTO public.user_branch_access(user_id,branch_id) VALUES($1,$2)',[ids.users.owner,added]);
+    await db.query('INSERT INTO private.fiscal_period_registry(branch_id,organization_id,evidence_revision,first_period_start) VALUES($1,$2,0,$3)',[added,org,periodStart]);
+    expect(await confirm(ids.users.owner,current)).toMatchObject({success:false,error:'FISCAL_SCOPE_CHANGED'});
+   }finally{await db.query('ROLLBACK TO SAVEPOINT topology_change');await db.query('RELEASE SAVEPOINT topology_change');}
+   expect(await receipts()).toBe(1);
+   expect(await confirm(ids.users.owner,current)).toMatchObject({success:true,replay:true,receipt_id:confirmed.receipt_id});
    expect(await confirm(ids.users.owner,{id:current.id,request:randomUUID()})).toMatchObject({success:false,error:'FISCAL_PROPOSAL_UNKNOWN'});
    await rejects('DELETE FROM private.fiscal_period_receipt WHERE id=$1',[confirmed.receipt_id],/FISCAL_EVIDENCE_IMMUTABLE/);
    for(const branch of [ids.branchA,branch2]){
     await rejects('SELECT private.fiscal_assert_open_date($1,$2,$3)',[org,branch,periodEnd],/FISCAL_PERIOD_SEALED/);
     await db.query('SELECT private.fiscal_assert_open_date($1,$2,($3::date+1))',[org,branch,periodEnd]);
    }
+   expect(await snapshot()).toEqual(original);
+   const scope=[ids.branchA,branch2],revisions={[ids.branchA]:2,[branch2]:1};
+   const year=periodStart.slice(0,4);
+   const overlap=await proposal(revisions,scope);
+   expect(await confirm(ids.users.owner,overlap)).toMatchObject({success:false,error:'FISCAL_PERIOD_OVERLAP'});
+   const annual=await proposal(revisions,scope,randomUUID(),ids.users.owner,year+'-01-01',year+'-12-31','year');
+   expect(await confirm(ids.users.owner,annual)).toMatchObject({success:false,error:'FISCAL_ANNUAL_REVIEW_ONLY'});
+   const gap=await proposal(revisions,scope,randomUUID(),ids.users.owner,year+'-03-01',year+'-03-31');
+   expect(await confirm(ids.users.owner,gap)).toMatchObject({success:false,error:'FISCAL_PERIOD_GAP'});
+   expect(await receipts()).toBe(1);
+   // The immediately following month has its own original saved evidence and
+   // same owner attestations; no reopening of already sealed January.
+   const febEnd=(await db.query<{last:string}>("SELECT ($1::date+interval '2 months'-interval '1 day')::date::text last",[periodStart])).rows[0].last;
+   const next=await proposal(revisions,scope,randomUUID(),ids.users.owner,year+'-02-01',febEnd);
+   expect(await confirm(ids.users.owner,next)).toMatchObject({success:false,error:'FISCAL_VERIFIED_EVIDENCE_REQUIRED'});
+   for(const branch of scope){
+    const secondClose=(await db.query<{id:string}>(`INSERT INTO public.daily_closes(branch_id,business_date,status,closed_at,report_snapshot)
+      VALUES($1,$2,'closed',now()-interval '1 day',jsonb_build_object('sentinel','QA original next month close')) RETURNING id`,[branch,febEnd])).rows[0].id;
+    await verified(branch,revisions[branch],febEnd,secondClose);
+   }
+   expect(await confirm(ids.users.owner,next)).toMatchObject({success:true,replay:false});
+   expect(await receipts()).toBe(2);
+   expect((await registry()).every(r=>r.sealed_through===febEnd)).toBe(true);
    expect(await snapshot()).toEqual(original);
   }finally{await db.query('ROLLBACK TO SAVEPOINT synthetic_readiness');await db.query('RELEASE SAVEPOINT synthetic_readiness');}
   expect((await db.query<{ready:boolean}>('SELECT private.fiscal_stage_ready($1) ready',[org])).rows[0].ready).toBe(false);

@@ -90,13 +90,6 @@ BEGIN
  IF NOT FOUND OR p.proposed_by IS DISTINCT FROM auth.uid() OR p.request_id IS DISTINCT FROM p_request THEN
    RETURN jsonb_build_object('success',false,'error','FISCAL_PROPOSAL_UNKNOWN');
  END IF;
- SELECT * INTO prior FROM private.fiscal_period_receipt WHERE organization_id=p_org AND request_id=p_request;
- IF FOUND THEN
-   IF prior.proposal_id=p.id AND prior.confirmed_by=auth.uid() THEN
-     RETURN jsonb_build_object('success',true,'replay',true,'receipt_id',prior.id);
-   END IF;
-   RETURN jsonb_build_object('success',false,'error','FISCAL_REQUEST_CONFLICT');
- END IF;
  -- Conservative no-go for any inactive historical branch until its remaining
  -- obligations and complete evidence are explicitly supported by integration.
  IF EXISTS(SELECT 1 FROM public.branches WHERE organization_id=p_org AND is_active IS DISTINCT FROM true) THEN
@@ -108,7 +101,30 @@ BEGIN
  END IF;
  revisions:=private.fiscal_scope_revisions(p_org,scope);
  SELECT array_agg(id ORDER BY id) INTO current_scope FROM public.branches WHERE organization_id=p_org;
- IF revisions IS NULL OR revisions IS DISTINCT FROM p.branch_revisions OR scope IS DISTINCT FROM current_scope THEN
+ IF NOT private.fiscal_stage_owner(p_org) THEN
+   RETURN jsonb_build_object('success',false,'error','FISCAL_OWNER_REQUIRED');
+ END IF;
+ IF EXISTS(SELECT 1 FROM public.branches WHERE organization_id=p_org AND is_active IS DISTINCT FROM true)
+ OR EXISTS(SELECT 1 FROM unnest(scope) AS b(id) WHERE NOT public.user_may_access_branch(b.id)) THEN
+   RETURN jsonb_build_object('success',false,'error','FISCAL_SCOPE_UNKNOWN');
+ END IF;
+ IF revisions IS NULL OR scope IS DISTINCT FROM current_scope THEN
+   RETURN jsonb_build_object('success',false,'error','FISCAL_STALE_PROPOSAL');
+ END IF;
+ -- Even an exact idempotent receipt is visible only after current selected
+ -- organization authority, full branch grants and exact topology are revalidated.
+ SELECT * INTO prior FROM private.fiscal_period_receipt WHERE organization_id=p_org AND request_id=p_request;
+ IF FOUND THEN
+   IF prior.proposal_id IS DISTINCT FROM p.id OR prior.confirmed_by IS DISTINCT FROM auth.uid() THEN
+     RETURN jsonb_build_object('success',false,'error','FISCAL_REQUEST_CONFLICT');
+   END IF;
+   IF (SELECT array_agg(key::uuid ORDER BY key::uuid) FROM jsonb_object_keys(prior.branch_revisions) AS keys(key))
+      IS DISTINCT FROM scope THEN
+     RETURN jsonb_build_object('success',false,'error','FISCAL_SCOPE_CHANGED');
+   END IF;
+   RETURN jsonb_build_object('success',true,'replay',true,'receipt_id',prior.id);
+ END IF;
+ IF revisions IS DISTINCT FROM p.branch_revisions THEN
    RETURN jsonb_build_object('success',false,'error','FISCAL_STALE_PROPOSAL');
  END IF;
  kind:=p.evidence->>'period_kind';
@@ -125,9 +141,24 @@ BEGIN
   OR p.period_end>=(now() AT TIME ZONE 'Africa/Cairo')::date THEN
    RETURN jsonb_build_object('success',false,'error','FISCAL_PERIOD_UNKNOWN');
  END IF;
+ -- Annual consolidation over previously sealed months is a read-only review,
+ -- never a second opening/seal of the same historical movements.
+ IF kind='year' AND EXISTS(SELECT 1 FROM private.fiscal_period_registry r WHERE r.organization_id=p_org
+   AND r.branch_id=ANY(scope) AND r.sealed_through>=start_date) THEN
+   RETURN jsonb_build_object('success',false,'error','FISCAL_ANNUAL_REVIEW_ONLY');
+ END IF;
  IF EXISTS(SELECT 1 FROM private.fiscal_period_registry r WHERE r.organization_id=p_org
-   AND r.branch_id=ANY(scope) AND r.sealed_through IS NOT NULL AND r.sealed_through>=p.period_end) THEN
-   RETURN jsonb_build_object('success',false,'error','FISCAL_ALREADY_SEALED');
+   AND r.branch_id=ANY(scope) AND r.sealed_through>=start_date) THEN
+   RETURN jsonb_build_object('success',false,'error','FISCAL_PERIOD_OVERLAP');
+ END IF;
+ IF EXISTS(SELECT 1 FROM private.fiscal_period_registry r WHERE r.organization_id=p_org
+   AND r.branch_id=ANY(scope) AND r.sealed_through IS NULL
+   AND r.first_period_start IS DISTINCT FROM start_date) THEN
+   RETURN jsonb_build_object('success',false,'error','FISCAL_OPENING_BOUNDARY_REQUIRED');
+ END IF;
+ IF EXISTS(SELECT 1 FROM private.fiscal_period_registry r WHERE r.organization_id=p_org
+   AND r.branch_id=ANY(scope) AND r.sealed_through IS NOT NULL AND r.sealed_through+1<>start_date) THEN
+   RETURN jsonb_build_object('success',false,'error','FISCAL_PERIOD_GAP');
  END IF;
  -- Packet must be created by a future trusted, authoritative evidence materializer.
  -- No packet creation API or financial recomputation exists. Verify exact original

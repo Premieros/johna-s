@@ -7,6 +7,9 @@ CREATE TABLE private.fiscal_period_registry (
   branch_id uuid PRIMARY KEY REFERENCES public.branches(id),
   organization_id uuid NOT NULL REFERENCES public.organizations(id),
   sealed_through date,
+  -- An eventual trusted evidence process must establish the first complete
+  -- period boundary. Null deliberately blocks a first staged seal.
+  first_period_start date,
   evidence_revision bigint NOT NULL CHECK (evidence_revision >= 0)
 );
 ALTER TABLE private.fiscal_period_registry ENABLE ROW LEVEL SECURITY;
