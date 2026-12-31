@@ -162,7 +162,7 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   await observer.query('BEGIN');
   try{
    await observer.query('UPDATE public.business_day_state SET business_date=$2::date,started_at=private.business_day_fixed_cutoff($1,$2::date-1) WHERE branch_id=$1',[ids.branchA,due[ids.branchA]]);
-   await observer.query(`CREATE FUNCTION private.qa_stage_revision_failure() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN RAISE EXCEPTION 'QA final revision failure'; END; $;
+   await observer.query(`CREATE FUNCTION private.qa_stage_revision_failure() RETURNS trigger LANGUAGE plpgsql AS $qa_failure$ BEGIN RAISE EXCEPTION 'QA final revision failure'; END; $qa_failure$;
     CREATE TRIGGER qa_stage_revision_failure BEFORE UPDATE ON private.fiscal_period_registry FOR EACH ROW EXECUTE FUNCTION private.qa_stage_revision_failure();`);
    expect(await stagedBranch(observer,ids.branchA)).toMatchObject({success:false,error:'FISCAL_SCHEDULER_WRITE_FAILED'});
    expect(await state(ids.branchA)).toBe(due[ids.branchA]);expect(await revision(ids.branchA)).toBe(2);
