@@ -30,11 +30,11 @@ describe.skipIf(!local)('QA actual linked order payment and immutable date gap',
   await db.query("SET LOCAL TIME ZONE 'Africa/Cairo'");
   await db.query("INSERT INTO public.branch_settings(branch_id,business_day_mode,business_day_start,business_day_end) VALUES($1,'fixed_time','00:00','00:00') ON CONFLICT(branch_id) DO UPDATE SET business_day_mode=EXCLUDED.business_day_mode,business_day_start=EXCLUDED.business_day_start,business_day_end=EXCLUDED.business_day_end",[ids.branchA]);
   await db.query("INSERT INTO public.business_day_state(branch_id,business_date,started_at) VALUES($1,CURRENT_DATE,CURRENT_DATE::timestamp AT TIME ZONE 'Africa/Cairo') ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at",[ids.branchA]);
-  await db.query("INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start) VALUES($1,$2,CURRENT_DATE-30)",[ids.branchA,org]);
+  await db.query("INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start,evidence_revision) VALUES($1,$2,CURRENT_DATE-30,0)",[ids.branchA,org]);
  },30000);
  afterAll(async()=>{if(db){await db.query('ROLLBACK').catch(()=>{});await db.end();}});
  async function invoke(query:string,params:unknown[]){
-  const r=await runAsPersist(db,ids.users.cashier,query,params);expect(r.error).toBeUndefined();return r.rows[0].r;
+  const r=await runAsPersist(db,ids.users.cashier,query,params);expect(r.error).toBeUndefined();return r.rows[0].r as {success:boolean;order_id:string;sale_id:string;items:unknown[];subtotal:number;discount_amount:number;tax_amount:number;total:number;unsent_quantity:number};
  }
  async function stock(){return rawQtyForUnit(db,unit,ids.branchA,ids.whA);}
  async function create(){
