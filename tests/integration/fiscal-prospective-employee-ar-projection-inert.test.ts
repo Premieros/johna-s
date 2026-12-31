@@ -71,7 +71,8 @@ describe.skipIf(!local)('inactive selected employee AR invoice projection',()=>{
   await db.query('INSERT INTO public.inventory_unit_batches(unit_id,branch_id,warehouse_id,quantity,unit_cost) VALUES($1,$2,$3,10,10)',[unit,ids.branchA,ids.whA]);
   await attachRawComponentToUnit(db,unit,ids.branchA,ids.whA,10,10);
   await db.query('UPDATE public.settings SET tax_enabled=false,tax_rate=0');
-  const oldCash=await actualCreditSale(100),oldBank=await actualCreditSale(50);
+  const oldCash=await actualCreditSale(100),oldBank=await actualCreditSale(100);
+  expect((await db.query("SELECT total::float8 total FROM public.sales WHERE id=ANY($1::uuid[]) ORDER BY id",[[oldCash,oldBank]])).rows).toEqual([{total:100},{total:100}]);
   const originalJournals=(await db.query("SELECT to_jsonb(j) journal FROM public.journal_entries j WHERE branch_id=$1 AND reference_type='sale' AND reference_id=ANY($2::uuid[]) ORDER BY id",[ids.branchA,[oldCash,oldBank]])).rows;
   expect(originalJournals).toHaveLength(2);
   const day=(await db.query<{d:string}>('SELECT CURRENT_DATE::text d')).rows[0].d;
@@ -81,7 +82,7 @@ describe.skipIf(!local)('inactive selected employee AR invoice projection',()=>{
   await db.query('INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start,evidence_revision) VALUES($1,$2,$3,0),($4,$5,$3,0)',[ids.branchA,org,oldDate,ids.branchB,otherOrg]);
   expect((await db.query<{d:string|null}>('SELECT private.fiscal_stage_current_fixed_date($1,$2)::text d',[org,ids.branchA])).rows[0].d).toBe(day);
   const bounds=(await db.query<{start:Date;cutoff:Date}>("SELECT ($2::date::timestamp AT TIME ZONE 'Africa/Cairo') start,private.business_day_fixed_cutoff($1,$2) cutoff",[ids.branchA,through])).rows[0];
-  const oldPacket={business_day_mode:'fixed_time',window_start:bounds.start,window_end:bounds.cutoff,cash_after_outflows:0,qa_carried_customer_debts:{cash:oldCash,bank:oldBank,total:150}};
+  const oldPacket={business_day_mode:'fixed_time',window_start:bounds.start,window_end:bounds.cutoff,cash_after_outflows:0,qa_carried_customer_debts:{cash:oldCash,bank:oldBank,total:200}};
   const oldClose=(await db.query<{id:string}>("INSERT INTO public.daily_closes(branch_id,business_date,status,closed_at,created_at,report_snapshot) VALUES($1,$2,'closed',$3,$3,$4) RETURNING id",[ids.branchA,through,bounds.cutoff,oldPacket])).rows[0].id;
   const frozen=(await db.query('SELECT to_jsonb(c) packet FROM public.daily_closes c WHERE id=$1',[oldClose])).rows;
 
@@ -176,9 +177,9 @@ describe.skipIf(!local)('inactive selected employee AR invoice projection',()=>{
   const afterProjection=await proj();
   expect(afterProjection).toMatchObject({success:true,ready:false,new_opening_due:100,new_receipt:100,new_ending_due:0,old_observed_due:100,old_boundary_digest:oldDigest,old_sale_digest:opening.old_sale_digest,payment_id:cashPayment.payment_id,payment_journal_id:expect.any(String)});
   expect(await receive(100,oldCash)).toMatchObject({success:false,error:'PAYMENT_EXCEEDS_INVOICE'});expect(await revision()).toBe(1);
-  const bankPayment=await receive(50,oldBank,'card');expect(bankPayment,JSON.stringify(bankPayment)).toMatchObject({success:true,unapplied:0});expect(await revision()).toBe(2);
+  const bankPayment=await receive(100,oldBank,'card');expect(bankPayment,JSON.stringify(bankPayment)).toMatchObject({success:true,unapplied:0});expect(await revision()).toBe(2);
   expect(await proj()).toEqual(afterProjection);
-  for(const [r,id,amount,method] of [[cashPayment,oldCash,100,'cash'],[bankPayment,oldBank,50,'card']] as const){
+  for(const [r,id,amount,method] of [[cashPayment,oldCash,100,'cash'],[bankPayment,oldBank,100,'card']] as const){
    const actual=(await db.query(`SELECT p.id payment_id,p.sale_id,p.amount::float8 amount,p.payment_method,j.id journal_id,j.entry_date::text d,s.paid_amount::float8 paid
     FROM public.customer_payments p JOIN public.sales s ON s.id=p.sale_id
     JOIN public.journal_entries j ON j.reference_type='payment' AND j.reference_id=p.id WHERE p.id=$1`,[r.payment_id])).rows;
