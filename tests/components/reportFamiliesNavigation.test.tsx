@@ -98,7 +98,8 @@ describe('basic report navigation', () => {
     for(const p of ['history.unlimited','reports.financial','accounts.view','accounting.reconciliation.manage'])permissions.add(p);
     open('/reports?type=month_review');
     fireEvent.click(await screen.findByRole('button',{name:'Period close (review)'}));
-    expect(screen.getByText('Full close and historical period seal')).toBeTruthy();
+    expect(screen.getByText('Preserve the previous period when protection is enabled')).toBeTruthy();
+    expect(screen.getByTestId('prospective-readiness-blockers')).toBeTruthy();
     expect(screen.getByRole('button',{name:'Confirm close (unavailable)'})).toBeDisabled();
     expect(actor.eligible).toHaveBeenCalledTimes(1);
   });

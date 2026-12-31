@@ -46,7 +46,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await page.evaluate(()=>{window.location.hash='/reports/month_review';});
  const scope=page.getByTestId('annual-close-preview');
  await scope.getByRole('button',{name:/Period close \(review\)|إغلاق الفترة \(مراجعة\)/}).click();
- await scope.getByLabel(/Year|السنة/,{exact:true}).fill('2026');
+ await scope.getByRole('textbox',{name:/^(Year|السنة)$/}).fill('2026');
  await expect(scope.getByTestId('prospective-configured-cutoff')).toContainText('2027-01-01 03:00:00');
  expect(consulted).toHaveLength(0);
  const choice=scope.getByLabel(/Branch cash choice|نقدي الفرع اختيار/);
