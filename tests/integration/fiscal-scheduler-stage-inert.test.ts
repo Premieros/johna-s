@@ -301,12 +301,16 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   const organization=org[ids.branchA];
   const sibling=(await observer.query<{id:string}>("INSERT INTO public.branches(name,organization_id) VALUES('QA fiscal transfer sibling',$1) RETURNING id",[organization])).rows[0].id;
   await observer.query('SELECT public.seed_account_mappings($1)',[sibling]);await observer.query('SELECT public.seed_treasury_accounts($1)',[sibling]);
-  await observer.query("UPDATE public.branch_settings SET business_day_mode='fixed_time',business_day_start=((now()-interval '30 minutes') AT TIME ZONE 'Africa/Cairo')::time,business_day_end=((now()-interval '30 minutes') AT TIME ZONE 'Africa/Cairo')::time WHERE branch_id=$1",[sibling]);
+  // Branch fixture creation does not provision branch_settings implicitly.
+  // Match seedRlsFixture's explicit settings row, rather than UPDATE zero rows.
+  await observer.query("INSERT INTO public.branch_settings(branch_id,business_day_mode,business_day_start,business_day_end) VALUES($1,'fixed_time',((now()-interval '30 minutes') AT TIME ZONE 'Africa/Cairo')::time,((now()-interval '30 minutes') AT TIME ZONE 'Africa/Cairo')::time) ON CONFLICT(branch_id) DO UPDATE SET business_day_mode=EXCLUDED.business_day_mode,business_day_start=EXCLUDED.business_day_start,business_day_end=EXCLUDED.business_day_end",[sibling]);
   const siblingDate=(await observer.query<{d:string}>('SELECT private.current_fixed_business_date($1,now())::text d',[sibling])).rows[0].d;
   await observer.query(`INSERT INTO public.business_day_state(branch_id,business_date,started_at,updated_at)
-    VALUES($1,$2::date,now()-interval '30 minutes',now())
+    VALUES($1,$2::date,($2::date+(SELECT business_day_start FROM public.branch_settings WHERE branch_id=$1)) AT TIME ZONE 'Africa/Cairo',now())
     ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at`,[sibling,siblingDate]);
   await observer.query('INSERT INTO private.fiscal_period_registry(branch_id,organization_id,sealed_through,first_period_start,evidence_revision) VALUES($1,$2,$3::date-1,$3,0)',[sibling,organization,siblingDate]);
+  expect((await observer.query<{d:string|null}>('SELECT private.fiscal_stage_current_fixed_date($1,$2)::text d',[organization,sibling])).rows[0].d).toBe(siblingDate);
+  expect(await currentDate(ids.branchA)).toBeTruthy();
   async function cash(branch:string){
    return (await observer.query<{id:string}>("SELECT id FROM public.treasury_accounts WHERE branch_id=$1 AND scope='branch' AND kind='branch_cash' AND is_active ORDER BY is_primary DESC,created_at LIMIT 1",[branch])).rows[0].id;
   }
