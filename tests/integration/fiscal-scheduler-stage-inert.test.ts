@@ -407,8 +407,12 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   expect((await observer.query<{ready:boolean}>('SELECT private.fiscal_refund_stage_ready($1) ready',[org[branch]])).rows[0].ready).toBe(false);
   await a.query('BEGIN');expect(await refund(a)).toMatchObject({success:false,error:'NOT_ALLOWED'});await a.query('ROLLBACK');
   await observer.query("UPDATE public.roles SET permissions=COALESCE(permissions,'[]'::jsonb)||'[\"sales.refund.create\"]'::jsonb WHERE role='cashier' AND NOT COALESCE(permissions,'[]'::jsonb) ? 'sales.refund.create'");
-  const permissions=await runAsPersist(observer,ids.users.cashier_b,"SELECT public.can_permission('sales.refund.create') initiate,public.can_permission('refunds.approve') approve");
-  expect(permissions.error).toBeUndefined();expect(permissions.rows[0]).toEqual({initiate:true,approve:false});
+  // runAsPersist uses transaction-local identity and role; verify that the
+  // requested actor is actually effective in the same transaction.
+  await a.query('BEGIN');
+  const permissions=await runAsPersist(a,ids.users.cashier_b,"SELECT auth.uid() actor,public.can_permission('sales.refund.create') initiate,public.can_permission('refunds.approve') approve");
+  expect(permissions.error).toBeUndefined();expect(permissions.rows[0]).toEqual({actor:ids.users.cashier_b,initiate:true,approve:false});
+  await a.query('ROLLBACK');
   await a.query('BEGIN');expect(await refund(a)).toMatchObject({success:false,error:'APPROVAL_REQUIRED'});await a.query('ROLLBACK');
   await observer.query("CREATE OR REPLACE FUNCTION private.fiscal_refund_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
   await a.query('BEGIN');const missing=await refund(a,inactiveId,oldItem);expect(missing).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(missing.detail).toContain('FISCAL_REFUND_SOURCE_UNKNOWN');await a.query('ROLLBACK');
