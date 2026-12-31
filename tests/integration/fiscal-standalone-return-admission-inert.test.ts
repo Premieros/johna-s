@@ -236,7 +236,7 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive stan
     expect(await admit(p,key1,.25,proof1,otherBranchManageUserId)).toMatchObject({success:false,error:'FISCAL_RETURN_SOURCE_UNVERIFIED'});
     expect(await rawQty(rawAId)).toBe(1000);expect(await counters()).toEqual({revision:0,receipts:0,admissions:0});
     expect(await transport(p,key1,.25,proof1)).toMatchObject({success:false,error:'FISCAL_RETURN_TRANSPORT_DISABLED'});
-    await q("CREATE OR REPLACE FUNCTION private.fiscal_standalone_return_transport_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $ SELECT true $");
+    await q("CREATE OR REPLACE FUNCTION private.fiscal_standalone_return_transport_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa_transport$ SELECT true $qa_transport$");
     expect(await transport(p,key1,.25,{...proof1,payload_fingerprint:undefined})).toMatchObject({success:false,error:'FISCAL_RETURN_PREVIEW_REQUIRED'});
     expect(await transport(p,key1,.5,proof1)).toMatchObject({success:false,error:'FISCAL_RETURN_PAYLOAD_MISMATCH'});
     const first=await transport(p,key1,.25,proof1);
