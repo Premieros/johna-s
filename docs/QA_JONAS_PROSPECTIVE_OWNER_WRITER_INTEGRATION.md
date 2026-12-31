@@ -1,0 +1,11 @@
+# Prospective owner preparation + purchase writer integration (INERT ONLY)
+
+Exact dependency #754 b465511323119b3ea0748dcdfe31fad059d6d144 (all 7 Verify run 53004939356), #753 8757057584850911ebf5bff0df06ad1fe726f8e9 (all 7), #752 94d6cda32af329d828363d346740dd95a9f6095c (all 7 actual-native standalone return source coverage).
+
+Base #751 002f3b841b9194c77ef7ab957e472534e8446a93 retains exact #742/#746/#748/#749/#743/#747 source/version mapping. #753 contributes only four byte-identical source paths, including migration 20261231055300; all 45 overlapping paths match exactly. #752 contributes two independent source-proof-only paths. Owner review 20261231056000 remains unchanged. No semantics modified. Unique 27 fiscal migration timestamps. No public/app grant, activation, production write, main merge, actual sealing or close.
+
+# Remaining release blockers
+- No actual owner-authorized complete scope capture and verified opening source API is connected to the real UI. The preview uses selected branch current config and explicit saved daily closes; it must not be presented as a verified fiscal opening.
+- Hard-false readiness remains. Actual confirmation transaction, shared writer/scheduler coverage for remaining source families, actual terminal final workday cutoff proof and open-work reconciliation are mandatory. Standalone returns currently tested as evidence only, not prospective binding. Independent supplier, customer, stock, production and remaining obligation writers need complete coverage and current-period dates while preserving old facts.
+- Actual period-aware read surfaces remain unbound. Private treasury projection is deliberately partial; unsupported deposits/withdrawals, cross-branch transfers/main, prior coverage and noncontiguous dates fail closed. Operational and financial reports need real frozen old facts and separate new opening/period movements, while preserving existing obligations/holdings without zeroing.
+- Missing historical observations are NULL, never fabricated. Conditional reporting opening zero is owner-selected, unverified, and not a reset of any real balance, debt or stock. The final action remains disabled. Preparing before midnight is distinct from actual configured overnight branch cutoff after midnight.
