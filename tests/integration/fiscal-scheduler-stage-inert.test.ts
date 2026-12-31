@@ -184,6 +184,37 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   const ca=await cash(ids.branchA),cb=await cash(ids.branchB),ra=await revision(ids.branchA),rb=await revision(ids.branchB);
   await a.query('BEGIN');const inactive=await write(a,ids.branchA,ca,'deposit',100);expect(inactive.success,JSON.stringify(inactive)).toBe(true);await a.query('COMMIT');
   expect(await posted(inactive.transaction_id)).toBe(1);expect(await revision(ids.branchA)).toBe(ra);
+  async function contendedDeposit(){
+   await a.query('BEGIN');const pending=await write(a,ids.branchA,ca,'deposit',20);expect(pending.success,JSON.stringify(pending)).toBe(true);
+   // Selected-branch A fiscal scope itself does not lock branch B.
+   await observer.query('BEGIN');
+   try{expect((await observer.query('SELECT branch_id FROM private.fiscal_period_registry WHERE branch_id=$1 FOR UPDATE NOWAIT',[ids.branchB])).rows).toHaveLength(1);}
+   finally{await observer.query('ROLLBACK');}
+   await b.query('BEGIN');await b.query("SET LOCAL lock_timeout='5s'");
+   const pidA=(await a.query<{pid:number}>('SELECT pg_backend_pid() pid')).rows[0].pid;
+   const pidB=(await b.query<{pid:number}>('SELECT pg_backend_pid() pid')).rows[0].pid;
+   const waiting=write(b,ids.branchB,cb,'deposit',30);
+   let relations:string[]=[];
+   try{
+    let blocked=false;
+    for(let i=0;i<60;i++){
+     const r=(await observer.query<{blocked:boolean}>('SELECT $1::int=ANY(pg_blocking_pids($2::int)) blocked',[pidA,pidB])).rows[0];
+     if(r.blocked){blocked=true;relations=(await observer.query<{relation:string}>("SELECT COALESCE(c.relname,'waiting:'+l.locktype) relation FROM pg_locks l LEFT JOIN pg_class c ON c.oid=l.relation WHERE l.pid=$1 AND (l.locktype='tuple' OR NOT l.granted) ORDER BY relation",[pidB])).rows.map(x=>x.relation);break;}
+     await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    expect(blocked,'native branch B currently waits behind branch A').toBe(true);
+    console.info('QA_TREASURY_EXISTING_WAIT_RELATION',JSON.stringify(relations));
+    await a.query('ROLLBACK');
+    const second=await waiting;expect(second.success,JSON.stringify(second)).toBe(true);await b.query('COMMIT');
+    expect(await posted(pending.transaction_id)).toBe(0);expect(await posted(second.transaction_id)).toBe(1);
+    return relations;
+   }finally{await a.query('ROLLBACK').catch(()=>{});await waiting.catch(()=>{});await b.query('ROLLBACK').catch(()=>{});}
+  }
+  // Baseline test: the hard-false writer is already serialized by a shared
+  // canonical resource. Independent committed branch writes remain a P0.
+  const baselineRelations=await contendedDeposit();
+  expect(baselineRelations.length).toBeGreaterThan(0);expect(baselineRelations).not.toContain('fiscal_period_registry');
+  expect(await revision(ids.branchA)).toBe(ra);expect(await revision(ids.branchB)).toBe(rb);
   // Only the disposable owned CI database may substitute the readiness function.
   await observer.query("CREATE OR REPLACE FUNCTION private.fiscal_treasury_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
   const today=await currentDate(ids.branchA);expect(today).toBeTruthy();
@@ -192,10 +223,8 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   await a.query('BEGIN');await a.query('DELETE FROM public.business_day_state WHERE branch_id=$1',[ids.branchA]);
   const unknown=await write(a,ids.branchA,ca,'deposit',10);expect(unknown).toMatchObject({success:false,error:'TRANSACTION_FAILED'});expect(unknown.detail).toContain('FISCAL_EFFECTIVE_DATE_UNKNOWN');await a.query('ROLLBACK');
   expect(await revision(ids.branchA)).toBe(ra);
-  await a.query('BEGIN');const pending=await write(a,ids.branchA,ca,'deposit',20);expect(pending.success,JSON.stringify(pending)).toBe(true);
-  await b.query('BEGIN');await b.query("SET LOCAL lock_timeout='5s'");
-  const second=await write(b,ids.branchB,cb,'deposit',30);expect(second.success,JSON.stringify(second)).toBe(true);await b.query('COMMIT');
-  await a.query('ROLLBACK');expect(await posted(pending.transaction_id)).toBe(0);expect(await posted(second.transaction_id)).toBe(1);
+  const enabledRelations=await contendedDeposit();
+  expect(enabledRelations).toEqual(baselineRelations);
   expect(await revision(ids.branchA)).toBe(ra);expect(await revision(ids.branchB)).toBe(rb+1);
   await a.query('BEGIN');const paid=await write(a,ids.branchA,ca,'deposit',20);expect(paid.success,JSON.stringify(paid)).toBe(true);await a.query('COMMIT');
   await a.query('BEGIN');const withdrawn=await write(a,ids.branchA,ca,'withdrawal',5);expect(withdrawn.success,JSON.stringify(withdrawn)).toBe(true);await a.query('COMMIT');
