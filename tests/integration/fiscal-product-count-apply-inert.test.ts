@@ -1,0 +1,94 @@
+import { afterAll,beforeAll,describe,expect,it } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import type pg from 'pg';
+import { getDbUrl,openDb } from './db';
+const dbUrl=getDbUrl();
+const skip=!dbUrl||!['localhost','127.0.0.1','[::1]'].includes(new URL(dbUrl).hostname);
+type Result={success:boolean;error?:string;detail?:string;stock_count_id?:string;journal_entry_id?:string;items_applied?:number;status?:string};
+describe.skipIf(skip)('Jonas actual disabled prospective product count apply binding (rollback only)',()=>{
+ let db:pg.Client;
+ const org=randomUUID(),otherOrg=randomUUID(),branch=randomUUID(),otherBranch=randomUUID(),wh=randomUUID(),otherWh=randomUUID(),admin=randomUUID(),manager=randomUUID(),viewer=randomUUID(),otherManager=randomUUID(),product=randomUUID();
+ const manageRole='qa_count_apply_'+randomUUID().slice(0,8),viewRole='qa_count_view_'+randomUUID().slice(0,8);
+ const oldDate='2026-09-01',oldStamp='2026-09-01T09:30:00Z';
+ let today:string;
+ const q=async<T=Record<string,unknown>>(sql:string,params:unknown[]=[]):Promise<T[]> => (await db.query(sql,params)).rows as T[];
+ const asActor=async<T>(actor:string,run:()=>Promise<T>)=>{
+  await q("SELECT set_config('app.user_id',$1,true)",[actor]);await db.query('SET LOCAL ROLE authenticated');
+  try{return await run();}finally{await db.query('RESET ROLE').catch(()=>{});await db.query('RESET app.user_id').catch(()=>{});}
+ };
+ const action=async(name:'submit_stock_count'|'approve_stock_count'|'apply_stock_count',id:string,actor=admin)=>
+  (await asActor(actor,()=>q<{r:Result}>(`SELECT public.${name}($1) r`,[id])))[0].r;
+ async function approvedCount(quantity:number){
+  const created=(await asActor(admin,()=>q<{r:Result}>("SELECT public.create_stock_count($1,$2,'partial','synthetic current product count',$3::jsonb) r",[branch,wh,JSON.stringify([{product_id:product,counted_quantity:quantity}])])))[0].r;
+  expect(created.success).toBe(true);
+  const id=created.stock_count_id!;expect(await action('submit_stock_count',id)).toMatchObject({success:true});
+  expect(await action('approve_stock_count',id)).toMatchObject({success:true});return id;
+ }
+ const quantity=async()=>Number((await q<{n:string}>('SELECT quantity::text n FROM public.inventory WHERE product_id=$1 AND warehouse_id=$2',[product,wh]))[0].n);
+ const revision=async()=>Number((await q<{n:string}>('SELECT evidence_revision::text n FROM private.fiscal_period_registry WHERE branch_id=$1',[branch]))[0].n);
+ const state=async()=> (await q(`SELECT
+ (SELECT md5(jsonb_agg(to_jsonb(c) ORDER BY id)::text) FROM public.stock_counts c WHERE branch_id=$1) counts,
+ (SELECT md5(jsonb_agg(to_jsonb(i) ORDER BY i.id)::text) FROM public.stock_count_items i JOIN public.stock_counts c ON c.id=i.stock_count_id WHERE c.branch_id=$1) items,
+ (SELECT md5(jsonb_agg(to_jsonb(l) ORDER BY id)::text) FROM public.inventory_ledger l WHERE branch_id=$1) ledger,
+ (SELECT md5(jsonb_agg(to_jsonb(b) ORDER BY id)::text) FROM public.inventory_batches b WHERE branch_id=$1) batches,
+ (SELECT md5(jsonb_agg(to_jsonb(j) ORDER BY id)::text) FROM public.journal_entries j WHERE branch_id=$1) journals,
+ (SELECT md5(jsonb_agg(to_jsonb(l) ORDER BY l.id)::text) FROM public.journal_entry_lines l JOIN public.journal_entries j ON j.id=l.journal_entry_id WHERE j.branch_id=$1) lines,
+ (SELECT md5(jsonb_agg(to_jsonb(c) ORDER BY id)::text) FROM public.daily_closes c WHERE branch_id=$1) saved`,[branch]))[0];
+ beforeAll(async()=>{
+  db=openDb(dbUrl!);await db.connect();await db.query('BEGIN');await db.query("SET LOCAL TIME ZONE 'Africa/Cairo'");
+  await db.query('ALTER TABLE public.users DISABLE TRIGGER trg_users_role_guard');
+  await q("INSERT INTO public.organizations(id,name,slug) VALUES($1::uuid,'QA count org',$1::uuid::text),($2::uuid,'QA other org',$2::uuid::text)",[org,otherOrg]);
+  await q("INSERT INTO public.branches(id,name,organization_id) VALUES($1,'QA count branch',$3),($2,'QA other branch',$4)",[branch,otherBranch,org,otherOrg]);
+  await q("INSERT INTO public.warehouses(id,name,branch_id,is_active,is_default) VALUES($1,'QA WH',$3,true,true),($2,'QA other WH',$4,true,true)",[wh,otherWh,branch,otherBranch]);
+  await q("INSERT INTO public.roles(role,name_ar,name_en,permissions,scope,is_active) VALUES($1,'QA Apply','QA Apply','[\"inventory.count.apply\"]'::jsonb,'branch',true),($2,'QA View','QA View','[\"inventory.view\"]'::jsonb,'branch',true)",[manageRole,viewRole]);
+  await q("INSERT INTO public.users(id,email,full_name,role,branch_id,is_active) VALUES($1,$2,'QA admin','super_admin',$3,true),($4,$5,'QA manager',$6,$3,true),($7,$8,'QA viewer',$9,$3,true),($10,$11,'QA other',$6,$12,true)",[admin,admin+'@example.test',branch,manager,manager+'@example.test',manageRole,viewer,viewer+'@example.test',viewRole,otherManager,otherManager+'@example.test',otherBranch]);
+  await q("INSERT INTO public.organization_members(organization_id,user_id,membership_role,is_active) VALUES($1,$2,'owner',true)",[org,admin]);
+  await db.query('ALTER TABLE public.users ENABLE TRIGGER trg_users_role_guard');
+  await q("INSERT INTO public.products(id,name,sku,barcode,sale_price,cost_price,branch_id,is_active) VALUES($1,'QA counted product',$2,$3,10,5,$4,true)",[product,'QA-P-'+randomUUID(),'QA-B-'+randomUUID(),branch]);
+  await q("INSERT INTO public.product_units(product_id,unit_name,conversion_factor,sale_price,cost_price,is_base) SELECT $1,'piece',1,10,5,true WHERE NOT EXISTS(SELECT 1 FROM public.product_units WHERE product_id=$1 AND is_base)",[product]);
+  await q("INSERT INTO public.inventory(product_id,warehouse_id,branch_id,quantity) VALUES($1,$2,$3,5)",[product,wh,branch]);
+  await q("INSERT INTO public.inventory_batches(product_id,warehouse_id,branch_id,batch_number,quantity,unit_cost,source_type) VALUES($1,$2,$3,'QA-OPEN',5,5,'opening')",[product,wh,branch]);
+  await q("SELECT public.ensure_chart_of_accounts($1)",[branch]);await q("SELECT public.seed_account_mappings($1)",[branch]);
+  await q("INSERT INTO public.branch_settings(branch_id,business_day_mode,business_day_start,business_day_end) VALUES($1,'fixed_time','00:00','00:00') ON CONFLICT(branch_id) DO UPDATE SET business_day_mode=EXCLUDED.business_day_mode,business_day_start=EXCLUDED.business_day_start,business_day_end=EXCLUDED.business_day_end",[branch]);
+  today=(await q<{d:string}>('SELECT private.current_fixed_business_date($1,now())::text d',[branch]))[0].d;
+  await q("INSERT INTO public.business_day_state(branch_id,business_date,started_at) VALUES($1,$2,$2::date::timestamp AT TIME ZONE 'Africa/Cairo') ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at",[branch,today]);
+  await q("INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start,evidence_revision) VALUES($1,$2,$3,0),($4,$5,$3,0)",[branch,org,oldDate,otherBranch,otherOrg]);
+  expect((await q<{d:string}>('SELECT private.fiscal_stage_current_fixed_date($1,$2)::text d',[org,branch]))[0].d).toBe(today);
+ });
+ afterAll(async()=>{if(db){await db.query('ROLLBACK').catch(()=>{});await db.end().catch(()=>{});}});
+ it('preserves inert ordinary apply, refuses old count, proves current one-time ledger/journal and rollback',async()=>{
+  expect((await q<{ready:boolean}>('SELECT private.fiscal_product_count_apply_ready($1) ready',[org]))[0].ready).toBe(false);
+  const old=await approvedCount(7);await q("UPDATE public.stock_counts SET created_at=$2,submitted_at=$2,approved_at=$2 WHERE id=$1",[old,oldStamp]);
+  const before=await state();await db.query('SAVEPOINT old_baseline');
+  try{expect(await action('apply_stock_count',old)).toMatchObject({success:true,items_applied:1});expect(await quantity()).toBe(7);}
+  finally{await db.query('ROLLBACK TO SAVEPOINT old_baseline');await db.query('RELEASE SAVEPOINT old_baseline');}
+  expect(await state()).toEqual(before);expect(await quantity()).toBe(5);
+  // Isolated hard-false stage is made true only inside this rolled-back fixture.
+  await db.query("CREATE OR REPLACE FUNCTION private.fiscal_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
+  await db.query("CREATE OR REPLACE FUNCTION private.fiscal_product_count_apply_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
+  const request=randomUUID(),capture=randomUUID(),receipt=randomUUID(),boundary={[branch]:{window_end:'2026-09-02T01:00:00Z'}};
+  await q("INSERT INTO private.fiscal_prospective_capture(id,organization_id,request_id,owner_id,through_date,branch_revisions,boundaries) VALUES($1,$2,$3,$4,$5,$6,$7)",[capture,org,request,admin,oldDate,{[branch]:0},boundary]);
+  await q("INSERT INTO private.fiscal_prospective_receipt(id,organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'{}','{}')",[receipt,org,capture,request,admin,oldDate,{[branch]:0},boundary]);
+  await q("INSERT INTO public.daily_closes(branch_id,business_date,status,closed_at,created_at,report_snapshot) VALUES($1,$2,'closed',$3,$3,$4)",[branch,oldDate,'2026-09-02T01:00:00Z',{success:true,window_end:'2026-09-02T01:00:00Z',cash_after_outflows:0}]);
+  const frozen=await state();
+  expect(await action('apply_stock_count',old,viewer)).toMatchObject({success:false,error:'NOT_ALLOWED'});
+  expect(await action('apply_stock_count',old,otherManager)).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
+  expect(await action('apply_stock_count',old,manager)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_COUNT_MEASUREMENT_DATE_UNKNOWN'});
+  expect(await state()).toEqual(frozen);expect(await revision()).toBe(0);
+  const current=await approvedCount(7);
+  expect(await quantity()).toBe(5);
+  const applied=await action('apply_stock_count',current,manager);expect(applied).toMatchObject({success:true,items_applied:1});
+  expect(await quantity()).toBe(7);expect(await revision()).toBe(1);
+  const proof=(await q<{work_date:string;before:string;after:string;cost:string;journal_id:string}>("SELECT effective_date::text AS work_date,before_quantity::text AS before,counted_quantity::text AS after,unit_cost::text AS cost,journal_id::text FROM private.fiscal_product_count_apply_source WHERE stock_count_id=$1",[current]))[0];
+  expect(proof.work_date).toBe(today);expect(Number(proof.before)).toBe(5);expect(Number(proof.after)).toBe(7);expect(Number(proof.cost)).toBe(5);expect(proof.journal_id).toBe(applied.journal_entry_id);
+  expect(await action('apply_stock_count',current,manager)).toMatchObject({success:false,error:'COUNT_NOT_APPROVED',status:'applied'});
+  expect(await revision()).toBe(1);expect(await quantity()).toBe(7);
+  expect((await state()).saved).toBe(frozen.saved);
+  const bad=await approvedCount(9);
+  await q("UPDATE public.account_mappings SET semantic_key='qa_missing_stock_variance' WHERE branch_id=$1 AND semantic_key='stock_variance'",[branch]);
+  const beforeBad=await state();
+  const result=await action('apply_stock_count',bad,manager);expect(result.success).toBe(false);expect(result.detail).toContain('ACCOUNT_NOT_FOUND');
+  expect(await state()).toEqual(beforeBad);expect(await quantity()).toBe(7);expect(await revision()).toBe(1);
+  expect(await q('SELECT 1 FROM private.fiscal_product_count_apply_source WHERE stock_count_id=$1',[bad])).toHaveLength(0);
+ });
+});
