@@ -78,6 +78,18 @@ describe.skipIf(!local)('inert owner-only staged fiscal metadata seal, no financ
    // Installed migration itself always returns false and cannot be activated by a flag.
    await db.query("CREATE OR REPLACE FUNCTION private.fiscal_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$ SELECT true $$");
    const partial=await proposal({[ids.branchA]:0},[ids.branchA]);
+   // Existing Jonah's branch authority is explicit; active owner membership alone
+   // does not provide access to a second branch. Prove that refusal first.
+   expect(await confirm(ids.users.owner,partial)).toMatchObject({success:false,error:'FISCAL_SCOPE_UNKNOWN'});
+   await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
+   expect((await db.query<{allowed:boolean}>('SELECT public.user_may_access_branch($1) allowed',[branch2])).rows[0].allowed).toBe(false);
+   await db.query('RESET app.user_id');
+   // Synthetic legitimate secondary-branch grant, matching existing native
+   // owner_crossbranch_expense_report fixture; retained only in outer rollback.
+   await db.query('INSERT INTO public.user_branch_access(user_id,branch_id) VALUES($1,$2) ON CONFLICT(user_id,branch_id) DO NOTHING',[ids.users.owner,branch2]);
+   await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
+   expect((await db.query<{allowed:boolean}>('SELECT public.user_may_access_branch($1) allowed',[branch2])).rows[0].allowed).toBe(true);
+   await db.query('RESET app.user_id');
    expect(await confirm(ids.users.owner,partial)).toMatchObject({success:false,error:'FISCAL_STALE_PROPOSAL'});
    const stale=await proposal({[ids.branchA]:0,[branch2]:0},[ids.branchA,branch2]);
    await db.query('UPDATE private.fiscal_period_registry SET evidence_revision=1 WHERE branch_id=$1',[ids.branchA]);
