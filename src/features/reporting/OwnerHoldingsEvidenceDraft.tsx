@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {accounting} from '@/api';
-import type {FiscalOwnerHoldingsEvidence,FiscalOwnerHoldingsRow} from '@/api/domains/accounting';
+import type {FiscalOwnerHoldingsEvidence,FiscalOwnerHoldingsRow,FiscalOwnerAtomicDryRun} from '@/api/domains/accounting';
 import {useBranches} from '@/hooks/useBranches';
 
 type Props={branch:string;sourceClass:'selected_period_review'|'late_coordinate_review';reviewReference:string;sourceDigest:string;ar:boolean};
@@ -24,9 +24,11 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
  const [scope,setScope]=useState<FiscalOwnerHoldingsEvidence|null>(null),[page,setPage]=useState<FiscalOwnerHoldingsEvidence|null>(null);
  const [filterBranch,setFilterBranch]=useState(''),[kind,setKind]=useState(''),[offset,setOffset]=useState(0);
  const [input,setInput]=useState<Record<string,Input>>({}),[dirty,setDirty]=useState<string[]>([]);
+ const [dryRun,setDryRun]=useState<FiscalOwnerAtomicDryRun|null>(null);
+ const dryRequest=useRef<string|null>(null);
  const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[saved,setSaved]=useState(false);
  const generation=useRef(0),controller=useRef<AbortController|null>(null),prepareRequest=useRef<string|null>(null),saveRequest=useRef<{id:string;payload:string}|null>(null);
- useEffect(()=>{generation.current++;controller.current?.abort();prepareRequest.current=null;saveRequest.current=null;setScope(null);setPage(null);setInput({});setDirty([]);setFilterBranch('');setKind('');setOffset(0);setBusy(false);setMessage('');setSaved(false);
+ useEffect(()=>{generation.current++;controller.current?.abort();prepareRequest.current=null;saveRequest.current=null;dryRequest.current=null;setDryRun(null);setScope(null);setPage(null);setInput({});setDirty([]);setFilterBranch('');setKind('');setOffset(0);setBusy(false);setMessage('');setSaved(false);
  return()=>{generation.current++;controller.current?.abort();};},[branch,sourceClass,reviewReference,sourceDigest]);
  function begin(){const token=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;setBusy(true);setMessage('');return{token,abort};}
  function validScope(p:FiscalOwnerHoldingsEvidence|null|undefined){
@@ -52,7 +54,7 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
  }
  async function prepare(){
   if(busy||dirty.length)return;
-  const {token,abort}=begin();setSaved(false);
+  const {token,abort}=begin();setSaved(false);setDryRun(null);dryRequest.current=null;
   const req=prepareRequest.current??crypto.randomUUID();prepareRequest.current=req;
   try{
    const r=await accounting.prepareFiscalOwnerHoldingsEvidence({p_branch_id:branch,p_source_class:sourceClass,p_review_id:reviewReference,p_source_digest:sourceDigest,p_request_id:req},abort.signal);
@@ -69,8 +71,8 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
   catch{if(token===generation.current)setMessage(l('تعذر عرض القائمة.','Checklist could not be displayed.'));}
   finally{if(token===generation.current)setBusy(false);}
  }
- function edit(key:string,patch:Partial<Input>){setInput(old=>({...old,[key]:{...(old[key]??blank),...patch}}));setDirty(old=>old.includes(key)?old:[...old,key]);setSaved(false);saveRequest.current=null;}
- function discard(){if(page?.rows)setInput(seedInput(page.rows));setDirty([]);setSaved(false);saveRequest.current=null;}
+ function edit(key:string,patch:Partial<Input>){setDryRun(null);dryRequest.current=null;setInput(old=>({...old,[key]:{...(old[key]??blank),...patch}}));setDirty(old=>old.includes(key)?old:[...old,key]);setSaved(false);saveRequest.current=null;}
+ function discard(){setDryRun(null);dryRequest.current=null;if(page?.rows)setInput(seedInput(page.rows));setDirty([]);setSaved(false);saveRequest.current=null;}
  async function save(){
   if(busy||!scope||!page?.rows||!dirty.length)return;
   const entries:Record<string,Entry>={};
@@ -96,8 +98,35 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
     ||!positiveInt(p.saved_document_candidates)||!positiveInt(p.saved_unavailable)||p.saved_document_candidates+p.saved_unavailable!==Object.keys(entries).length){
     setMessage(l('تعذر حفظ المستندات أو تغير النطاق. لم يتم تعديل أي رصيد.','Documents could not be saved or the scope changed. No balance was changed.'));return;
    }
-   setSaved(true);await loadPage(scope,offset,filterBranch,kind,token,abort.signal);
+   setDryRun(null);dryRequest.current=null;setSaved(true);await loadPage(scope,offset,filterBranch,kind,token,abort.signal);
   }catch{if(token===generation.current)setMessage(l('تعذر حفظ المستندات.','Documents could not be saved.'));}
+  finally{if(token===generation.current)setBusy(false);}
+ }
+ async function checkAtomicReadiness(){
+  if(!scope||busy||dirty.length)return;
+  const {token,abort}=begin();setDryRun(null);
+  const req=dryRequest.current??crypto.randomUUID();dryRequest.current=req;
+  try{
+   const r=await accounting.prepareFiscalOwnerAtomicDryRun({p_branch_id:branch,p_scope_id:scope.scope_reference!,p_scope_digest:scope.scope_digest!,p_request_id:req},abort.signal);
+   if(token!==generation.current)return;
+   const p=r.data;
+   if(r.error||!p?.success){
+    dryRequest.current=null;
+    const msg=p?.error==='FISCAL_ATOMIC_COORDINATE_CHOICES_REQUIRED'?l('احفظ اختيارات الحسابات أولاً.','Save the account choices first.'):
+      l('تعذر فحص الجاهزية أو تغيرت المصادر. حدّث المراجعة والمستندات.','Readiness could not be checked or sources changed. Refresh the review and evidence.');
+    setMessage(msg);return;
+   }
+   if(p.scope_reference!==scope.scope_reference||p.scope_digest!==scope.scope_digest||p.review_reference!==reviewReference||p.source_digest!==sourceDigest||p.source_class!==sourceClass
+    ||p.period_start!==scope.period_start||p.through_date!==scope.through_date||p.opening_date!==scope.opening_date||p.coordinate_count!==scope.coordinate_count
+    ||!p.dry_run_reference||typeof p.dry_run_digest!=='string'||!keyPattern.test(p.dry_run_digest)||!p.prepared_at||!Number.isFinite(Date.parse(p.prepared_at))
+    ||![p.current_source_coordinates_bound,p.owner_document_candidates,p.owner_reporting_document_choices_bound,p.owner_reporting_zero_choices_bound,p.treasury_choices_unresolved,p.known_obligation_coordinates_preserved_unassessed,p.invalid_scope_coordinates].every(v=>positiveInt(v)&&v<=scope.coordinate_count!)
+    ||![p.pinned_consistent_days,p.recorded_gl_branch_count,p.unresolved_old_dates].every(v=>v===null||positiveInt(v))
+    ||p.known_obligations_preserved!==true||p.owner_document_independently_verified!==false||p.historical_amounts_verified!==false||p.whole_holdings_assessed!==false
+    ||typeof p.registry_revision_scope_complete!=='boolean'||p.writer_fence_complete!==false||p.archive_complete!==false||p.owner_confirmation_available!==false||p.ready!==false||p.opening_applied!==false||p.receipt_created!==false){
+      dryRequest.current=null;setMessage(l('نتيجة الفحص غير مؤكدة. لم يتم إغلاق الفترة.','The readiness result is not verified. No period was sealed.'));return;
+   }
+   setDryRun(p);
+  }catch{if(token===generation.current)setMessage(l('تعذر فحص جاهزية الإغلاق.','Could not check period closure readiness.'));}
   finally{if(token===generation.current)setBusy(false);}
  }
  return <section data-testid="owner-holdings-evidence-draft" className="space-y-3 rounded border border-ui-border p-3 text-sm">
@@ -126,6 +155,16 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
     {dirty.length>0&&<><button type="button" disabled={busy} onClick={discard} className="rounded border px-3 py-2">{l('إلغاء التعديلات','Discard edits')}</button><button type="button" disabled={busy} onClick={()=>void save()} className="rounded border px-3 py-2">{l('حفظ المستندات للمراجعة فقط','Save evidence candidates only')}</button></>}
    </div>
   </>}
+  {scope&&<button type="button" disabled={busy||dirty.length>0} onClick={()=>void checkAtomicReadiness()} className="rounded border px-3 py-2" data-testid="owner-atomic-readiness-check">{l('فحص جاهزية الإغلاق دون إغلاق','Check closure readiness without sealing')}</button>}
+  {dryRun&&<section data-testid="owner-atomic-readiness-result" className="rounded border border-ui-border p-3">
+   <h4 className="font-bold">{l('الإغلاق غير جاهز بعد','Closure is not ready yet')}</h4>
+   <p>{l('المصادر المطابقة للنطاق الحالي','Sources matching the current scope')}: {dryRun.current_source_coordinates_bound} / {dryRun.coordinate_count}</p>
+   <p>{l('اختيارات افتتاح مرتبطة بمستندات المالك (غير متحققة مستقلاً)','Opening choices bound to owner documents (not independently verified)')}: {dryRun.owner_reporting_document_choices_bound} · {l('صفر اختاره المالك للتقارير فقط','Owner-selected reporting zeros')}: {dryRun.owner_reporting_zero_choices_bound}</p>
+   <p>{l('الخزائن والحسابات غير المحسومة','Unresolved treasury accounts')}: {dryRun.treasury_choices_unresolved} · {l('الالتزامات المحفوظة التي لم تُثبت أرصدتها','Preserved obligations with unverified holdings')}: {dryRun.known_obligation_coordinates_preserved_unassessed} · {l('تعارض النطاق','Scope conflicts')}: {dryRun.invalid_scope_coordinates}</p>
+   <p>{l('أيام الإقفالات المحفوظة المطابقة','Consistent saved close days')}: {dryRun.pinned_consistent_days??'—'} · {l('فروع بمصادر قيود مسجلة','Branches with recorded GL sources')}: {dryRun.recorded_gl_branch_count??'—'} · {l('أيام سابقة غير محسومة','Unresolved former-period dates')}: {dryRun.unresolved_old_dates??'—'}</p>
+   {!dryRun.registry_revision_scope_complete&&<p>{l('سجل حماية الفروع غير مكتمل ولم يُنشأ تلقائيًا.','The branch revision registry is incomplete and was not initialized automatically.')}</p>}
+   <p>{l('المتبقي: إثبات الأرصدة، واكتمال الأرشيف، وحماية كل مسارات التسجيل. لم يتغير أي رصيد أو فترة.','Remaining: verify holdings, complete the archive, and fence every posting route. No balance or period was changed.')}</p>
+  </section>}
   {busy&&<p role="status">{l('جارٍ الفحص','Checking…')}</p>}{message&&<p role="alert">{message}</p>}
   {saved&&<p role="status" data-testid="holdings-candidates-saved">{l('تم حفظ مراجع المستندات للمراجعة فقط. لم يتم التحقق من الأرصدة أو إغلاق الفترة.','Evidence references saved for review only. Holdings are not verified and no period was sealed.')}</p>}
  </section>;

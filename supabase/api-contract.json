@@ -1352,6 +1352,15 @@
       ]
     },
     {
+      "name": "prepare_fiscal_owner_atomic_dry_run",
+      "params": [
+        "branch_id",
+        "request_id",
+        "scope_digest",
+        "scope_id"
+      ]
+    },
+    {
       "name": "prepare_fiscal_owner_holdings_evidence",
       "params": [
         "branch_id",

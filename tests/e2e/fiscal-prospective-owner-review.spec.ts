@@ -71,6 +71,12 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   if(path.endsWith('/rpc/get_my_disabled_organization_modules'))return route.fulfill({json:[]});
   if(path.endsWith('/rpc/get_login_email'))return route.fulfill({json:{success:true,email:profile.email}});
   if(path.endsWith('/rpc/can_review_fiscal_period'))return route.fulfill({json:route.request().postDataJSON().p_branch_id===branch});
+  if(path.endsWith('/rpc/prepare_fiscal_owner_atomic_dry_run')){
+   const payload=route.request().postDataJSON();const s=evidenceScopes.get(payload.p_scope_id);if(!s||s.scope_digest!==payload.p_scope_digest)return route.fulfill({json:{success:false,error:'FISCAL_HOLDINGS_SCOPE_UNKNOWN'}});
+   return route.fulfill({json:{...s,dry_run_reference:'qa-dry-run',dry_run_digest:'e'.repeat(32),prepared_at:'2027-01-01T06:22:00Z',replay:false,
+    current_source_coordinates_bound:3,owner_document_candidates:1,owner_reporting_document_choices_bound:0,owner_reporting_zero_choices_bound:0,treasury_choices_unresolved:1,known_obligation_coordinates_preserved_unassessed:2,invalid_scope_coordinates:0,
+    owner_document_independently_verified:false,historical_amounts_verified:false,pinned_consistent_days:null,recorded_gl_branch_count:1,unresolved_old_dates:2,registry_revision_scope_complete:false,writer_fence_complete:false,archive_complete:false}});
+  }
   if(path.endsWith('/rpc/prepare_fiscal_owner_holdings_evidence')){
    const payload=route.request().postDataJSON();evidencePrepares.push(payload);const s=evidenceScope(payload);evidenceScopes.set(s.scope_reference,s);
    return route.fulfill({json:s});
@@ -264,6 +270,12 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await holdings.getByLabel('QA Cash document currency').fill('EGP');
  await holdings.getByRole('button',{name:'Save evidence candidates only'}).click();
  await expect(holdings.getByTestId('holdings-candidates-saved')).toContainText('Holdings are not verified and no period was sealed.');
+ await holdings.getByTestId('owner-atomic-readiness-check').click();
+ const dry=holdings.getByTestId('owner-atomic-readiness-result');
+ await expect(dry).toContainText('Closure is not ready yet');
+ await expect(dry).toContainText('Sources matching the current scope: 3 / 3');
+ await expect(dry).toContainText('No balance or period was changed.');
+
  expect(evidencePrepares[0]).toMatchObject({p_branch_id:branch,p_source_class:'selected_period_review',p_review_id:'qa-selected-review',p_source_digest:'qa-bound-digest'});
  expect(evidenceSaves[0]).toMatchObject({p_entries:{[evidenceKeys.warehouse]:{mode:'document_candidate',document_date:'2026-12-31',reference:'QA actual count document reference'},[evidenceKeys.customer]:{mode:'unavailable'},[evidenceKeys.treasury]:{mode:'document_candidate',document_date:'2026-12-31',reference:'QA actual cash count document',document_amount:'0',document_currency:'EGP'}}});
  await holdings.getByLabel('Document type').selectOption('warehouse');
@@ -318,6 +330,9 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await lateHoldings.getByLabel('QA Customer document status').selectOption('unavailable');
  await lateHoldings.getByRole('button',{name:'Save evidence candidates only'}).click();
  await expect(lateHoldings.getByTestId('holdings-candidates-saved')).toContainText('Holdings are not verified and no period was sealed.');
+ await lateHoldings.getByTestId('owner-atomic-readiness-check').click();
+ await expect(lateHoldings.getByTestId('owner-atomic-readiness-result')).toContainText('Closure is not ready yet');
+
  expect(evidencePrepares[1]).toMatchObject({p_branch_id:branch,p_source_class:'late_coordinate_review',p_review_id:'qa-coordinate-review',p_source_digest:'qa-coordinate-digest'});
  expect(evidenceSaves[1]).toMatchObject({p_entries:{[evidenceKeys.customer]:{mode:'unavailable'}}});
  expect(coordinateCaptures).toEqual([{p_branch_id:branch,p_archive_id:'qa-late-archive',p_source_digest:'qa-late-digest',p_request_id:expect.any(String)}]);

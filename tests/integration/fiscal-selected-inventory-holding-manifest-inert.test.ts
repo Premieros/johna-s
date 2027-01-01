@@ -389,6 +389,12 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
    const bankEvidence={[bankKey!]:{mode:'document_candidate',document_date:day,reference:'QA bank statement reference',document_amount:'-5.20',document_currency:'EGP'}};
    expect(await operation(a,ids.users.owner,saveEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,randomUUID(),bankEvidence])).toMatchObject({success:true,saved_document_candidates:1,owner_documents_verified:false,opening_applied:false,receipt_created:false});
    expect(await operation(a,ids.users.owner,pageEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,ids.branchA,'treasury',0,25])).toMatchObject({success:true,rows:expect.arrayContaining([expect.objectContaining({key:bankKey,candidate:expect.objectContaining({document_amount:'-5.2',document_currency:'EGP',amount_status:'owner_document_candidate',verified:false})})])});
+   const atomic='SELECT public.prepare_fiscal_owner_atomic_dry_run($1,$2,$3,$4) r',atomicArgs=[ids.branchA,evidence.scope_reference,evidence.scope_digest,randomUUID()];
+   const atomicResult=await operation(a,ids.users.owner,atomic,atomicArgs);
+   expect(atomicResult,JSON.stringify(atomicResult)).toMatchObject({success:true,source_class:'selected_period_review',owner_document_candidates:2,owner_reporting_document_choices_bound:0,owner_reporting_zero_choices_bound:0,
+    known_obligations_preserved:true,whole_holdings_assessed:false,registry_revision_scope_complete:true,writer_fence_complete:false,archive_complete:false,ready:false,opening_applied:false,receipt_created:false,replay:false});
+   expect(await operation(a,ids.users.owner,atomic,atomicArgs)).toEqual({...atomicResult,replay:true});
+   expect(await operation(a,ids.users.super_admin,atomic,atomicArgs)).toMatchObject({success:false,error:'FISCAL_HOLDINGS_SCOPE_UNKNOWN'});
    expect((await a.query("SELECT has_table_privilege('authenticated','private.fiscal_selected_period_owner_review','SELECT') accessible")).rows[0].accessible).toBe(false);
    await a.query('SAVEPOINT owner_review_immutable');try{
     await expect(a.query("UPDATE private.fiscal_selected_period_owner_review SET choices='{}' WHERE id=$1",[savedReview.review_reference])).rejects.toThrow();
