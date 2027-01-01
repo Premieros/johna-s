@@ -701,6 +701,15 @@
       ]
     },
     {
+      "name": "get_fiscal_owner_period_review",
+      "params": [
+        "branch_id",
+        "expected_source_digest",
+        "period_start",
+        "through_date"
+      ]
+    },
+    {
       "name": "get_fiscal_period_treasury_report",
       "params": [
         "branch_id",
@@ -1686,6 +1695,18 @@
         "choices",
         "request_id",
         "source_digest"
+      ]
+    },
+    {
+      "name": "save_fiscal_owner_period_review",
+      "params": [
+        "branch_id",
+        "choices",
+        "expected_proposal_digest",
+        "expected_source_digest",
+        "period_start",
+        "request_id",
+        "through_date"
       ]
     },
     {

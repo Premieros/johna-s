@@ -13,7 +13,7 @@ import {activateApprovedRawFixture,installApprovedRawWriterFixture} from './appr
 const originalUrl=getDbUrl();
 let enabled=false;
 try{enabled=process.env.GITHUB_ACTIONS==='true'&&process.env.CI==='true'&&['localhost','127.0.0.1','[::1]'].includes(new URL(originalUrl).hostname);}catch{/* hosted native only */}
-type Result={success?:boolean;error?:string;detail?:string;capture_id?:string;receipt_id?:string;replay?:boolean;shift_id?:string;sale_id?:string;daily_close_id?:string;historically_certified?:boolean;purchase_id?:string;source_digest?:string};
+type Result={success?:boolean;error?:string;detail?:string;capture_id?:string;capture_reference?:string;proposal_digest?:string;review_reference?:string;receipt_id?:string;replay?:boolean;shift_id?:string;sale_id?:string;daily_close_id?:string;historically_certified?:boolean;purchase_id?:string;source_digest?:string};
 describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected native inventory holding manifest (%s)',engine=>{
  let control:pg.Client,a:pg.Client,b:pg.Client,observer:pg.Client,ids:RlsIds;
  const database='qa_selected_inventory_manifest_'+randomUUID().replace(/-/g,'');
@@ -113,8 +113,8 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   const request=randomUUID();
   await a.query('BEGIN');const denied=await actor(a,ids.users.super_admin,'SELECT private.fiscal_capture_prospective_boundary($1,$2,$3) r',[org,day,request]);
   expect(denied).toMatchObject({success:false,error:'FISCAL_OWNER_REQUIRED'});
-  const capture=await actor(a,ids.users.owner,'SELECT private.fiscal_capture_prospective_boundary($1,$2,$3) r',[org,day,request]);
-  expect(capture,JSON.stringify(capture)).toMatchObject({success:true,replay:false});const cap=capture.capture_id!;await a.query('COMMIT');
+  const capture=await operation(a,ids.users.owner,'SELECT public.prepare_fiscal_period_capture($1,$2,$2,$3) r',[ids.branchA,day,request]);
+  expect(capture,JSON.stringify(capture)).toMatchObject({success:true,period_start:day,through_date:day,pre_cutoff_capture:true,ready:false,receipt_created:false});const cap=capture.capture_reference!;expect(cap).toBeTruthy();await a.query('COMMIT');
   await observer.query('SELECT private.fiscal_assert_open_date($1,$2,$3)',[org,ids.branchA,day]); // no receipt: historical behavior
   await a.query('BEGIN');const opened=await open(a);expect(opened).toMatchObject({success:true});await a.query('COMMIT');
   const shift=opened.shift_id!;
@@ -273,8 +273,26 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
    expect((result.verified_selected_sources??0)+(result.unresolved_sources??0)).toBe(result.processed);
    const replay=await operation(a,ids.users.owner,'SELECT public.advance_fiscal_owner_source_plan($1,$2,$3,3) r',[ids.branchA,day,planRequest]);
    expect(replay).toEqual(result);
-   const reviewed=await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_opening($1,$2,NULL,$3) r',[ids.branchA,day,{}]);
-   expect(reviewed).toMatchObject({success:true,ready:false,coverage_available:true,opening_applied:false,receipt_created:false});
+   const reviewed=await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_period_opening($1,$2,$2,NULL,$3) r',[ids.branchA,day,{}]);
+   expect(reviewed).toMatchObject({success:true,ready:false,coverage_available:true,selected_start_bound:true,requested_period_start:day,historical_range_certified:false,opening_applied:false,receipt_created:false});
+   const checked=await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_period_opening($1,$2,$2,$3,$4) r',[ids.branchA,day,reviewed.source_digest,ownerObservations]);
+   expect(checked).toMatchObject({success:true,ready:false,source_digest:reviewed.source_digest,proposal_digest:expect.stringMatching(/^[0-9a-f]{32}$/),owner_confirmation_available:false,opening_applied:false,receipt_created:false});
+   const saveReview='SELECT public.save_fiscal_owner_period_review($1,$2,$2,$3,$4,$5,$6) r',getReview='SELECT public.get_fiscal_owner_period_review($1,$2,$2,$3) r';
+   const requestId=randomUUID(),args=[ids.branchA,day,reviewed.source_digest,checked.proposal_digest,ownerObservations,requestId];
+   expect(await operation(a,ids.users.owner,getReview,[ids.branchA,day,reviewed.source_digest])).toMatchObject({success:true,available:false,ready:false});
+   expect(await operation(a,ids.users.super_admin,saveReview,args)).toMatchObject({success:false,error:'FISCAL_OWNER_REQUIRED'});
+   const savedReview=await operation(a,ids.users.owner,saveReview,args);
+   expect(savedReview,JSON.stringify(savedReview)).toMatchObject({success:true,available:true,review_reference:expect.any(String),source_digest:reviewed.source_digest,proposal_digest:checked.proposal_digest,choice_count:4,coverage_rechecked:true,current_review_bound:true,ready:false,owner_confirmation_available:false,whole_holdings_assessed:false,opening_applied:false,receipt_created:false,replay:false});
+   expect(await operation(a,ids.users.owner,saveReview,args)).toMatchObject({success:true,review_reference:savedReview.review_reference,replay:true});
+   expect(await operation(a,ids.users.owner,saveReview,[...args.slice(0,5),randomUUID()])).toMatchObject({success:true,review_reference:savedReview.review_reference,replay:true});
+   expect(await operation(a,ids.users.owner,getReview,[ids.branchA,day,reviewed.source_digest])).toMatchObject({success:true,available:true,review_reference:savedReview.review_reference,choices:ownerObservations,opening_applied:false,receipt_created:false});
+   expect(await operation(a,ids.users.owner,getReview,[ids.branchA,day,'0'.repeat(32)])).toMatchObject({success:false,error:'FISCAL_OWNER_REVIEW_SOURCE_CHANGED'});
+   expect(await operation(a,ids.users.owner,saveReview,[ids.branchA,day,reviewed.source_digest,'0'.repeat(32),ownerObservations,randomUUID()])).toMatchObject({success:false,error:'FISCAL_OWNER_REVIEW_SOURCE_CHANGED'});
+   expect(JSON.stringify(savedReview)).not.toContain(stockProduct);expect(JSON.stringify(savedReview)).not.toContain(rawStock);
+   expect((await a.query("SELECT has_table_privilege('authenticated','private.fiscal_selected_period_owner_review','SELECT') accessible")).rows[0].accessible).toBe(false);
+   await a.query('SAVEPOINT owner_review_immutable');try{
+    await expect(a.query("UPDATE private.fiscal_selected_period_owner_review SET choices='{}' WHERE id=$1",[savedReview.review_reference])).rejects.toThrow();
+   }finally{await a.query('ROLLBACK TO SAVEPOINT owner_review_immutable');await a.query('RELEASE SAVEPOINT owner_review_immutable');}
   }finally{await a.query('ROLLBACK');}
   expect(await state()).toEqual(originals);expect(await rev()).toBe(4);expect(await receipts()).toBe(0);
   await a.query('BEGIN');

@@ -7,6 +7,7 @@ import {LateOwnerOpeningDraft} from './LateOwnerOpeningDraft';
 type Plan=NonNullable<Awaited<ReturnType<typeof accounting.previewFiscalOwnerPeriodOpening>>['data']>;
 type LateArchive=NonNullable<Awaited<ReturnType<typeof accounting.prepareFiscalLateObservedArchive>>['data']>;
 type SourceProgress=NonNullable<Awaited<ReturnType<typeof accounting.advanceFiscalOwnerPeriodSourcePlan>>['data']>;
+type SavedReview=NonNullable<Awaited<ReturnType<typeof accounting.saveFiscalOwnerPeriodReview>>['data']>;
 type Capture=NonNullable<Awaited<ReturnType<typeof accounting.prepareFiscalPeriodCapture>>['data']>;
 type Choice={mode:'carry_known'|'owner_adjusted'|'default_zero_unverified'|'owner_cash_count_candidate'|'owner_external_statement_candidate';reason:string;amount?:number;opening_date?:string};
 const categories=[
@@ -19,6 +20,9 @@ export function BoundOwnerOpeningReview({branch,periodStart,day,ar,onBoundDay}:{
  const [plan,setPlan]=useState<Plan|null>(null),[error,setError]=useState(false),[busy,setBusy]=useState(false);
  const [choices,setChoices]=useState<Record<string,Record<string,{mode:string;reason:string;amount:string}>>>({});
  const [validated,setValidated]=useState(false);
+ const [validatedPacket,setValidatedPacket]=useState<Record<string,Record<string,Choice>>|null>(null);
+ const [savedReview,setSavedReview]=useState<SavedReview|null>(null);
+ const reviewRequest=useRef<string|null>(null);
  const [sourceProgress,setSourceProgress]=useState<SourceProgress|null>(null),[sourceMessage,setSourceMessage]=useState('');
  const [captureUnavailable,setCaptureUnavailable]=useState(false),[lateArchive,setLateArchive]=useState<LateArchive|null>(null);
  const [capture,setCapture]=useState<Capture|null>(null);
@@ -27,7 +31,7 @@ export function BoundOwnerOpeningReview({branch,periodStart,day,ar,onBoundDay}:{
  const sourceRequest=useRef<string|null>(null);
  const generation=useRef(0);
  const controller=useRef<AbortController|null>(null);
- useEffect(()=>{generation.current++;controller.current?.abort();sourceRequest.current=null;lateRequest.current=null;captureRequest.current=null;setCapture(null);setCaptureUnavailable(false);setLateArchive(null);setSourceProgress(null);setSourceMessage('');setPlan(null);setChoices({});setValidated(false);setError(false);setBusy(false);},[branch,periodStart,day]);
+ useEffect(()=>{generation.current++;controller.current?.abort();sourceRequest.current=null;lateRequest.current=null;captureRequest.current=null;reviewRequest.current=null;setCapture(null);setValidatedPacket(null);setSavedReview(null);setCaptureUnavailable(false);setLateArchive(null);setSourceProgress(null);setSourceMessage('');setPlan(null);setChoices({});setValidated(false);setError(false);setBusy(false);},[branch,periodStart,day]);
  useEffect(()=>()=>{generation.current++;controller.current?.abort();onBoundDay(null);},[onBoundDay]);
  const label=(a:string,b:string)=>ar?a:b;
  const nextOpeningDay=()=>{const d=new Date(day+'T00:00:00Z');if(!Number.isFinite(d.getTime()))return null;d.setUTCDate(d.getUTCDate()+1);return d.toISOString().slice(0,10);};
@@ -35,7 +39,7 @@ export function BoundOwnerOpeningReview({branch,periodStart,day,ar,onBoundDay}:{
   if(busy)return;
   const token=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;
   const requestId=sourceRequest.current??crypto.randomUUID();sourceRequest.current=requestId;
-  setBusy(true);setError(false);setValidated(false);setSourceMessage('');
+  setBusy(true);setError(false);setValidated(false);setValidatedPacket(null);setSavedReview(null);reviewRequest.current=null;setSourceMessage('');
   try{
    for(let batch=0;batch<10;batch++){
     const result=await accounting.advanceFiscalOwnerPeriodSourcePlan({p_branch_id:branch,p_period_start:periodStart,p_through_date:day,p_request_id:requestId,p_limit:20},abort.signal);
@@ -76,7 +80,7 @@ export function BoundOwnerOpeningReview({branch,periodStart,day,ar,onBoundDay}:{
     ||!s||s.historical_nonoperation_certified!==false||![s.branches,s.expected_prior_days,s.pinned_prior_days,s.uncovered_prior_days].every(n=>Number.isInteger(n)&&n>=0)||s.branches===0||s.pinned_prior_days+s.uncovered_prior_days!==s.expected_prior_days){
     setSourceMessage(label('تعذر حفظ لقطة المصدر قبل نهاية الفترة؛ لم تُغلق الفترة.','Could not capture the source before cutoff; the period was not sealed.'));return;
    }
-   setCapture(p);setCaptureUnavailable(false);setLateArchive(null);setSourceProgress(null);setPlan(null);setChoices({});setValidated(false);onBoundDay(null);
+   setCapture(p);setSavedReview(null);setValidatedPacket(null);reviewRequest.current=null;setCaptureUnavailable(false);setLateArchive(null);setSourceProgress(null);setPlan(null);setChoices({});setValidated(false);onBoundDay(null);
    sourceRequest.current=null;lateRequest.current=null;
   }catch{if(token===generation.current)setSourceMessage(label('تعذر حفظ لقطة المصدر.','Source capture could not be saved.'));}
   finally{if(token===generation.current)setBusy(false);}
@@ -100,6 +104,32 @@ export function BoundOwnerOpeningReview({branch,periodStart,day,ar,onBoundDay}:{
    }
    setLateArchive(p);
   }catch{if(token===generation.current)setSourceMessage(label('تعذر حفظ الأرشيف المرصود.','Late archive could not be saved.'));}
+  finally{if(token===generation.current)setBusy(false);}
+ }
+ function validSavedReview(p:SavedReview|undefined|null,source:string,proposal?:string){
+  return !!p&&p.success===true&&p.available===true&&!!p.review_reference&&!!p.saved_at&&p.period_start===periodStart&&p.through_date===day
+   &&p.source_digest===source&&typeof p.proposal_digest==='string'&&(!proposal||p.proposal_digest===proposal)
+   &&typeof p.choice_count==='number'&&Number.isInteger(p.choice_count)&&p.choice_count>0
+   &&typeof p.category_count==='number'&&Number.isInteger(p.category_count)&&p.category_count>=p.choice_count
+   &&p.coverage_rechecked===true&&p.current_review_bound===true&&p.ready===false&&p.historically_certified===false&&p.whole_holdings_assessed===false
+   &&p.committed_fence_complete===false&&p.archive_complete===false&&p.owner_confirmation_available===false&&p.opening_applied===false&&p.receipt_created===false;
+ }
+ async function saveReview(){
+  if(busy||!validated||!validatedPacket||!plan?.source_digest||!plan.proposal_digest||plan.selected_start_bound!==true||plan.coverage_available!==true)return;
+  const token=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;
+  const requestId=reviewRequest.current??crypto.randomUUID();reviewRequest.current=requestId;
+  setBusy(true);setSourceMessage('');
+  try{
+   const result=await accounting.saveFiscalOwnerPeriodReview({p_branch_id:branch,p_period_start:periodStart,p_through_date:day,p_expected_source_digest:plan.source_digest,
+    p_expected_proposal_digest:plan.proposal_digest,p_choices:validatedPacket,p_request_id:requestId},abort.signal);
+   if(token!==generation.current)return;
+   const p=result.data;
+   const count=Object.values(validatedPacket).reduce((n,rows)=>n+Object.keys(rows).length,0);
+   if(result.error||!validSavedReview(p,plan.source_digest,plan.proposal_digest)||p?.choice_count!==count){
+    setSourceMessage(label('تعذر حفظ المراجعة أو تغير المصدر. لم يُفتح أي رصيد.','Review could not be saved or the source changed. No opening was applied.'));return;
+   }
+   setSavedReview(p);setValidated(false);setValidatedPacket(null);
+  }catch{if(token===generation.current)setSourceMessage(label('تعذر حفظ المراجعة.','Review could not be saved.'));}
   finally{if(token===generation.current)setBusy(false);}
  }
  async function request(check:boolean){
@@ -129,7 +159,7 @@ export function BoundOwnerOpeningReview({branch,periodStart,day,ar,onBoundDay}:{
    }
   }
   const token=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;
-  setBusy(true);setError(false);setValidated(false);
+  setBusy(true);setError(false);setValidated(false);setValidatedPacket(null);setSavedReview(null);reviewRequest.current=null;
   try{
    const result=await accounting.previewFiscalOwnerPeriodOpening({p_branch_id:branch,p_period_start:periodStart,p_through_date:day,p_expected_digest:check?plan!.source_digest!:null,p_choices:packet},abort.signal);
    if(token!==generation.current)return;
@@ -144,12 +174,36 @@ export function BoundOwnerOpeningReview({branch,periodStart,day,ar,onBoundDay}:{
    })))){
     setPlan(null);onBoundDay(null);setChoices({});setError(true);return;
    }
-   setPlan(p);onBoundDay(day);if(!check)setChoices({});else setValidated(true);
+   setPlan(p);onBoundDay(day);
+   if(check){setValidated(true);setValidatedPacket(packet);}
+   else{
+    setChoices({});
+    if(p.selected_start_bound===true&&p.coverage_available===true){
+     try{
+     const previous=await accounting.getFiscalOwnerPeriodReview({p_branch_id:branch,p_period_start:periodStart,p_through_date:day,p_expected_source_digest:p.source_digest},abort.signal);
+     if(token!==generation.current)return;
+     const saved=previous.data;
+     if(saved?.error==='FISCAL_OWNER_REVIEW_SOURCE_CHANGED'||saved?.error==='FISCAL_OWNER_REVIEW_COVERAGE_UNVERIFIED')
+      setSourceMessage(label('المراجعة المحفوظة لم تعد مطابقة للمصدر. راجع الاختيارات من جديد.','Saved review no longer matches the source. Review the choices again.'));
+     if(!previous.error&&validSavedReview(saved,p.source_digest)&&saved?.choices){
+      const restored:Record<string,Record<string,{mode:string;reason:string;amount:string}>>={};let count=0;let valid=true;
+      for(const [id,entries] of Object.entries(saved.choices)){
+       for(const [category,choice] of Object.entries(entries)){
+        if(!p.proposals?.[id]?.[category]||!['carry_known','owner_adjusted','default_zero_unverified','owner_cash_count_candidate','owner_external_statement_candidate'].includes(choice.mode)
+         ||typeof choice.reason!=='string'||!choice.reason.trim()||(choice.amount!==undefined&&(!Number.isFinite(choice.amount)||choice.amount<0))){valid=false;break;}
+        (restored[id]??={})[category]={mode:choice.mode,reason:choice.reason,amount:choice.amount===undefined?'':String(choice.amount)};count++;
+       }
+      }
+      if(valid&&count===saved.choice_count){setChoices(restored);setSavedReview(saved);}
+     }
+     }catch{/* A saved draft lookup must not discard the current read-only source review. */}
+    }
+   }
   }catch{if(token===generation.current){setPlan(null);onBoundDay(null);setChoices({});setError(true);}}
   finally{if(token===generation.current)setBusy(false);}
  }
  function edit(id:string,category:string,patch:Partial<{mode:string;reason:string;amount:string}>){
-  setValidated(false);setError(false);setChoices(old=>({...old,[id]:{...old[id],[category]:{...(old[id]?.[category]??{mode:'',reason:'',amount:''}),...patch}}}));
+  setValidated(false);setValidatedPacket(null);setSavedReview(null);reviewRequest.current=null;setError(false);setChoices(old=>({...old,[id]:{...old[id],[category]:{...(old[id]?.[category]??{mode:'',reason:'',amount:''}),...patch}}}));
  }
  return <section data-testid="bound-owner-opening-review" className="space-y-2 rounded border border-ui-border p-3">
   <h3 className="font-bold">{label('مراجعة افتتاح المؤسسة من المصدر','Review organization opening from source')}</h3>
@@ -198,6 +252,8 @@ export function BoundOwnerOpeningReview({branch,periodStart,day,ar,onBoundDay}:{
    </div>)}
    <button type="button" disabled={busy} onClick={()=>void request(true)} className="rounded border px-3 py-2">{label('مراجعة الاختيارات مع المصدر','Check choices against source')}</button>
    {validated&&<p role="status">{label('تمت مراجعة الاختيارات؛ لم تُحفظ ولم يُفتح أي رصيد.','Choices checked; nothing saved and no opening applied.')}</p>}
+   {validated&&validatedPacket&&Object.keys(validatedPacket).length>0&&plan.selected_start_bound===true&&plan.coverage_available===true&&<button type="button" disabled={busy} onClick={()=>void saveReview()} className="rounded border px-3 py-2">{label('حفظ المراجعة فقط','Save review only')}</button>}
+   {savedReview&&<p role="status" data-testid="fiscal-selected-owner-review-saved">{label('المراجعة محفوظة فقط؛ لم يُعتمد أي افتتاح ولم تُغلق الفترة.','Review saved only; no opening approved and no period sealed.')} · {savedReview.choice_count} / {savedReview.category_count} · {savedReview.saved_at}</p>}
   </>}
  </section>;
 }

@@ -13,6 +13,8 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const branchRow={id:branch,name:'QA owner branch',name_en:'QA owner branch',organization_id:org,is_active:true};
  const config={branch_id:branch,business_day_mode:'fixed_time',business_day_start:'08:00:00',business_day_end:'03:00:00',auto_close_shift_at_day_end:false,currency:'EGP'};
  const captureRequests:unknown[]=[];
+ const selectedReviewReads:unknown[]=[],selectedReviewSaves:unknown[]=[];let storedReviewChoices:unknown=null;
+ const reviewResult={success:true,available:true,review_reference:'qa-selected-review',saved_at:'2027-01-01T05:30:00Z',period_start:'2026-01-01',through_date:'2026-12-31',source_digest:'qa-bound-digest',proposal_digest:'qa-checked-proposal',choice_count:2,category_count:3,coverage_rechecked:true,current_review_bound:true,ready:false,historically_certified:false,whole_holdings_assessed:false,committed_fence_complete:false,archive_complete:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false};
  const consulted:unknown[]=[],planReads:unknown[]=[],periodReads:unknown[]=[],mutations:string[]=[],sourcePlanReads:Array<{p_request_id:string;p_branch_id:string;p_period_start:string;p_through_date:string;p_limit:number}>=[];
  const obligationReads:unknown[]=[],archiveReads:unknown[]=[],savedSalesReads:unknown[]=[];let receiptMode=false,lateMode=false,lateReceiptMode=false;const lateDateReports:unknown[]=[];const lateArchiveRequests:unknown[]=[],lateBasisRequests:unknown[]=[],lateProposalRequests:unknown[]=[];const frozenEnrichment:string[]=[];const coordinateCaptures:unknown[]=[],coordinateProposals:unknown[]=[];const cashKey='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',bankKey='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
  await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
@@ -40,6 +42,14 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   if(path.endsWith('/rpc/get_my_disabled_organization_modules'))return route.fulfill({json:[]});
   if(path.endsWith('/rpc/get_login_email'))return route.fulfill({json:{success:true,email:profile.email}});
   if(path.endsWith('/rpc/can_review_fiscal_period'))return route.fulfill({json:route.request().postDataJSON().p_branch_id===branch});
+  if(path.endsWith('/rpc/get_fiscal_owner_period_review')){
+   selectedReviewReads.push(route.request().postDataJSON());
+   return route.fulfill({json:storedReviewChoices?{...reviewResult,replay:true,choices:storedReviewChoices}:{success:true,available:false,ready:false}});
+  }
+  if(path.endsWith('/rpc/save_fiscal_owner_period_review')){
+   const payload=route.request().postDataJSON();selectedReviewSaves.push(payload);storedReviewChoices=payload.p_choices;
+   return route.fulfill({json:{...reviewResult,replay:false}});
+  }
   if(path.endsWith('/rpc/prepare_fiscal_period_capture')){
    const payload=route.request().postDataJSON();captureRequests.push(payload);
    return route.fulfill({json:{success:false,error:'FISCAL_LIVE_CUTOFF_REQUIRED'}});
@@ -182,6 +192,15 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  ]);
  await expect(scope.getByRole('button',{name:/Confirm close \(unavailable\)|اعتماد الإغلاق \(غير متاح\)/})).toBeDisabled();
  expect(mutations).toEqual([]);
+ await bound.getByRole('button',{name:'Save review only'}).click();
+ await expect(bound.getByTestId('fiscal-selected-owner-review-saved')).toContainText('Review saved only; no opening approved and no period sealed.');
+ expect(selectedReviewSaves).toEqual([{p_branch_id:branch,p_period_start:'2026-01-01',p_through_date:'2026-12-31',p_expected_source_digest:'qa-bound-digest',p_expected_proposal_digest:'qa-checked-proposal',p_request_id:expect.any(String),p_choices:{[branch]:{cash:{mode:'owner_cash_count_candidate',reason:'QA counted before first movement',amount:0,opening_date:'2027-01-01'},bank:{mode:'default_zero_unverified',reason:'QA pending only',amount:0}}}}]);
+ await bound.getByRole('button',{name:'Review opening plan'}).click();
+ await expect(bound.getByTestId('fiscal-selected-owner-review-saved')).toContainText('Review saved only');
+ await expect(bound.getByLabel('Cash plan choice')).toHaveValue('owner_cash_count_candidate');
+ await expect(bound.getByLabel('Cash amount')).toHaveValue('0');
+ expect(selectedReviewReads).toHaveLength(2);
+ await expect(scope.getByRole('button',{name:/Confirm close \(unavailable\)|اعتماد الإغلاق \(غير متاح\)/})).toBeDisabled();
  lateMode=true;
  await bound.getByRole('button',{name:'Capture source before cutoff'}).click();
  await expect(bound).toContainText('Could not capture the source before cutoff; the period was not sealed.');
