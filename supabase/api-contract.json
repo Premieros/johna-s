@@ -995,6 +995,13 @@
       ]
     },
     {
+      "name": "get_procurement_selected_quote_order_state",
+      "params": [
+        "branch_id",
+        "quotation_id"
+      ]
+    },
+    {
       "name": "get_product_costing_detail",
       "params": [
         "branch_id",
@@ -1480,6 +1487,18 @@
         "operation_id",
         "reason",
         "to_warehouse_id"
+      ]
+    },
+    {
+      "name": "process_procurement_selected_quote_order",
+      "params": [
+        "branch_id",
+        "notes",
+        "payment_method",
+        "quotation_id",
+        "source_digest",
+        "supplier_id",
+        "warehouse_id"
       ]
     },
     {
