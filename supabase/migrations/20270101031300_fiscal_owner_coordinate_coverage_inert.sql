@@ -17,15 +17,33 @@ BEGIN
  IF w IS NULL OR w->>'terminal_valid' IS DISTINCT FROM 'true' OR cutoff IS NULL THEN RETURN jsonb_build_object('covered',false,'reason','GL_TERMINAL_UNKNOWN'); END IF;
  SELECT count(*) INTO n FROM (SELECT l.id FROM public.journal_entries j JOIN public.journal_entry_lines l ON l.journal_entry_id=j.id WHERE j.branch_id=p_branch LIMIT 20001)q;
  IF n>20000 THEN RETURN jsonb_build_object('covered',false,'reason','GL_SOURCE_LIMIT'); END IF;
- WITH facts AS MATERIALIZED (
-  SELECT j.id,md5(to_jsonb(j)::text) header_digest,private.fiscal_late_party_journal_fact(o,c,p_branch,j.id,cutoff,p_through) fact FROM public.journal_entries j WHERE j.branch_id=p_branch LIMIT 20001
+ WITH headers AS MATERIALIZED (
+  SELECT j.* FROM public.journal_entries j WHERE j.branch_id=p_branch LIMIT 20001
+ ), line_facts AS MATERIALIZED (
+  SELECT j.id,j.created_at,j.entry_date,md5(to_jsonb(j)::text) header_digest,
+   md5(jsonb_build_array(to_jsonb(j),coalesce(jsonb_agg(to_jsonb(l) ORDER BY l.id) FILTER(WHERE l.id IS NOT NULL),'[]'::jsonb))::text) source_digest,
+   count(l.id) line_count,sum(l.debit) dr,sum(l.credit) cr,
+   bool_or(l.id IS NULL OR l.debit IS NULL OR l.credit IS NULL OR l.debit<0 OR l.credit<0 OR (l.debit>0 AND l.credit>0) OR (l.debit=0 AND l.credit=0)
+    OR l.created_at IS DISTINCT FROM j.created_at OR coa.id IS NULL OR coa.branch_id IS DISTINCT FROM p_branch
+    OR (l.customer_id IS NOT NULL AND (cu.id IS NULL OR cu.branch_id IS DISTINCT FROM p_branch))
+    OR (l.supplier_id IS NOT NULL AND (su.id IS NULL OR su.branch_id IS DISTINCT FROM p_branch))
+    OR (l.customer_id IS NOT NULL AND l.supplier_id IS NOT NULL)) invalid
+  FROM headers j LEFT JOIN public.journal_entry_lines l ON l.journal_entry_id=j.id LEFT JOIN public.chart_of_accounts coa ON coa.id=l.account_id
+  LEFT JOIN public.customers cu ON cu.id=l.customer_id LEFT JOIN public.suppliers su ON su.id=l.supplier_id
+  GROUP BY j.id,j.created_at,j.entry_date,to_jsonb(j)
+ ), facts AS MATERIALIZED (
+  SELECT j.id,j.header_digest,j.source_digest,
+   CASE WHEN j.line_count>=2 AND j.invalid IS FALSE AND j.dr>0 AND j.dr=j.cr AND j.created_at<cutoff AND j.entry_date<=p_through THEN 'old_recorded_book'
+    WHEN j.line_count>=2 AND j.invalid IS FALSE AND j.dr>0 AND j.dr=j.cr AND j.created_at>=cutoff AND j.created_at<=o.observed_at AND j.entry_date>p_through
+     AND k.proof_status='verified_journal' AND k.source_digest=j.source_digest AND k.effective_date=j.entry_date THEN 'new_verified_movement' END proof_class
+  FROM line_facts j LEFT JOIN private.fiscal_late_existing_core_pin k ON k.projection_id=c.id AND k.branch_id=p_branch AND k.source_kind='journal' AND k.source_id=j.id::text
  ), sources AS MATERIALIZED (
-  SELECT count(*) total,count(*) FILTER(WHERE fact IS NULL) unresolved,
-   coalesce(jsonb_agg(jsonb_build_array(id,header_digest,fact->>'source_digest',fact->>'class') ORDER BY id),'[]'::jsonb) refs FROM facts
+  SELECT count(*) total,count(*) FILTER(WHERE proof_class IS NULL) unresolved,
+   coalesce(jsonb_agg(jsonb_build_array(id,header_digest,source_digest,proof_class) ORDER BY id),'[]'::jsonb) refs FROM facts
  ), book AS (
-  SELECT l.account_id,sum(l.debit-l.credit) FILTER(WHERE f.fact->>'class'='old_recorded_book') old_amount,
-    sum(l.debit-l.credit) FILTER(WHERE f.fact->>'class'='new_verified_movement') new_amount
-  FROM facts f JOIN public.journal_entry_lines l ON l.journal_entry_id=f.id WHERE f.fact IS NOT NULL GROUP BY l.account_id
+  SELECT l.account_id,sum(l.debit-l.credit) FILTER(WHERE f.proof_class='old_recorded_book') old_amount,
+    sum(l.debit-l.credit) FILTER(WHERE f.proof_class='new_verified_movement') new_amount
+  FROM facts f JOIN public.journal_entry_lines l ON l.journal_entry_id=f.id WHERE f.proof_class IS NOT NULL GROUP BY l.account_id
  )
  SELECT s.total,s.unresolved,s.refs,(SELECT coalesce(jsonb_agg(jsonb_build_object('account_id',b.account_id,'recorded_old_book_amount',b.old_amount,'verified_new_movement',b.new_amount) ORDER BY b.account_id),'[]'::jsonb) FROM book b)
  INTO n,bad,proof,amounts FROM sources s;
