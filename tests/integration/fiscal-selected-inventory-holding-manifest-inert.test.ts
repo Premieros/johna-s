@@ -351,6 +351,26 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
    expect(warehouseKey).toBeTruthy();
    const candidate=await operation(a,ids.users.owner,saveEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,randomUUID(),{[warehouseKey!]:{mode:'unavailable'}}]);
    expect(candidate,JSON.stringify(candidate)).toMatchObject({success:true,saved_document_candidates:0,saved_unavailable:1,current_source_rechecked:true,known_obligations_preserved:true,owner_documents_verified:false,opening_applied:false,receipt_created:false});
+   const treasuryPage=await operation(a,ids.users.owner,pageEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,ids.branchA,'treasury',0,25]) as Result&{rows?:Array<{key:string;scope_valid:boolean;document_type:string;candidate:unknown}>};
+   const cashKey=treasuryPage.rows?.find(x=>x.scope_valid&&x.document_type==='cash_count')?.key;
+   expect(cashKey).toBeTruthy();expect(treasuryPage.rows?.find(x=>x.key===cashKey)?.candidate).toBeNull();
+   const cashEvidence=(amount:string,currency='EGP')=>({[cashKey!]:{mode:'document_candidate',document_date:day,reference:'QA physical cash count reference',document_amount:amount,document_currency:currency}});
+   const cashRequest=randomUUID();
+   expect(await operation(a,ids.users.super_admin,saveEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,cashRequest,cashEvidence('0')])).toMatchObject({success:false,error:'FISCAL_HOLDINGS_SCOPE_UNKNOWN'});
+   expect(await operation(a,ids.users.owner,saveEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,randomUUID(),cashEvidence('-1')])).toMatchObject({success:false,error:'FISCAL_HOLDINGS_DOCUMENT_AMOUNT_INVALID'});
+   expect(await operation(a,ids.users.owner,saveEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,randomUUID(),cashEvidence('1.999')])).toMatchObject({success:false,error:'FISCAL_HOLDINGS_CANDIDATE_INVALID'});
+   expect(await operation(a,ids.users.owner,saveEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,randomUUID(),{[warehouseKey!]:{mode:'document_candidate',document_date:day,reference:'QA unsupported monetary warehouse document',document_amount:'0',document_currency:'EGP'}}])).toMatchObject({success:false,error:'FISCAL_HOLDINGS_CANDIDATE_INVALID'});
+   const cashSaved=await operation(a,ids.users.owner,saveEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,cashRequest,cashEvidence('0.00')]);
+   expect(cashSaved,JSON.stringify(cashSaved)).toMatchObject({success:true,saved_document_candidates:1,saved_unavailable:0,known_obligations_preserved:true,owner_documents_verified:false,opening_applied:false,receipt_created:false});
+   expect(await operation(a,ids.users.owner,saveEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,cashRequest,cashEvidence('0')])).toEqual(cashSaved);
+   expect(await operation(a,ids.users.owner,saveEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,cashRequest,cashEvidence('1')])).toMatchObject({success:false,error:'FISCAL_REQUEST_CONFLICT'});
+   const cashReopened=await operation(a,ids.users.owner,pageEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,ids.branchA,'treasury',0,25]);
+   expect(cashReopened).toMatchObject({success:true,owner_documents_verified:false,opening_applied:false,receipt_created:false,rows:expect.arrayContaining([expect.objectContaining({key:cashKey,candidate:{mode:'document_candidate',document_date:day,reference:'QA physical cash count reference',document_amount:'0',document_currency:'EGP',amount_status:'owner_document_candidate',document_date_class:'boundary_dated_candidate',verified:false}})])});
+   const bankKey=treasuryPage.rows?.find(x=>x.scope_valid&&x.document_type==='bank_statement')?.key;
+   expect(bankKey).toBeTruthy();
+   const bankEvidence={[bankKey!]:{mode:'document_candidate',document_date:day,reference:'QA bank statement reference',document_amount:'-5.20',document_currency:'EGP'}};
+   expect(await operation(a,ids.users.owner,saveEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,randomUUID(),bankEvidence])).toMatchObject({success:true,saved_document_candidates:1,owner_documents_verified:false,opening_applied:false,receipt_created:false});
+   expect(await operation(a,ids.users.owner,pageEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,ids.branchA,'treasury',0,25])).toMatchObject({success:true,rows:expect.arrayContaining([expect.objectContaining({key:bankKey,candidate:expect.objectContaining({document_amount:'-5.2',document_currency:'EGP',amount_status:'owner_document_candidate',verified:false})})])});
    expect((await a.query("SELECT has_table_privilege('authenticated','private.fiscal_selected_period_owner_review','SELECT') accessible")).rows[0].accessible).toBe(false);
    await a.query('SAVEPOINT owner_review_immutable');try{
     await expect(a.query("UPDATE private.fiscal_selected_period_owner_review SET choices='{}' WHERE id=$1",[savedReview.review_reference])).rejects.toThrow();

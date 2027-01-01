@@ -4,17 +4,20 @@ import type {FiscalOwnerHoldingsEvidence,FiscalOwnerHoldingsRow} from '@/api/dom
 import {useBranches} from '@/hooks/useBranches';
 
 type Props={branch:string;sourceClass:'selected_period_review'|'late_coordinate_review';reviewReference:string;sourceDigest:string;ar:boolean};
-type Input={mode:''|'document_candidate'|'unavailable';date:string;reference:string};
-type Entry={mode:'unavailable'}|{mode:'document_candidate';document_date:string;reference:string};
+type Input={mode:''|'document_candidate'|'unavailable';date:string;reference:string;amount:string;currency:string};
+type Entry={mode:'unavailable'}|{mode:'document_candidate';document_date:string;reference:string;document_amount?:string;document_currency?:string};
 const kinds=[['treasury','الخزائن والحسابات','Treasury accounts'],['warehouse','المخازن','Warehouses'],['customer','العملاء','Customers'],['supplier','الموردون','Suppliers'],['settlement','تسويات الدفع','Payment settlements'],['unscoped_stock','خامات غير موزعة','Unallocated stock'],['gl','الحسابات','General ledger'],['open_work','العمليات المفتوحة','Open work'],['unallocated','نطاق غير مطابق','Unmatched scope']] as const;
 const docs:Record<string,[string,string]>={cash_count:['محضر جرد النقدية','Cash count document'],bank_statement:['كشف حساب البنك','Bank statement'],settlement_document:['كشف تسوية طرق الدفع','Payment settlement document'],warehouse_count:['محضر جرد المخزن','Warehouse count document'],customer_statement:['كشف حساب العميل','Customer statement'],supplier_statement:['كشف حساب المورد','Supplier statement'],unallocated_stock_review:['تسوية نطاق المخزون','Stock scope reconciliation'],gl_document:['كشف الحسابات','Ledger document'],open_work_register:['كشف العمليات المفتوحة','Open work register'],scope_reconciliation:['تدقيق النطاق','Scope reconciliation']};
-const blank:Input={mode:'',date:'',reference:''};
+const blank:Input={mode:'',date:'',reference:'',amount:'',currency:''};
+const amountPattern=/^-?\d{1,12}(\.\d{1,2})?$/;
+const currencyPattern=/^[A-Z]{3}$/;
+const monetary=(r:FiscalOwnerHoldingsRow)=>r.kind==='treasury'&&['cash_count','bank_statement'].includes(r.document_type);
 const size=25;
 const datePattern=/^\d{4}-\d{2}-\d{2}$/;
 const keyPattern=/^[0-9a-f]{32}$/;
 const positiveInt=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
 function seedInput(rows:FiscalOwnerHoldingsRow[]){
- return Object.fromEntries(rows.map(x=>[x.key,x.candidate?{mode:x.candidate.mode,date:x.candidate.document_date??'',reference:x.candidate.reference??''}:{...blank}]));
+ return Object.fromEntries(rows.map(x=>[x.key,x.candidate?{mode:x.candidate.mode,date:x.candidate.document_date??'',reference:x.candidate.reference??'',amount:x.candidate.document_amount??'',currency:x.candidate.document_currency??''}:{...blank}]));
 }
 export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,sourceDigest,ar}:Props){
  const {branches}=useBranches();const l=(a:string,b:string)=>ar?a:b;
@@ -38,7 +41,8 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
    &&positiveInt(p?.filtered_count)&&positiveInt(p?.document_candidate_count)&&positiveInt(p?.unavailable_count)&&Array.isArray(p?.rows)&&p.rows.length<=size&&new Set(p.rows.map(r=>r.key)).size===p.rows.length
    &&p.rows.every(r=>keyPattern.test(r.key)&&s.branch_scope?.includes(r.branch_id)&&kinds.some(k=>k[0]===r.kind)&&!!docs[r.document_type]&&typeof r.scope_valid==='boolean'&&r.verified===false
     &&(r.label===null||typeof r.label==='string')&&(r.scope_valid?positiveInt(r.record_count):r.record_count===null)
-    &&(r.candidate===null||(r.candidate.verified===false&&['unavailable','document_candidate'].includes(r.candidate.mode))));
+    &&(r.candidate===null||(r.candidate.verified===false&&['unavailable','document_candidate'].includes(r.candidate.mode)
+     &&(r.candidate.document_amount===undefined?r.candidate.document_currency===undefined&&r.candidate.amount_status===undefined:monetary(r)&&r.candidate.mode==='document_candidate'&&r.candidate.amount_status==='owner_document_candidate'&&amountPattern.test(r.candidate.document_amount)&&typeof r.candidate.document_currency==='string'&&currencyPattern.test(r.candidate.document_currency)))));
  }
  async function loadPage(s:FiscalOwnerHoldingsEvidence,at:number,b:string,k:string,token:number,signal:AbortSignal){
   const r=await accounting.getFiscalOwnerHoldingsEvidencePage({p_branch_id:branch,p_scope_id:s.scope_reference!,p_scope_digest:s.scope_digest!,p_filter_branch_id:b||null,p_kind:k||null,p_offset:at,p_limit:size},signal);
@@ -74,7 +78,13 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
    const row=page.rows.find(x=>x.key===key),v=input[key];if(!row||!v||!v.mode){setMessage(l('اختر مستندًا أو غير متاح لكل صف تعدله.','Choose a document or unavailable for each edited row.'));return;}
    if(v.mode==='unavailable'){entries[key]={mode:'unavailable'};continue;}
    if(!row.scope_valid||!v.reference.trim()||!datePattern.test(v.date)||v.date<scope.through_date!){setMessage(l('أدخل تاريخ المستند الفعلي ومرجعه، وليس تاريخًا مفترضًا.','Enter the actual document date and reference, not an assumed date.'));return;}
-   entries[key]={mode:'document_candidate',document_date:v.date,reference:v.reference.trim()};
+   const amount=v.amount.trim(),currency=v.currency.trim().toUpperCase();
+   if(amount||currency){
+    if(!monetary(row)||!amountPattern.test(amount)||!currencyPattern.test(currency)||(row.document_type==='cash_count'&&Number(amount)<0)){
+      setMessage(l('أدخل مبلغ المستند وعملته كما هما، أو اتركهما فارغين.','Enter the actual document amount and currency, or leave both blank.'));return;
+    }
+    entries[key]={mode:'document_candidate',document_date:v.date,reference:v.reference.trim(),document_amount:amount,document_currency:currency};
+   }else entries[key]={mode:'document_candidate',document_date:v.date,reference:v.reference.trim()};
   }
   const payload=JSON.stringify(entries);const req=saveRequest.current?.payload===payload?saveRequest.current.id:crypto.randomUUID();saveRequest.current={id:req,payload};
   const {token,abort}=begin();setSaved(false);
@@ -94,6 +104,7 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
   <h3 className="font-bold">{l('مستندات الأرصدة الفعلية','Actual holdings documents')}</h3>
   <p>{l('يجهز المالك محاضر الجرد وكشوف الحسابات لكل مخزن وطرف وحساب. الأعداد المعروضة هي سجلات وليست أرصدة أو كميات.','The owner prepares count documents and statements for each warehouse, party and account. Displayed counts are records, not balances or quantities.')}</p>
   <p>{l('التاريخ هو تاريخ المستند الحقيقي. المستندات المقدمة لاحقًا ليست إثباتًا تاريخيًا تلقائيًا، وتظل كل الالتزامات المسجلة محفوظة.','Use the actual document date. Later documents do not automatically verify historical holdings; all recorded obligations remain protected.')}</p>
+  <p>{l('يمكن تسجيل مبلغ مستند الخزنة أو البنك وعملته فقط إن كان معروفًا. الصفر المدخل صراحة يختلف عن عدم معرفة المبلغ. لا يعتمد كرصيد افتتاحي تلقائيًا.','Enter a cash-count or bank-statement amount and currency only if known. Explicit zero is different from unknown. Neither applies an opening balance.')}</p>
   <button type="button" disabled={busy||dirty.length>0} onClick={()=>void prepare()} className="rounded border px-3 py-2">{l('تجهيز قائمة المستندات','Prepare documentary evidence checklist')}</button>
   {scope&&<p role="status" data-testid="holdings-evidence-scope">{scope.period_start} → {scope.through_date} · {l('بداية الفترة الجديدة','New period starts')} {scope.opening_date} · {l('النطاق المرصود','Observed scope')} {scope.coordinate_count} · {scope.observed_at}</p>}
   {page&&scope&&<>
@@ -102,10 +113,12 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
     <label>{l('النوع','Type')} <select aria-label={l('نوع المستند','Document type')} value={kind} disabled={busy||dirty.length>0} onChange={e=>void navigate(0,filterBranch,e.target.value)}><option value="">{l('الكل','All')}</option>{kinds.map(([id,a,b])=><option key={id} value={id}>{l(a,b)}</option>)}</select></label>
     <span>{l('مستندات مقترحة','Document candidates')}: {page.document_candidate_count} · {l('غير متاح','Unavailable')}: {page.unavailable_count}</span>
    </div>
-   <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-sm"><thead><tr><th className="p-2 text-start">{l('النطاق','Scope')}</th><th className="p-2 text-start">{l('المستند المطلوب','Required document')}</th><th className="p-2">{l('السجلات','Records')}</th><th className="p-2">{l('الحالة','Status')}</th><th className="p-2">{l('التاريخ','Date')}</th><th className="p-2">{l('المرجع','Reference')}</th></tr></thead><tbody>
-    {(page.rows??[]).map(r=>{const v=input[r.key]??blank;const k=kinds.find(x=>x[0]===r.kind);const name=r.label??(k?l(k[1],k[2]):l('النطاق','Scope'));const d=docs[r.document_type];return <tr key={r.key} data-testid="holdings-evidence-row"><th className="p-2 text-start">{branches.find(b=>b.id===r.branch_id)?.name} · {name}</th><td className="p-2">{l(d[0],d[1])}{!r.scope_valid&&<span className="block text-red-600">{l('تعارض في النطاق','Scope issue')}</span>}</td><td className="p-2 text-center">{r.record_count??'—'}</td><td className="p-2"><select aria-label={name+' '+l('حالة المستند','document status')} value={v.mode} disabled={busy} onChange={e=>edit(r.key,{mode:e.target.value as Input['mode'],date:'',reference:''})}><option value="">{l('لم يحدد','Not selected')}</option>{r.scope_valid&&<option value="document_candidate">{l('مستند مرجعي','Document reference')}</option>}<option value="unavailable">{l('غير متاح','Unavailable')}</option></select></td>
+   <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-sm"><thead><tr><th className="p-2 text-start">{l('النطاق','Scope')}</th><th className="p-2 text-start">{l('المستند المطلوب','Required document')}</th><th className="p-2">{l('السجلات','Records')}</th><th className="p-2">{l('الحالة','Status')}</th><th className="p-2">{l('التاريخ','Date')}</th><th className="p-2">{l('المرجع','Reference')}</th><th className="p-2">{l('مبلغ المستند (اختياري)','Document amount (optional)')}</th><th className="p-2">{l('العملة','Currency')}</th></tr></thead><tbody>
+    {(page.rows??[]).map(r=>{const v=input[r.key]??blank;const k=kinds.find(x=>x[0]===r.kind);const name=r.label??(k?l(k[1],k[2]):l('النطاق','Scope'));const d=docs[r.document_type];return <tr key={r.key} data-testid="holdings-evidence-row"><th className="p-2 text-start">{branches.find(b=>b.id===r.branch_id)?.name} · {name}</th><td className="p-2">{l(d[0],d[1])}{!r.scope_valid&&<span className="block text-red-600">{l('تعارض في النطاق','Scope issue')}</span>}</td><td className="p-2 text-center">{r.record_count??'—'}</td><td className="p-2"><select aria-label={name+' '+l('حالة المستند','document status')} value={v.mode} disabled={busy} onChange={e=>edit(r.key,{mode:e.target.value as Input['mode'],date:'',reference:'',amount:'',currency:''})}><option value="">{l('لم يحدد','Not selected')}</option>{r.scope_valid&&<option value="document_candidate">{l('مستند مرجعي','Document reference')}</option>}<option value="unavailable">{l('غير متاح','Unavailable')}</option></select></td>
      <td className="p-2">{v.mode==='document_candidate'&&<input type="date" aria-label={name+' '+l('تاريخ المستند','document date')} min={scope.through_date} value={v.date} disabled={busy} onChange={e=>edit(r.key,{date:e.target.value})}/>}</td>
-     <td className="p-2">{v.mode==='document_candidate'&&<input maxLength={200} aria-label={name+' '+l('مرجع المستند','document reference')} value={v.reference} disabled={busy} onChange={e=>edit(r.key,{reference:e.target.value})}/>}</td></tr>;})}
+     <td className="p-2">{v.mode==='document_candidate'&&<input maxLength={200} aria-label={name+' '+l('مرجع المستند','document reference')} value={v.reference} disabled={busy} onChange={e=>edit(r.key,{reference:e.target.value})}/>}</td>
+     <td className="p-2">{monetary(r)&&v.mode==='document_candidate'&&<input inputMode="decimal" maxLength={16} aria-label={name+' '+l('مبلغ المستند','document amount')} value={v.amount} disabled={busy} onChange={e=>edit(r.key,{amount:e.target.value})}/>}</td>
+     <td className="p-2">{monetary(r)&&v.mode==='document_candidate'&&<input maxLength={3} aria-label={name+' '+l('عملة المستند','document currency')} value={v.currency} disabled={busy} onChange={e=>edit(r.key,{currency:e.target.value.toUpperCase()})}/>}</td></tr>;})}
    </tbody></table></div>
    <div className="flex flex-wrap items-center gap-2"><button type="button" disabled={busy||dirty.length>0||offset===0} onClick={()=>void navigate(Math.max(0,offset-size),filterBranch,kind)}>{l('السابق','Previous')}</button>
     <span>{page.filtered_count?offset+1:0}–{Math.min(offset+size,page.filtered_count??0)} / {page.filtered_count}</span>

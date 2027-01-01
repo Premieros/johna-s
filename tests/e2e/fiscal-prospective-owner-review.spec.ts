@@ -22,7 +22,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const evidenceKeys={warehouse:'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',customer:'ffffffffffffffffffffffffffffffff',treasury:'11111111111111111111111111111111'};
  function evidenceScope(p:{p_source_class:string;p_review_id:string;p_source_digest:string}){const late=p.p_source_class==='late_coordinate_review';return {success:true,scope_reference:late?'qa-holdings-late':'qa-holdings-selected',scope_digest:(late?'d':'c').repeat(32),source_class:p.p_source_class,review_reference:p.p_review_id,source_digest:p.p_source_digest,period_start:'2026-01-01',through_date:'2026-12-31',opening_date:'2027-01-01',observed_at:'2027-01-01T06:20:00Z',branch_scope:[branch],coordinate_count:3,record_counts_not_balances:true,known_obligations_preserved:true,owner_documents_verified:false,historically_certified:false,whole_holdings_assessed:false,owner_confirmation_available:false,ready:false,opening_applied:false,receipt_created:false};}
  const evidenceScopes=new Map<string,ReturnType<typeof evidenceScope>>();
- const evidenceChoices=new Map<string,Record<string,{mode:string;document_date?:string;reference?:string;verified?:boolean;document_date_class?:string}>>();
+ const evidenceChoices=new Map<string,Record<string,{mode:string;document_date?:string;reference?:string;verified?:boolean;document_date_class?:string;document_amount?:string;document_currency?:string;amount_status?:string}>>();
  const consulted:unknown[]=[],planReads:unknown[]=[],periodReads:unknown[]=[],mutations:string[]=[],sourcePlanReads:Array<{p_request_id:string;p_branch_id:string;p_period_start:string;p_through_date:string;p_limit:number}>=[];
  const obligationReads:unknown[]=[],archiveReads:unknown[]=[],savedSalesReads:unknown[]=[];let receiptMode=false,lateMode=false,lateReceiptMode=false;const lateDateReports:unknown[]=[];const lateArchiveRequests:unknown[]=[],lateBasisRequests:unknown[]=[],lateProposalRequests:unknown[]=[];const frozenEnrichment:string[]=[];const coordinateCaptures:unknown[]=[],coordinateProposals:unknown[]=[];const cashKey='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',bankKey='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
  await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
@@ -83,7 +83,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   if(path.endsWith('/rpc/save_fiscal_owner_holdings_evidence')){
    const payload=route.request().postDataJSON();evidenceSaves.push(payload);const s=evidenceScopes.get(payload.p_scope_id);if(!s)return route.fulfill({json:{success:false}});
    const entries=payload.p_entries as Record<string,{mode:string;document_date?:string;reference?:string}>;
-   const stored={...evidenceChoices.get(s.scope_reference),...Object.fromEntries(Object.entries(entries).map(([key,c])=>[key,{...c,verified:false,...(c.mode==='document_candidate'?{document_date_class:'boundary_dated_candidate'}:{})}]))};evidenceChoices.set(s.scope_reference,stored);
+   const stored={...evidenceChoices.get(s.scope_reference),...Object.fromEntries(Object.entries(entries).map(([key,c])=>[key,{...c,verified:false,...(c.mode==='document_candidate'?{document_date_class:'boundary_dated_candidate'}:{}),...('document_amount' in c?{amount_status:'owner_document_candidate'}:{})}]))};evidenceChoices.set(s.scope_reference,stored);
    return route.fulfill({json:{...s,submission_digest:'qa-evidence-submission',submitted_at:'2027-01-01T06:21:00Z',saved_document_candidates:Object.values(entries).filter(c=>c.mode==='document_candidate').length,saved_unavailable:Object.values(entries).filter(c=>c.mode==='unavailable').length,current_source_rechecked:true}});
   }
   if(path.endsWith('/rpc/get_fiscal_owner_period_review')){
@@ -252,13 +252,21 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await holdings.getByLabel('QA Warehouse document date').fill('2026-12-31');
  await holdings.getByLabel('QA Warehouse document reference').fill('QA actual count document reference');
  await holdings.getByLabel('QA Customer document status').selectOption('unavailable');
+ await holdings.getByLabel('QA Cash document status').selectOption('document_candidate');
+ await holdings.getByLabel('QA Cash document date').fill('2026-12-31');
+ await holdings.getByLabel('QA Cash document reference').fill('QA actual cash count document');
+ await holdings.getByLabel('QA Cash document amount').fill('0');
+ await holdings.getByLabel('QA Cash document currency').fill('EGP');
  await holdings.getByRole('button',{name:'Save evidence candidates only'}).click();
  await expect(holdings.getByTestId('holdings-candidates-saved')).toContainText('Holdings are not verified and no period was sealed.');
  expect(evidencePrepares[0]).toMatchObject({p_branch_id:branch,p_source_class:'selected_period_review',p_review_id:'qa-selected-review',p_source_digest:'qa-bound-digest'});
- expect(evidenceSaves[0]).toMatchObject({p_entries:{[evidenceKeys.warehouse]:{mode:'document_candidate',document_date:'2026-12-31',reference:'QA actual count document reference'},[evidenceKeys.customer]:{mode:'unavailable'}}});
+ expect(evidenceSaves[0]).toMatchObject({p_entries:{[evidenceKeys.warehouse]:{mode:'document_candidate',document_date:'2026-12-31',reference:'QA actual count document reference'},[evidenceKeys.customer]:{mode:'unavailable'},[evidenceKeys.treasury]:{mode:'document_candidate',document_date:'2026-12-31',reference:'QA actual cash count document',document_amount:'0',document_currency:'EGP'}}});
  await holdings.getByLabel('Document type').selectOption('warehouse');
  await expect(holdings.getByTestId('holdings-evidence-row')).toHaveCount(1);
  await expect(holdings.getByLabel('QA Warehouse document reference')).toHaveValue('QA actual count document reference');
+ await holdings.getByLabel('Document type').selectOption('treasury');
+ await expect(holdings.getByLabel('QA Cash document amount')).toHaveValue('0');
+ await expect(holdings.getByLabel('QA Cash document currency')).toHaveValue('EGP');
  lateMode=true;
  await bound.getByRole('button',{name:'Capture source before cutoff'}).click();
  await expect(bound).toContainText('Could not capture the source before cutoff; the period was not sealed.');
