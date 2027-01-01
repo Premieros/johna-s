@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {accounting} from '@/api';
+import {OwnerCardSettlementCandidates} from './OwnerCardSettlementCandidates';
 import type {FiscalOpeningCandidateInput,FiscalOpeningCandidateMode,FiscalOpeningCandidateScope,FiscalOpeningCandidateSave} from '@/api/domains/accounting';
 type Draft={mode:FiscalOpeningCandidateMode|'';amount:string;date:string;reference:string};
 const empty:Draft={mode:'',amount:'',date:'',reference:''};
@@ -68,7 +69,7 @@ export function OwnerOpeningCandidates({branch,from,to,ar}:{branch:string;from:s
  }
  return <section className="space-y-3 rounded border border-ui-border p-3" data-testid="owner-opening-candidates">
   <h3 className="font-bold">{l('مقترحات أرصدة افتتاح الفترة الجديدة','Proposed opening balances')}</h3>
-  <p>{l('لا تعِد إدخال المبيعات أو الإقفالات أو المديونيات الموجودة. أدخل فقط الرصيد الفعلي للخزنة أو البنك المثبت بمستند عند الحد الفاصل. مبيعات الفيزا ليست رصيد البنك؛ احتفظ بكشوف المبالغ غير المسوّاة لكل مزود دفع للمراجعة اللاحقة.','Do not enter sales, saved closes or recorded debts again. Enter only physical cash or bank holdings supported by a boundary document. Card sales are not a bank balance; retain each provider’s unsettled-payment statements for later review.')}</p>
+  <p>{l('لا تعِد إدخال المبيعات أو الإقفالات أو المديونيات الموجودة. أدخل فقط الرصيد الفعلي للخزنة أو البنك المثبت بمستند عند الحد الفاصل. مبيعات الفيزا ليست رصيد البنك؛ أدخل مستندات المبالغ غير المسوّاة في قسم البطاقات أدناه.','Do not enter sales, saved closes or recorded debts again. Enter only physical cash or bank holdings supported by a boundary document. Card sales are not a bank balance; enter the documents for unsettled payments in the card section below.')}</p>
   <p className="text-sm">{l('استخدم مرجعًا داخليًا قصيرًا للمستند فقط، لا رقم الحساب أو البطاقة أو بيانات شخصية.','Use a short internal document reference only, not bank/card numbers or personal details.')}</p>
   <button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={()=>void load()}>{l('قراءة الحسابات لمقترح الافتتاح','Load accounts for opening proposal')}</button>
   {error&&<p role="alert">{error}</p>}
@@ -95,6 +96,7 @@ export function OwnerOpeningCandidates({branch,from,to,ar}:{branch:string;from:s
    })}
    <button type="button" className="rounded bg-ui-primary px-3 py-2 text-ui-primary-fg" disabled={busy||!build()} onClick={()=>void save()}>{l('حفظ المقترح فقط','Save proposal only')}</button>
    {saved&&<p role="status">{l('تم حفظ المقترح، دون تعديل رصيد أو إغلاق فترة.','Proposal saved; no balance changed or period sealed.')} {saved.count} · {saved.reference}</p>}
+  {scope.scope_digest&&<OwnerCardSettlementCandidates key={scope.scope_digest} branch={branch} from={from} to={to} ar={ar} accountScopeDigest={scope.scope_digest}/>}
   </>}
  </section>;
 }
