@@ -50,6 +50,7 @@ BEGIN
  IF NOT FOUND THEN RETURN jsonb_build_object('success',false,'error','BRANCH_MISMATCH'); END IF;
  SELECT * INTO r FROM private.fiscal_period_current_receipt(org);
  IF r.id IS NULL THEN RETURN public.next_sale_document_number('sale'); END IF;
+ IF NOT (r.final_boundaries ? p_branch_id::text) THEN RETURN jsonb_build_object('success',false,'error','FISCAL_ONLINE_SOURCE_REQUIRED'); END IF;
  PERFORM 1 FROM private.fiscal_period_registry WHERE branch_id=p_branch_id AND organization_id=org FOR SHARE NOWAIT;
  PERFORM 1 FROM public.branch_settings WHERE branch_id=p_branch_id FOR SHARE NOWAIT;
  PERFORM 1 FROM public.business_day_state WHERE branch_id=p_branch_id FOR SHARE NOWAIT;
@@ -58,6 +59,14 @@ BEGIN
  IF v_source IS NULL OR (v_source->>'date')::date<=r.through_date THEN RETURN jsonb_build_object('success',false,'error','FISCAL_ONLINE_RELOAD_WORKDAY'); END IF;
  v_number:=public.next_sale_document_number('sale');
  IF v_number->>'success' IS DISTINCT FROM 'true' OR NULLIF(v_number->>'number','') IS NULL THEN RETURN v_number; END IF;
+ -- The legacy sale counter/display is global by design; do not change it at
+ -- fiscal rollover. Bind the returned number only to this authorized branch
+ -- and refuse collisions instead of selecting another branch or numbering source.
+ IF NOT COALESCE((v_number->>'raw')~'^[1-9][0-9]*$',false)
+ OR EXISTS(SELECT 1 FROM public.sales x WHERE x.branch_id=p_branch_id AND x.invoice_number=v_number->>'number')
+ OR EXISTS(SELECT 1 FROM private.fiscal_online_sale_ticket x WHERE x.branch_id=p_branch_id AND x.invoice_number=v_number->>'number')
+ THEN RETURN jsonb_build_object('success',false,'error','FISCAL_ONLINE_NUMBER_CONFLICT'); END IF;
+
  INSERT INTO private.fiscal_online_sale_ticket(organization_id,branch_id,receipt_id,actor_id,shift_id,order_id,invoice_number,work_date,source_digest)
  VALUES(org,p_branch_id,r.id,auth.uid(),p_shift_id,p_order_id,v_number->>'number',(v_source->>'date')::date,v_source->>'digest');
  RETURN v_number||jsonb_build_object('fiscal_work_date',v_source->>'date','original_workday_bound',true);
@@ -72,6 +81,7 @@ BEGIN
  SELECT organization_id INTO org FROM public.branches WHERE id=p_branch AND is_active;
  SELECT * INTO r FROM private.fiscal_period_current_receipt(org);
  IF r.id IS NULL THEN RETURN; END IF;
+ IF NOT (r.final_boundaries ? p_branch::text) THEN RAISE EXCEPTION 'FISCAL_ONLINE_SOURCE_REQUIRED'; END IF;
  IF auth.uid() IS NULL OR NOT COALESCE(public.can_permission('pos.payment.take') AND public.user_may_access_branch(p_branch),false) THEN RAISE EXCEPTION 'FISCAL_ONLINE_SOURCE_REQUIRED'; END IF;
  SELECT * INTO t FROM private.fiscal_online_sale_ticket WHERE branch_id=p_branch AND invoice_number=p_invoice FOR UPDATE NOWAIT;
  IF NOT FOUND OR t.organization_id IS DISTINCT FROM org OR t.receipt_id IS DISTINCT FROM r.id OR t.actor_id IS DISTINCT FROM auth.uid()
@@ -93,6 +103,7 @@ BEGIN
  SELECT organization_id INTO org FROM public.branches WHERE id=p_branch AND is_active;
  SELECT * INTO r FROM private.fiscal_period_current_receipt(org);
  IF r.id IS NULL THEN RETURN; END IF;
+ IF NOT (r.final_boundaries ? p_branch::text) THEN RAISE EXCEPTION 'FISCAL_ONLINE_SOURCE_REQUIRED'; END IF;
  SELECT a.* INTO t FROM private.fiscal_online_sale_context c JOIN private.fiscal_online_sale_ticket a ON a.id=c.ticket_id
  WHERE c.xid=txid_current() AND c.branch_id=p_branch AND c.invoice_number=p_invoice AND c.operation_kind=p_kind AND a.receipt_id=r.id AND a.actor_id=auth.uid() AND a.shift_id=p_shift AND a.order_id IS NOT DISTINCT FROM p_order;
  IF NOT FOUND THEN RAISE EXCEPTION 'FISCAL_ONLINE_ORIGINAL_WORKDAY_REQUIRED'; END IF;

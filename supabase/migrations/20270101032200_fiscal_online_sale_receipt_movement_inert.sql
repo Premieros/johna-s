@@ -30,6 +30,7 @@ BEGIN
  IF NOT FOUND THEN RETURN jsonb_build_object('success',false,'error','BRANCH_MISMATCH'); END IF;
  SELECT * INTO r FROM private.fiscal_period_current_receipt(org);
  IF r.id IS NULL THEN RETURN public.next_sale_document_number('sale'); END IF;
+ IF NOT (r.final_boundaries ? p_branch_id::text) THEN RETURN jsonb_build_object('success',false,'error','FISCAL_ONLINE_SOURCE_REQUIRED'); END IF;
  PERFORM 1 FROM private.fiscal_period_registry WHERE branch_id=p_branch_id AND organization_id=org FOR SHARE NOWAIT;
  PERFORM 1 FROM public.branch_settings WHERE branch_id=p_branch_id FOR SHARE NOWAIT;
  PERFORM 1 FROM public.business_day_state WHERE branch_id=p_branch_id FOR SHARE NOWAIT;
@@ -38,6 +39,14 @@ BEGIN
  IF v_source IS NULL OR (v_source->>'date')::date<=r.through_date THEN RETURN jsonb_build_object('success',false,'error','FISCAL_ONLINE_RELOAD_WORKDAY'); END IF;
  v_number:=public.next_sale_document_number('sale');
  IF v_number->>'success' IS DISTINCT FROM 'true' OR NULLIF(v_number->>'number','') IS NULL THEN RETURN v_number; END IF;
+ -- The legacy sale counter/display is global by design; do not change it at
+ -- fiscal rollover. Bind the returned number only to this authorized branch
+ -- and refuse collisions instead of selecting another branch or numbering source.
+ IF NOT COALESCE((v_number->>'raw')~'^[1-9][0-9]*$',false)
+ OR EXISTS(SELECT 1 FROM public.sales x WHERE x.branch_id=p_branch_id AND x.invoice_number=v_number->>'number')
+ OR EXISTS(SELECT 1 FROM private.fiscal_online_sale_ticket x WHERE x.branch_id=p_branch_id AND x.invoice_number=v_number->>'number')
+ THEN RETURN jsonb_build_object('success',false,'error','FISCAL_ONLINE_NUMBER_CONFLICT'); END IF;
+
  INSERT INTO private.fiscal_online_sale_ticket(organization_id,branch_id,receipt_id,actor_id,shift_id,order_id,invoice_number,work_date,source_digest,window_start,window_end)
  VALUES(org,p_branch_id,r.id,auth.uid(),p_shift_id,p_order_id,v_number->>'number',(v_source->>'date')::date,v_source->>'digest',(v_source->>'window_start')::timestamptz,(v_source->>'window_end')::timestamptz);
  RETURN v_number||jsonb_build_object('fiscal_work_date',v_source->>'date','original_workday_bound',true);
@@ -91,7 +100,7 @@ RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path=pg_catalog SET timezone='U
 DECLARE m private.fiscal_online_sale_movement%ROWTYPE;t private.fiscal_online_sale_ticket%ROWTYPE;b private.fiscal_online_sale_ticket_binding%ROWTYPE;stage jsonb;
 BEGIN
  SELECT * INTO m FROM private.fiscal_online_sale_movement WHERE sale_id=p_sale AND organization_id=p_org AND branch_id=p_branch AND work_date=p_day;
- IF NOT FOUND THEN RETURN NULL; END IF;
+ IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM private.fiscal_prospective_receipt r WHERE r.id=m.receipt_id AND r.organization_id=p_org AND r.final_boundaries ? p_branch::text) THEN RETURN NULL; END IF;
  SELECT * INTO STRICT t FROM private.fiscal_online_sale_ticket WHERE id=m.ticket_id AND receipt_id=m.receipt_id AND branch_id=p_branch AND organization_id=p_org AND work_date=p_day;
  SELECT * INTO STRICT b FROM private.fiscal_online_sale_ticket_binding WHERE ticket_id=t.id;
  IF NOT EXISTS(SELECT 1 FROM private.pos_sale_idempotency i WHERE i.branch_id=p_branch AND i.operation_key=b.operation_key AND i.operation_kind=b.operation_kind AND i.request_hash=b.request_hash AND i.sale_id=p_sale AND i.created_by=t.actor_id AND i.response->>'sale_id'=p_sale::text) THEN RETURN NULL; END IF;

@@ -161,7 +161,7 @@ BEGIN
   IF daily->>'success' IS DISTINCT FROM 'true' THEN RETURN daily; END IF;
  END IF;
  obs:=private.fiscal_observe_selected_sale_event(p_org,p_branch,p_sale,'sale',base_pin.effective_date,old_side);
- IF obs->>'success' IS DISTINCT FROM 'true' OR obs->>'source_digest' IS DISTINCT FROM base_pin.source_digest
+ IF (NOT old_side AND obs->'source'->'original_workday_source'->>'receipt_id' IS DISTINCT FROM r.id::text) OR obs->>'success' IS DISTINCT FROM 'true' OR obs->>'source_digest' IS DISTINCT FROM base_pin.source_digest
  OR obs->'source' IS DISTINCT FROM base_pin.source_payload
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SALES_ORIGINAL_EVENT_UNVERIFIED','recorded_event',NULL); END IF;
  events:=jsonb_build_array(base_pin.source_payload);

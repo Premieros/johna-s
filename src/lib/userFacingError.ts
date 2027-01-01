@@ -84,6 +84,10 @@ const messages: Record<string, { ar: string; en: string }> = {
     ar:'تغيرت بيانات المحاولة الأصلية. راجع الفاتورة قبل إنشاء محاولة جديدة.',
     en:'The original attempt has changed. Review the invoice before starting a new attempt.',
   },
+  FISCAL_ONLINE_NUMBER_CONFLICT:{
+    ar:'رقم الفاتورة مستخدم بالفعل في هذا الفرع. لم يُسجل بيع جديد؛ اطلب رقمًا جديدًا قبل التحصيل.',
+    en:'This invoice number is already used in the selected branch. No new sale was posted; request a new number before payment.',
+  },
   FISCAL_ONLINE_BOUNDARY_BUSY:{
     ar:'يُراجع النظام حد يوم العمل الآن. حاول مرة أخرى بنفس الفاتورة؛ لم يتم تأكيد البيع.',
     en:'The business-day boundary is busy. Retry the same invoice; the sale was not confirmed.',

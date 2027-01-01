@@ -10,7 +10,17 @@ const local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostn
 describe.skipIf(!local).each([{late:false},{late:true}])('inert selected sale tender and refund receipt projection $late',({late})=>{
  let db:pg.Client,ids:RlsIds,available=false,org='',receipt='',oldSale='',oldClose='',today='',through='',oldStart:Date,oldEnd:Date,todayStart:Date;
  let product='',unit='',legacyInvoice='';
- async function allocate(){const r=await runAsPersist(db,ids.users.cashier,'SELECT public.next_fiscal_pos_sale_number($1,$2,NULL) r',[ids.branchA,ids.shiftA]);expect(r.error).toBeUndefined();expect(r.rows[0].r).toMatchObject({success:true,number:expect.any(String)});return r.rows[0].r as {success:boolean;number:string;original_workday_bound?:boolean;fiscal_work_date?:string};}
+ async function allocate(){
+  const rawBefore=(await db.query("SELECT next_value::text FROM public.document_sequences WHERE seq_type='sale'")).rows[0].next_value;
+  const r=await runAsPersist(db,ids.users.cashier,'SELECT public.next_fiscal_pos_sale_number($1,$2,NULL) r',[ids.branchA,ids.shiftA]);
+  expect(r.error).toBeUndefined();expect(r.rows[0].r).toMatchObject({success:true,number:expect.any(String)});
+  const v=r.rows[0].r as {success:boolean;number:string;raw:number;original_workday_bound?:boolean;fiscal_work_date?:string};
+  expect(String(v.raw)).toBe(rawBefore);
+  const issued=(await db.query("SELECT branch_id,shift_id,receipt_id,invoice_number FROM private.fiscal_online_sale_ticket WHERE invoice_number=$1",[v.number])).rows;
+  if(receipt)expect(issued).toEqual([{branch_id:ids.branchA,shift_id:ids.shiftA,receipt_id:receipt,invoice_number:v.number}]);
+  else expect(issued).toEqual([]);
+  return v;
+ }
  async function asOwner<T>(sql:string,args:unknown[]):Promise<T>{
   await db.query('SAVEPOINT qa_owner_read');
   await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
@@ -130,6 +140,16 @@ describe.skipIf(!local).each([{late:false},{late:true}])('inert selected sale te
   expect(await attemptSale(true,legacyInvoice,'sale:'+randomUUID())).toMatchObject({success:false,error:'FISCAL_ONLINE_ORIGINAL_WORKDAY_REQUIRED'});
   const denied=await runAsPersist(db,ids.users.cashier_b,'SELECT public.next_fiscal_pos_sale_number($1,$2,NULL) r',[ids.branchA,ids.shiftA]);
   expect(denied.error).toBeUndefined();expect(denied.rows[0].r).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
+  const wrongShift=await runAsPersist(db,ids.users.cashier,'SELECT public.next_fiscal_pos_sale_number($1,$2,NULL) r',[ids.branchA,ids.shiftB]);
+  expect(wrongShift.error).toBeUndefined();expect(wrongShift.rows[0].r).toMatchObject({success:false,error:'FISCAL_ONLINE_RELOAD_WORKDAY'});
+  await db.query('SAVEPOINT colliding_number');
+  const next=(await db.query("SELECT COALESCE((SELECT NULLIF(btrim(store_name),'') FROM public.settings LIMIT 1),'POS')||'-'||lpad(next_value::text,5,'0') number FROM public.document_sequences WHERE seq_type='sale'")).rows[0].number;
+  await db.query("INSERT INTO public.sales(invoice_number,branch_id,warehouse_id,subtotal,discount_amount,tax_amount,total,paid_amount,payment_method,status) VALUES($1,$2,$3,0,0,0,0,0,'cash','completed')",[next,ids.branchA,ids.whA]);
+  const collision=await runAsPersist(db,ids.users.cashier,'SELECT public.next_fiscal_pos_sale_number($1,$2,NULL) r',[ids.branchA,ids.shiftA]);
+  expect(collision.error).toBeUndefined();expect(collision.rows[0].r).toMatchObject({success:false,error:'FISCAL_ONLINE_NUMBER_CONFLICT'});
+  expect((await db.query("SELECT count(*)::int n FROM private.fiscal_online_sale_ticket WHERE branch_id=$1 AND invoice_number=$2",[ids.branchA,next])).rows[0].n).toBe(0);
+  await db.query('ROLLBACK TO SAVEPOINT colliding_number');
+
   expect((await db.query("SELECT has_function_privilege('anon','public.next_fiscal_pos_sale_number(uuid,uuid,uuid)','EXECUTE') anon,has_function_privilege('authenticated','public.next_fiscal_pos_sale_number(uuid,uuid,uuid)','EXECUTE') allowed,has_function_privilege('service_role','public.next_fiscal_pos_sale_number(uuid,uuid,uuid)','EXECUTE') service")).rows[0]).toEqual({anon:false,allowed:true,service:false});
 
   const directTicket=await allocate();expect(directTicket.original_workday_bound).toBe(true);
