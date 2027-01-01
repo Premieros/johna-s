@@ -171,7 +171,9 @@ export function TreasuryPage() {
     if (!effectiveBranchFilter || row.kind !== 'close' || !row.daily_close_id) return;
     const isCurrent = capture('day-detail');
     try {
-      const report = await fetchDayClosingReportServer(effectiveBranchFilter, row.business_date, row.fiscal_source==='immutable_late_archive_original'?undefined:row.daily_close_id);
+      const report = row.fiscal_source==='immutable_late_archive_original'
+        ? await fetchDayClosingReportServer(effectiveBranchFilter, row.business_date)
+        : await fetchDayClosingReportServer(effectiveBranchFilter, row.business_date, row.daily_close_id);
       if (!isCurrent()) return;
       if (!report.snapshot || report.dailyCloseStatus !== 'closed' || report.branchId !== effectiveBranchFilter || report.businessDate !== row.business_date) {
         throw new Error(isAr ? 'لا يتوفر تقرير الإغلاق النهائي لهذا اليوم.' : 'The final closing report is unavailable for this day.');
