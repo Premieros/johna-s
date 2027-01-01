@@ -60,6 +60,18 @@ export async function installApprovedRawWriterFixture(db: pg.Client, url: string
          throw new Error('FISCAL_TRANSFER_REQUEST_REHEARSAL_ACL_OR_SOURCE_DRIFT');
         definition=original;
       }
+      if(signature==='get_current_raw_material_valuation(uuid)'&&definition.includes("public.fiscal_legacy_report_scope_guard(p_branch_id,'operational')")){
+        // A later exact receipt reader fence must not alter historical release
+        // fingerprints. Strip one post-authorization marker and prove exact
+        // round-trip before checking the original immutable source digest.
+        const marker="\n  PERFORM public.fiscal_legacy_report_scope_guard(p_branch_id,'operational');";
+        const anchor="RAISE EXCEPTION 'BRANCH_ACCESS_DENIED';\n  END IF;";
+        const original=exactReplace(definition,anchor+marker,anchor);
+        if(exactReplace(original,anchor,anchor+marker)!==definition)throw new Error('FISCAL_RAW_VALUATION_REHEARSAL_ROUNDTRIP_DRIFT');
+        const acl=(await db.query("SELECT has_function_privilege('anon',$1::regprocedure,'EXECUTE') anon,has_function_privilege('authenticated',$1::regprocedure,'EXECUTE') authenticated,has_function_privilege('service_role',$1::regprocedure,'EXECUTE') service_role",[signature])).rows[0];
+        if(row.prosecdef!==true||JSON.stringify(row.proconfig)!==JSON.stringify(['search_path=public, pg_temp'])||acl.anon||!acl.authenticated||!acl.service_role)throw new Error('FISCAL_RAW_VALUATION_REHEARSAL_ACL_DRIFT');
+        definition=original;
+      }
       const actual=(await db.query('SELECT md5($1::text) fingerprint',[definition])).rows[0].fingerprint;
       if (actual!==fingerprint) throw new Error('APPROVED_RAW_RELEASE_BINDING_DRIFT '+signature);
     }
