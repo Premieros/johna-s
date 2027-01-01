@@ -41,7 +41,7 @@ describe.skipIf(!local)('ordinary bank reconciliation exact cutoff and matching'
 describe.skipIf(!local)('ordinary bank reconciliation concurrent committed header lock',()=>{
  it('two sessions serialize match and complete against one header',async ctx=>{
   const a=openDb(url!),b=openDb(url!),watch=openDb(url!);await Promise.all([a.connect(),b.connect(),watch.connect()]);
-  const suffix=randomUUID(),actor=randomUUID(),role='qa_bank_'+suffix.replaceAll('-','');let org='',branch='',recon='',journal='',first='',second='';let pending:Promise<unknown>|undefined;
+  const suffix=randomUUID(),actor=randomUUID(),role='qa_bank_'+suffix.replace(/-/g,'');let org='',branch='',recon='',journal='',first='',second='';let pending:Promise<unknown>|undefined;
   const rows=async(s:string,p:unknown[]=[]) => (await watch.query(s,p)).rows;
   const call=async(c:pg.Client,s:string,p:unknown[]):Promise<R>=>{
    const r=await runAsPersist(c,actor,s,p);expect(r.error).toBeUndefined();return r.rows[0].r as R;
