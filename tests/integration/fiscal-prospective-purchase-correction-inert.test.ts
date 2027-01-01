@@ -184,6 +184,10 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('Actual staged prospe
     await client.query("CREATE OR REPLACE FUNCTION private.fiscal_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
     await client.query("CREATE OR REPLACE FUNCTION private.fiscal_purchase_correction_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
     const revision=async()=>Number((await q<{n:string}>('SELECT evidence_revision::text n FROM private.fiscal_period_registry WHERE branch_id=$1',[branchId]))[0].n);
+    // Existing source documents predate the synthetic receipt. Unbound
+    // canonical purchase creation after a receipt is now explicitly refused.
+    const contradiction=await purchase('QA-CONTRADICT-'+randomUUID());
+    const newer=await purchase('QA-NEW-'+randomUUID());
     const request=randomUUID(),capture=randomUUID(),receipt=randomUUID(),boundary={[branchId]:{window_end:'2026-09-02T01:00:00Z'}};
     await q("INSERT INTO private.fiscal_prospective_capture(id,organization_id,request_id,owner_id,through_date,branch_revisions,boundaries) VALUES($1,$2,$3,$4,$5,$6,$7)",[capture,orgId,request,userId,oldDate,{[branchId]:0},boundary]);
     await q("INSERT INTO private.fiscal_prospective_receipt(id,organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'{}','{}')",[receipt,orgId,capture,request,userId,oldDate,{[branchId]:0},boundary]);
@@ -200,7 +204,6 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('Actual staged prospe
     // accepted merely because the accounting date happens to be newer.
     await client.query('SAVEPOINT contradictory_source');
     try{
-      const contradiction=await purchase('QA-CONTRADICT-'+randomUUID());
       await q("UPDATE public.purchases SET created_at=$2 WHERE id=$1",[contradiction,oldStamp]);
       await q("UPDATE public.journal_entries SET created_at=$2,entry_date=$3 WHERE reference_type='purchase' AND reference_id=$1",[contradiction,oldStamp,currentDay]);
       const unchanged=await state();
@@ -221,7 +224,6 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('Actual staged prospe
       expect(await state()).toEqual(unchanged);expect(await revision()).toBe(0);
     }finally{await client.query('ROLLBACK TO SAVEPOINT missing_source');await client.query('RELEASE SAVEPOINT missing_source');}
     expect(await state()).toEqual(frozen);
-    const newer=await purchase('QA-NEW-'+randomUUID());
     const original=(await q<{created_at:Date}>('SELECT created_at FROM public.purchases WHERE id=$1',[newer]))[0];
     const originalJ=await q<{id:string;d:string}>("SELECT id,entry_date::text d FROM public.journal_entries WHERE branch_id=$2 AND reference_type='purchase' AND reference_id=$1 ORDER BY id",[newer,branchId]);
     expect(originalJ).toHaveLength(1);expect(originalJ[0].d).toBe(currentDay);

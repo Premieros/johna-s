@@ -170,7 +170,8 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive sele
     const corr='public.update_purchase_invoice(uuid,uuid,uuid,numeric,numeric,numeric,numeric,numeric,text,text,jsonb)';
     const definition=async(s:string)=>(await q<{d:string}>("SELECT pg_get_functiondef($1::regprocedure) d",[s]))[0].d;
     const original=await definition(sig),correction=await definition(corr);
-    expect((await definition(leaf)).replace('CREATE OR REPLACE FUNCTION private.fiscal_fresh_purchase_leaf(','CREATE OR REPLACE FUNCTION public.process_purchase(')).toBe(original);
+    expect((await definition(leaf)).replace('CREATE OR REPLACE FUNCTION private.fiscal_fresh_purchase_leaf(','CREATE OR REPLACE FUNCTION public.process_purchase(').replace("IF p_items IS NULL OR jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN","PERFORM private.fiscal_purchase_legacy_admission(p_branch_id);\n    IF p_items IS NULL OR jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN")).toBe(original);
+    expect((await q<{ok:boolean}>('SELECT private.fiscal_fresh_purchase_source_current() ok'))[0].ok).toBe(true);
     expect(correction).toContain('public.process_purchase(');
     for(const s of [leaf,'private.fiscal_execute_fresh_cash_purchase(uuid,uuid,date,uuid,uuid,uuid,text,uuid,numeric,numeric)','private.fiscal_fresh_cash_purchase_ready(uuid)'])
       expect((await q("SELECT has_function_privilege('authenticated',$1,'EXECUTE') auth,has_function_privilege('anon',$1,'EXECUTE') anon,has_function_privilege('service_role',$1,'EXECUTE') service",[s]))[0]).toEqual({auth:false,anon:false,service:false});

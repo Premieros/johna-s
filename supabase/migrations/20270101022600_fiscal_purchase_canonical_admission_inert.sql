@@ -87,7 +87,7 @@ BEGIN
  '    IF NOT private.fiscal_fresh_purchase_source_current() THEN RAISE EXCEPTION ''FISCAL_PURCHASE_CANONICAL_SOURCE_DRIFT''; END IF;'||chr(10)||
  '    PERFORM private.fiscal_assert_open_date((v_fiscal_purchase_context->>''organization_id'')::uuid,v_purchase.branch_id,v_original_entry_date);'||chr(10)||
  '    '||replace(call_marker,'public.process_purchase(','private.fiscal_fresh_purchase_leaf(')||chr(10)||'  ELSE'||chr(10)||'    '||call_marker||chr(10)||'  END IF;';
- new_enter:=replace(inactive,'RETURN NULL;','PERFORM private.fiscal_purchase_legacy_admission(p_branch); RETURN NULL;');
+ new_enter:=replace(inactive,'RETURN NULL;', $guard$BEGIN PERFORM private.fiscal_purchase_legacy_admission(p_branch); EXCEPTION WHEN raise_exception THEN IF SQLERRM='FISCAL_UNBOUND_WRITER_AFTER_RECEIPT' THEN RAISE EXCEPTION 'FISCAL_PURCHASE_CORRECTION_NOT_READY'; ELSE RAISE; END IF; END; RETURN NULL;$guard$);
  corr_new:=replace(corr_def,call_marker,new_call);corr_new_body:=replace(corr_body,call_marker,new_call);
  enter_new:=replace(enter_def,inactive,new_enter);enter_new_body:=replace(enter_body,inactive,new_enter);
  -- The existing route guard authenticated the complete prior static pin set.
