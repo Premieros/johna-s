@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {accounting} from '@/api';
 import {useBranches} from '@/hooks/useBranches';
 import {proposedMinor} from './ProspectiveOpeningDraft';
+import {OwnerHoldingsEvidenceDraft} from './OwnerHoldingsEvidenceDraft';
 import {LateOwnerOpeningDraft} from './LateOwnerOpeningDraft';
 
 type Plan=NonNullable<Awaited<ReturnType<typeof accounting.previewFiscalOwnerPeriodOpening>>['data']>;
@@ -254,6 +255,7 @@ export function BoundOwnerOpeningReview({branch,periodStart,day,ar,onBoundDay}:{
    {validated&&<p role="status">{label('تمت مراجعة الاختيارات؛ لم تُحفظ ولم يُفتح أي رصيد.','Choices checked; nothing saved and no opening applied.')}</p>}
    {validated&&validatedPacket&&Object.keys(validatedPacket).length>0&&plan.selected_start_bound===true&&plan.coverage_available===true&&<button type="button" disabled={busy} onClick={()=>void saveReview()} className="rounded border px-3 py-2">{label('حفظ المراجعة فقط','Save review only')}</button>}
    {savedReview&&<p role="status" data-testid="fiscal-selected-owner-review-saved">{label('المراجعة محفوظة فقط؛ لم يُعتمد أي افتتاح ولم تُغلق الفترة.','Review saved only; no opening approved and no period sealed.')} · {savedReview.choice_count} / {savedReview.category_count} · {savedReview.saved_at}</p>}
+   {savedReview?.review_reference&&savedReview.source_digest&&<OwnerHoldingsEvidenceDraft key={savedReview.review_reference} branch={branch} sourceClass="selected_period_review" reviewReference={savedReview.review_reference} sourceDigest={savedReview.source_digest} ar={ar}/>} 
   </>}
  </section>;
 }

@@ -15,6 +15,11 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const captureRequests:unknown[]=[];
  const selectedReviewReads:unknown[]=[],selectedReviewSaves:unknown[]=[];let storedReviewChoices:unknown=null;
  const reviewResult={success:true,available:true,review_reference:'qa-selected-review',saved_at:'2027-01-01T05:30:00Z',period_start:'2026-01-01',through_date:'2026-12-31',source_digest:'qa-bound-digest',proposal_digest:'qa-checked-proposal',choice_count:2,category_count:3,coverage_rechecked:true,current_review_bound:true,ready:false,historically_certified:false,whole_holdings_assessed:false,committed_fence_complete:false,archive_complete:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false};
+ const evidencePrepares:unknown[]=[],evidenceSaves:unknown[]=[];
+ const evidenceKeys={warehouse:'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',customer:'ffffffffffffffffffffffffffffffff',treasury:'11111111111111111111111111111111'};
+ function evidenceScope(p:{p_source_class:string;p_review_id:string;p_source_digest:string}){const late=p.p_source_class==='late_coordinate_review';return {success:true,scope_reference:late?'qa-holdings-late':'qa-holdings-selected',scope_digest:(late?'d':'c').repeat(32),source_class:p.p_source_class,review_reference:p.p_review_id,source_digest:p.p_source_digest,period_start:'2026-01-01',through_date:'2026-12-31',opening_date:'2027-01-01',observed_at:'2027-01-01T06:20:00Z',branch_scope:[branch],coordinate_count:3,record_counts_not_balances:true,known_obligations_preserved:true,owner_documents_verified:false,historically_certified:false,whole_holdings_assessed:false,owner_confirmation_available:false,ready:false,opening_applied:false,receipt_created:false};}
+ const evidenceScopes=new Map<string,ReturnType<typeof evidenceScope>>();
+ const evidenceChoices=new Map<string,Record<string,{mode:string;document_date?:string;reference?:string;verified?:boolean;document_date_class?:string}>>();
  const consulted:unknown[]=[],planReads:unknown[]=[],periodReads:unknown[]=[],mutations:string[]=[],sourcePlanReads:Array<{p_request_id:string;p_branch_id:string;p_period_start:string;p_through_date:string;p_limit:number}>=[];
  const obligationReads:unknown[]=[],archiveReads:unknown[]=[],savedSalesReads:unknown[]=[];let receiptMode=false,lateMode=false,lateReceiptMode=false;const lateDateReports:unknown[]=[];const lateArchiveRequests:unknown[]=[],lateBasisRequests:unknown[]=[],lateProposalRequests:unknown[]=[];const frozenEnrichment:string[]=[];const coordinateCaptures:unknown[]=[],coordinateProposals:unknown[]=[];const cashKey='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',bankKey='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
  await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
@@ -42,6 +47,26 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   if(path.endsWith('/rpc/get_my_disabled_organization_modules'))return route.fulfill({json:[]});
   if(path.endsWith('/rpc/get_login_email'))return route.fulfill({json:{success:true,email:profile.email}});
   if(path.endsWith('/rpc/can_review_fiscal_period'))return route.fulfill({json:route.request().postDataJSON().p_branch_id===branch});
+  if(path.endsWith('/rpc/prepare_fiscal_owner_holdings_evidence')){
+   const payload=route.request().postDataJSON();evidencePrepares.push(payload);const s=evidenceScope(payload);evidenceScopes.set(s.scope_reference,s);
+   return route.fulfill({json:s});
+  }
+  if(path.endsWith('/rpc/get_fiscal_owner_holdings_evidence_page')){
+   const payload=route.request().postDataJSON();const s=evidenceScopes.get(payload.p_scope_id);if(!s)return route.fulfill({json:{success:false}});
+   const choices=evidenceChoices.get(s.scope_reference)??{};
+   const all=[{key:evidenceKeys.warehouse,kind:'warehouse',label:'QA Warehouse',document_type:'warehouse_count',record_count:5},
+    {key:evidenceKeys.customer,kind:'customer',label:'QA Customer',document_type:'customer_statement',record_count:3},
+    {key:evidenceKeys.treasury,kind:'treasury',label:'QA Cash',document_type:'cash_count',record_count:2}];
+   const filtered=all.filter(x=>!payload.p_kind||payload.p_kind===x.kind);
+   const rows=filtered.slice(payload.p_offset,payload.p_offset+payload.p_limit).map(x=>({...x,branch_id:branch,scope_valid:true,verified:false,candidate:choices[x.key]??null,submitted_at:choices[x.key]?'2027-01-01T06:21:00Z':null}));
+   return route.fulfill({json:{...s,rows,filtered_count:filtered.length,document_candidate_count:Object.values(choices).filter(c=>c.mode==='document_candidate').length,unavailable_count:Object.values(choices).filter(c=>c.mode==='unavailable').length,offset:payload.p_offset,limit:payload.p_limit,current_source_rechecked:false}});
+  }
+  if(path.endsWith('/rpc/save_fiscal_owner_holdings_evidence')){
+   const payload=route.request().postDataJSON();evidenceSaves.push(payload);const s=evidenceScopes.get(payload.p_scope_id);if(!s)return route.fulfill({json:{success:false}});
+   const entries=payload.p_entries as Record<string,{mode:string;document_date?:string;reference?:string}>;
+   const stored={...evidenceChoices.get(s.scope_reference),...Object.fromEntries(Object.entries(entries).map(([key,c])=>[key,{...c,verified:false,...(c.mode==='document_candidate'?{document_date_class:'boundary_dated_candidate'}:{})}]))};evidenceChoices.set(s.scope_reference,stored);
+   return route.fulfill({json:{...s,submission_digest:'qa-evidence-submission',submitted_at:'2027-01-01T06:21:00Z',saved_document_candidates:Object.values(entries).filter(c=>c.mode==='document_candidate').length,saved_unavailable:Object.values(entries).filter(c=>c.mode==='unavailable').length,current_source_rechecked:true}});
+  }
   if(path.endsWith('/rpc/get_fiscal_owner_period_review')){
    selectedReviewReads.push(route.request().postDataJSON());
    return route.fulfill({json:storedReviewChoices?{...reviewResult,replay:true,choices:storedReviewChoices}:{success:true,available:false,ready:false}});
@@ -201,6 +226,20 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await expect(bound.getByLabel('Cash amount')).toHaveValue('0');
  expect(selectedReviewReads).toHaveLength(2);
  await expect(scope.getByRole('button',{name:/Confirm close \(unavailable\)|اعتماد الإغلاق \(غير متاح\)/})).toBeDisabled();
+ const holdings=bound.getByTestId('owner-holdings-evidence-draft');
+ await holdings.getByRole('button',{name:'Prepare documentary evidence checklist'}).click();
+ await expect(holdings.getByTestId('holdings-evidence-scope')).toContainText('Observed scope 3');
+ await holdings.getByLabel('QA Warehouse document status').selectOption('document_candidate');
+ await holdings.getByLabel('QA Warehouse document date').fill('2026-12-31');
+ await holdings.getByLabel('QA Warehouse document reference').fill('QA actual count document reference');
+ await holdings.getByLabel('QA Customer document status').selectOption('unavailable');
+ await holdings.getByRole('button',{name:'Save evidence candidates only'}).click();
+ await expect(holdings.getByTestId('holdings-candidates-saved')).toContainText('Holdings are not verified and no period was sealed.');
+ expect(evidencePrepares[0]).toMatchObject({p_branch_id:branch,p_source_class:'selected_period_review',p_review_id:'qa-selected-review',p_source_digest:'qa-bound-digest'});
+ expect(evidenceSaves[0]).toMatchObject({p_entries:{[evidenceKeys.warehouse]:{mode:'document_candidate',document_date:'2026-12-31',reference:'QA actual count document reference'},[evidenceKeys.customer]:{mode:'unavailable'}}});
+ await holdings.getByLabel('Document type').selectOption('warehouse');
+ await expect(holdings.getByTestId('holdings-evidence-row')).toHaveCount(1);
+ await expect(holdings.getByLabel('QA Warehouse document reference')).toHaveValue('QA actual count document reference');
  lateMode=true;
  await bound.getByRole('button',{name:'Capture source before cutoff'}).click();
  await expect(bound).toContainText('Could not capture the source before cutoff; the period was not sealed.');
@@ -239,6 +278,16 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await coord.getByRole('checkbox',{name:'Preserve all recorded debts, stock, settlements and open work unchanged'}).check();
  await coord.getByRole('button',{name:'Save account review only'}).click();
  await expect(coord.getByTestId('late-coordinate-proposal-saved')).toContainText('No opening was approved and no period was sealed.');
+ const lateHoldings=coord.getByTestId('owner-holdings-evidence-draft');
+ await lateHoldings.getByRole('button',{name:'Prepare documentary evidence checklist'}).click();
+ await expect(lateHoldings.getByTestId('holdings-evidence-scope')).toContainText('Observed scope 3');
+ await lateHoldings.getByLabel('Document type').selectOption('customer');
+ await expect(lateHoldings.getByTestId('holdings-evidence-row')).toHaveCount(1);
+ await lateHoldings.getByLabel('QA Customer document status').selectOption('unavailable');
+ await lateHoldings.getByRole('button',{name:'Save evidence candidates only'}).click();
+ await expect(lateHoldings.getByTestId('holdings-candidates-saved')).toContainText('Holdings are not verified and no period was sealed.');
+ expect(evidencePrepares[1]).toMatchObject({p_branch_id:branch,p_source_class:'late_coordinate_review',p_review_id:'qa-coordinate-review',p_source_digest:'qa-coordinate-digest'});
+ expect(evidenceSaves[1]).toMatchObject({p_entries:{[evidenceKeys.customer]:{mode:'unavailable'}}});
  expect(coordinateCaptures).toEqual([{p_branch_id:branch,p_archive_id:'qa-late-archive',p_source_digest:'qa-late-digest',p_request_id:expect.any(String)}]);
  expect(coordinateProposals).toEqual([{p_branch_id:branch,p_archive_id:'qa-late-archive',p_source_digest:'qa-late-digest',p_review_id:'qa-coordinate-review',p_manifest_digest:'qa-coordinate-digest',p_request_id:expect.any(String),p_choices:{accounts:{[cashKey]:{mode:'owner_document_candidate',amount:0,opening_date:'2027-01-01',reference:'QA owner account opening'},[bankKey]:{mode:'carry_recorded'}},branches:{[branch]:{gl:'preserve_known',settlements:'preserve_known',parties:'preserve_known',stock:'preserve_known',open_work:'preserve_known'}}}}]);
  // December month and year share the same end date, not the same period.

@@ -1,0 +1,119 @@
+import {useEffect,useRef,useState} from 'react';
+import {accounting} from '@/api';
+import type {FiscalOwnerHoldingsEvidence,FiscalOwnerHoldingsRow} from '@/api/domains/accounting';
+import {useBranches} from '@/hooks/useBranches';
+
+type Props={branch:string;sourceClass:'selected_period_review'|'late_coordinate_review';reviewReference:string;sourceDigest:string;ar:boolean};
+type Input={mode:''|'document_candidate'|'unavailable';date:string;reference:string};
+type Entry={mode:'unavailable'}|{mode:'document_candidate';document_date:string;reference:string};
+const kinds=[['treasury','الخزائن والحسابات','Treasury accounts'],['warehouse','المخازن','Warehouses'],['customer','العملاء','Customers'],['supplier','الموردون','Suppliers'],['settlement','تسويات الدفع','Payment settlements'],['unscoped_stock','خامات غير موزعة','Unallocated stock'],['gl','الحسابات','General ledger'],['open_work','العمليات المفتوحة','Open work'],['unallocated','نطاق غير مطابق','Unmatched scope']] as const;
+const docs:Record<string,[string,string]>={cash_count:['محضر جرد النقدية','Cash count document'],bank_statement:['كشف حساب البنك','Bank statement'],settlement_document:['كشف تسوية طرق الدفع','Payment settlement document'],warehouse_count:['محضر جرد المخزن','Warehouse count document'],customer_statement:['كشف حساب العميل','Customer statement'],supplier_statement:['كشف حساب المورد','Supplier statement'],unallocated_stock_review:['تسوية نطاق المخزون','Stock scope reconciliation'],gl_document:['كشف الحسابات','Ledger document'],open_work_register:['كشف العمليات المفتوحة','Open work register'],scope_reconciliation:['تدقيق النطاق','Scope reconciliation']};
+const blank:Input={mode:'',date:'',reference:''};
+const size=25;
+const datePattern=/^\d{4}-\d{2}-\d{2}$/;
+const keyPattern=/^[0-9a-f]{32}$/;
+const positiveInt=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
+function seedInput(rows:FiscalOwnerHoldingsRow[]){
+ return Object.fromEntries(rows.map(x=>[x.key,x.candidate?{mode:x.candidate.mode,date:x.candidate.document_date??'',reference:x.candidate.reference??''}:{...blank}]));
+}
+export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,sourceDigest,ar}:Props){
+ const {branches}=useBranches();const l=(a:string,b:string)=>ar?a:b;
+ const [scope,setScope]=useState<FiscalOwnerHoldingsEvidence|null>(null),[page,setPage]=useState<FiscalOwnerHoldingsEvidence|null>(null);
+ const [filterBranch,setFilterBranch]=useState(''),[kind,setKind]=useState(''),[offset,setOffset]=useState(0);
+ const [input,setInput]=useState<Record<string,Input>>({}),[dirty,setDirty]=useState<string[]>([]);
+ const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[saved,setSaved]=useState(false);
+ const generation=useRef(0),controller=useRef<AbortController|null>(null),prepareRequest=useRef<string|null>(null),saveRequest=useRef<{id:string;payload:string}|null>(null);
+ useEffect(()=>{generation.current++;controller.current?.abort();prepareRequest.current=null;saveRequest.current=null;setScope(null);setPage(null);setInput({});setDirty([]);setFilterBranch('');setKind('');setOffset(0);setBusy(false);setMessage('');setSaved(false);
+ return()=>{generation.current++;controller.current?.abort();};},[branch,sourceClass,reviewReference,sourceDigest]);
+ function begin(){const token=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;setBusy(true);setMessage('');return{token,abort};}
+ function validScope(p:FiscalOwnerHoldingsEvidence|null|undefined){
+  return !!p&&p.success===true&&!!p.scope_reference&&typeof p.scope_digest==='string'&&keyPattern.test(p.scope_digest)&&p.source_class===sourceClass&&p.review_reference===reviewReference&&p.source_digest===sourceDigest
+   &&!!p.period_start&&datePattern.test(p.period_start)&&!!p.through_date&&datePattern.test(p.through_date)&&!!p.opening_date&&datePattern.test(p.opening_date)&&!!p.observed_at&&Number.isFinite(Date.parse(p.observed_at))
+   &&Array.isArray(p.branch_scope)&&p.branch_scope.includes(branch)&&p.branch_scope.every(id=>branches.some(b=>b.id===id&&b.is_active))&&positiveInt(p.coordinate_count)&&p.coordinate_count<=20000
+   &&p.record_counts_not_balances===true&&p.known_obligations_preserved===true&&p.owner_documents_verified===false&&p.historically_certified===false&&p.whole_holdings_assessed===false
+   &&p.owner_confirmation_available===false&&p.ready===false&&p.opening_applied===false&&p.receipt_created===false;
+ }
+ function validPage(p:FiscalOwnerHoldingsEvidence|null|undefined,s:FiscalOwnerHoldingsEvidence,at:number){
+  return validScope(p)&&p?.scope_reference===s.scope_reference&&p?.scope_digest===s.scope_digest&&p?.offset===at&&p?.limit===size&&p?.current_source_rechecked===false
+   &&positiveInt(p?.filtered_count)&&positiveInt(p?.document_candidate_count)&&positiveInt(p?.unavailable_count)&&Array.isArray(p?.rows)&&p.rows.length<=size&&new Set(p.rows.map(r=>r.key)).size===p.rows.length
+   &&p.rows.every(r=>keyPattern.test(r.key)&&s.branch_scope?.includes(r.branch_id)&&kinds.some(k=>k[0]===r.kind)&&!!docs[r.document_type]&&typeof r.scope_valid==='boolean'&&r.verified===false
+    &&(r.label===null||typeof r.label==='string')&&(r.scope_valid?positiveInt(r.record_count):r.record_count===null)
+    &&(r.candidate===null||(r.candidate.verified===false&&['unavailable','document_candidate'].includes(r.candidate.mode))));
+ }
+ async function loadPage(s:FiscalOwnerHoldingsEvidence,at:number,b:string,k:string,token:number,signal:AbortSignal){
+  const r=await accounting.getFiscalOwnerHoldingsEvidencePage({p_branch_id:branch,p_scope_id:s.scope_reference!,p_scope_digest:s.scope_digest!,p_filter_branch_id:b||null,p_kind:k||null,p_offset:at,p_limit:size},signal);
+  if(token!==generation.current)return;
+  if(r.error||!validPage(r.data,s,at)||!r.data?.rows){setMessage(l('تعذر عرض قائمة المستندات.','Evidence checklist could not be displayed.'));return;}
+  setPage(r.data);setInput(seedInput(r.data.rows));setDirty([]);saveRequest.current=null;setOffset(at);setFilterBranch(b);setKind(k);
+ }
+ async function prepare(){
+  if(busy||dirty.length)return;
+  const {token,abort}=begin();setSaved(false);
+  const req=prepareRequest.current??crypto.randomUUID();prepareRequest.current=req;
+  try{
+   const r=await accounting.prepareFiscalOwnerHoldingsEvidence({p_branch_id:branch,p_source_class:sourceClass,p_review_id:reviewReference,p_source_digest:sourceDigest,p_request_id:req},abort.signal);
+   if(token!==generation.current)return;
+   if(r.error||!validScope(r.data)||!r.data){prepareRequest.current=null;setScope(null);setPage(null);setMessage(l('تعذر تجهيز القائمة أو تغيرت المصادر. راجع المصدر أولًا.','The checklist could not be prepared or the source changed. Review the source first.'));return;}
+   setScope(r.data);await loadPage(r.data,0,'','',token,abort.signal);
+  }catch{if(token===generation.current)setMessage(l('تعذر تجهيز القائمة.','Checklist could not be prepared.'));}
+  finally{if(token===generation.current)setBusy(false);}
+ }
+ async function navigate(at:number,b:string,k:string){
+  if(busy||!scope||dirty.length)return;
+  const {token,abort}=begin();setSaved(false);
+  try{await loadPage(scope,at,b,k,token,abort.signal);}
+  catch{if(token===generation.current)setMessage(l('تعذر عرض القائمة.','Checklist could not be displayed.'));}
+  finally{if(token===generation.current)setBusy(false);}
+ }
+ function edit(key:string,patch:Partial<Input>){setInput(old=>({...old,[key]:{...(old[key]??blank),...patch}}));setDirty(old=>old.includes(key)?old:[...old,key]);setSaved(false);saveRequest.current=null;}
+ function discard(){if(page?.rows)setInput(seedInput(page.rows));setDirty([]);setSaved(false);saveRequest.current=null;}
+ async function save(){
+  if(busy||!scope||!page?.rows||!dirty.length)return;
+  const entries:Record<string,Entry>={};
+  for(const key of dirty){
+   const row=page.rows.find(x=>x.key===key),v=input[key];if(!row||!v||!v.mode){setMessage(l('اختر مستندًا أو غير متاح لكل صف تعدله.','Choose a document or unavailable for each edited row.'));return;}
+   if(v.mode==='unavailable'){entries[key]={mode:'unavailable'};continue;}
+   if(!row.scope_valid||!v.reference.trim()||!datePattern.test(v.date)||v.date<scope.through_date!){setMessage(l('أدخل تاريخ المستند الفعلي ومرجعه، وليس تاريخًا مفترضًا.','Enter the actual document date and reference, not an assumed date.'));return;}
+   entries[key]={mode:'document_candidate',document_date:v.date,reference:v.reference.trim()};
+  }
+  const payload=JSON.stringify(entries);const req=saveRequest.current?.payload===payload?saveRequest.current.id:crypto.randomUUID();saveRequest.current={id:req,payload};
+  const {token,abort}=begin();setSaved(false);
+  try{
+   const r=await accounting.saveFiscalOwnerHoldingsEvidence({p_branch_id:branch,p_scope_id:scope.scope_reference!,p_scope_digest:scope.scope_digest!,p_request_id:req,p_entries:entries},abort.signal);
+   if(token!==generation.current)return;
+   const p=r.data;
+   if(r.error||!validScope(p)||p?.scope_reference!==scope.scope_reference||p?.scope_digest!==scope.scope_digest||p?.current_source_rechecked!==true||!p.submission_digest
+    ||!positiveInt(p.saved_document_candidates)||!positiveInt(p.saved_unavailable)||p.saved_document_candidates+p.saved_unavailable!==Object.keys(entries).length){
+    setMessage(l('تعذر حفظ المستندات أو تغير النطاق. لم يتم تعديل أي رصيد.','Documents could not be saved or the scope changed. No balance was changed.'));return;
+   }
+   setSaved(true);await loadPage(scope,offset,filterBranch,kind,token,abort.signal);
+  }catch{if(token===generation.current)setMessage(l('تعذر حفظ المستندات.','Documents could not be saved.'));}
+  finally{if(token===generation.current)setBusy(false);}
+ }
+ return <section data-testid="owner-holdings-evidence-draft" className="space-y-3 rounded border border-ui-border p-3 text-sm">
+  <h3 className="font-bold">{l('مستندات الأرصدة الفعلية','Actual holdings documents')}</h3>
+  <p>{l('يجهز المالك محاضر الجرد وكشوف الحسابات لكل مخزن وطرف وحساب. الأعداد المعروضة هي سجلات وليست أرصدة أو كميات.','The owner prepares count documents and statements for each warehouse, party and account. Displayed counts are records, not balances or quantities.')}</p>
+  <p>{l('التاريخ هو تاريخ المستند الحقيقي. المستندات المقدمة لاحقًا ليست إثباتًا تاريخيًا تلقائيًا، وتظل كل الالتزامات المسجلة محفوظة.','Use the actual document date. Later documents do not automatically verify historical holdings; all recorded obligations remain protected.')}</p>
+  <button type="button" disabled={busy||dirty.length>0} onClick={()=>void prepare()} className="rounded border px-3 py-2">{l('تجهيز قائمة المستندات','Prepare documentary evidence checklist')}</button>
+  {scope&&<p role="status" data-testid="holdings-evidence-scope">{scope.period_start} → {scope.through_date} · {l('بداية الفترة الجديدة','New period starts')} {scope.opening_date} · {l('النطاق المرصود','Observed scope')} {scope.coordinate_count} · {scope.observed_at}</p>}
+  {page&&scope&&<>
+   <div className="flex flex-wrap items-center gap-2">
+    <label>{l('الفرع','Branch')} <select aria-label={l('فرع المستند','Document branch')} value={filterBranch} disabled={busy||dirty.length>0} onChange={e=>void navigate(0,e.target.value,kind)}><option value="">{l('الكل','All')}</option>{scope.branch_scope?.map(id=><option key={id} value={id}>{branches.find(b=>b.id===id)?.name??l('الفرع','Branch')}</option>)}</select></label>
+    <label>{l('النوع','Type')} <select aria-label={l('نوع المستند','Document type')} value={kind} disabled={busy||dirty.length>0} onChange={e=>void navigate(0,filterBranch,e.target.value)}><option value="">{l('الكل','All')}</option>{kinds.map(([id,a,b])=><option key={id} value={id}>{l(a,b)}</option>)}</select></label>
+    <span>{l('مستندات مقترحة','Document candidates')}: {page.document_candidate_count} · {l('غير متاح','Unavailable')}: {page.unavailable_count}</span>
+   </div>
+   <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-sm"><thead><tr><th className="p-2 text-start">{l('النطاق','Scope')}</th><th className="p-2 text-start">{l('المستند المطلوب','Required document')}</th><th className="p-2">{l('السجلات','Records')}</th><th className="p-2">{l('الحالة','Status')}</th><th className="p-2">{l('التاريخ','Date')}</th><th className="p-2">{l('المرجع','Reference')}</th></tr></thead><tbody>
+    {(page.rows??[]).map(r=>{const v=input[r.key]??blank;const k=kinds.find(x=>x[0]===r.kind);const name=r.label??(k?l(k[1],k[2]):l('النطاق','Scope'));const d=docs[r.document_type];return <tr key={r.key} data-testid="holdings-evidence-row"><th className="p-2 text-start">{branches.find(b=>b.id===r.branch_id)?.name} · {name}</th><td className="p-2">{l(d[0],d[1])}{!r.scope_valid&&<span className="block text-red-600">{l('تعارض في النطاق','Scope issue')}</span>}</td><td className="p-2 text-center">{r.record_count??'—'}</td><td className="p-2"><select aria-label={name+' '+l('حالة المستند','document status')} value={v.mode} disabled={busy} onChange={e=>edit(r.key,{mode:e.target.value as Input['mode'],date:'',reference:''})}><option value="">{l('لم يحدد','Not selected')}</option>{r.scope_valid&&<option value="document_candidate">{l('مستند مرجعي','Document reference')}</option>}<option value="unavailable">{l('غير متاح','Unavailable')}</option></select></td>
+     <td className="p-2">{v.mode==='document_candidate'&&<input type="date" aria-label={name+' '+l('تاريخ المستند','document date')} min={scope.through_date} value={v.date} disabled={busy} onChange={e=>edit(r.key,{date:e.target.value})}/>}</td>
+     <td className="p-2">{v.mode==='document_candidate'&&<input maxLength={200} aria-label={name+' '+l('مرجع المستند','document reference')} value={v.reference} disabled={busy} onChange={e=>edit(r.key,{reference:e.target.value})}/>}</td></tr>;})}
+   </tbody></table></div>
+   <div className="flex flex-wrap items-center gap-2"><button type="button" disabled={busy||dirty.length>0||offset===0} onClick={()=>void navigate(Math.max(0,offset-size),filterBranch,kind)}>{l('السابق','Previous')}</button>
+    <span>{page.filtered_count?offset+1:0}–{Math.min(offset+size,page.filtered_count??0)} / {page.filtered_count}</span>
+    <button type="button" disabled={busy||dirty.length>0||offset+size>=(page.filtered_count??0)} onClick={()=>void navigate(offset+size,filterBranch,kind)}>{l('التالي','Next')}</button>
+    {dirty.length>0&&<><button type="button" disabled={busy} onClick={discard} className="rounded border px-3 py-2">{l('إلغاء التعديلات','Discard edits')}</button><button type="button" disabled={busy} onClick={()=>void save()} className="rounded border px-3 py-2">{l('حفظ المستندات للمراجعة فقط','Save evidence candidates only')}</button></>}
+   </div>
+  </>}
+  {busy&&<p role="status">{l('جارٍ الفحص','Checking…')}</p>}{message&&<p role="alert">{message}</p>}
+  {saved&&<p role="status" data-testid="holdings-candidates-saved">{l('تم حفظ مراجع المستندات للمراجعة فقط. لم يتم التحقق من الأرصدة أو إغلاق الفترة.','Evidence references saved for review only. Holdings are not verified and no period was sealed.')}</p>}
+ </section>;
+}

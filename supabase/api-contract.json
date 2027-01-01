@@ -701,6 +701,18 @@
       ]
     },
     {
+      "name": "get_fiscal_owner_holdings_evidence_page",
+      "params": [
+        "branch_id",
+        "filter_branch_id",
+        "kind",
+        "limit",
+        "offset",
+        "scope_digest",
+        "scope_id"
+      ]
+    },
+    {
       "name": "get_fiscal_owner_period_review",
       "params": [
         "branch_id",
@@ -1284,6 +1296,16 @@
       ]
     },
     {
+      "name": "prepare_fiscal_owner_holdings_evidence",
+      "params": [
+        "branch_id",
+        "request_id",
+        "review_id",
+        "source_class",
+        "source_digest"
+      ]
+    },
+    {
       "name": "prepare_fiscal_period_capture",
       "params": [
         "branch_id",
@@ -1695,6 +1717,16 @@
         "choices",
         "request_id",
         "source_digest"
+      ]
+    },
+    {
+      "name": "save_fiscal_owner_holdings_evidence",
+      "params": [
+        "branch_id",
+        "entries",
+        "request_id",
+        "scope_digest",
+        "scope_id"
       ]
     },
     {

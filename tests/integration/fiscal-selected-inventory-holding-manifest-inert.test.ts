@@ -58,7 +58,7 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   org=(await observer.query<{organization_id:string}>('SELECT organization_id FROM public.branches WHERE id=$1',[ids.branchA])).rows[0].organization_id;
   otherOrg=(await observer.query<{organization_id:string}>('SELECT organization_id FROM public.branches WHERE id=$1',[ids.branchB])).rows[0].organization_id;
   await observer.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','branch_manager','super_admin')",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','inventory.view','raw_materials.view','warehouses.view','inventory.ledger.view','reports.costing','purchases.view'])]);
-  await observer.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role='owner'",[JSON.stringify(['customers.view','suppliers.view','accounting.treasury.transfer','pos.view','pos.kds_view','shifts.view','waste.view','approvals.review','purchases.requests','purchases.rfq','purchases.receiving'])]);
+  await observer.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role='owner'",[JSON.stringify(['customers.view','suppliers.view','accounting.treasury.transfer','pos.view','pos.kds_view','shifts.view','waste.view','approvals.review','purchases.requests','purchases.rfq','purchases.receiving','production.manage'])]);
   await observer.query("UPDATE public.roles SET permissions=COALESCE(permissions,'[]'::jsonb)||'[\"sales.refund.create\"]'::jsonb WHERE role='cashier' AND NOT COALESCE(permissions,'[]'::jsonb) ? 'sales.refund.create'");
   // Retire the synthetic RLS probe order before actual setup; not an operational order.
   await observer.query("UPDATE public.orders SET status='cancelled' WHERE branch_id=$1 AND status IN ('open','held')",[ids.branchA]);
@@ -289,6 +289,19 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
    expect(await operation(a,ids.users.owner,getReview,[ids.branchA,day,'0'.repeat(32)])).toMatchObject({success:false,error:'FISCAL_OWNER_REVIEW_SOURCE_CHANGED'});
    expect(await operation(a,ids.users.owner,saveReview,[ids.branchA,day,reviewed.source_digest,'0'.repeat(32),ownerObservations,randomUUID()])).toMatchObject({success:false,error:'FISCAL_OWNER_REVIEW_SOURCE_CHANGED'});
    expect(JSON.stringify(savedReview)).not.toContain(stockProduct);expect(JSON.stringify(savedReview)).not.toContain(rawStock);
+   const prepareEvidence='SELECT public.prepare_fiscal_owner_holdings_evidence($1,$2,$3,$4,$5) r',pageEvidence='SELECT public.get_fiscal_owner_holdings_evidence_page($1,$2,$3,$4,$5,$6,$7) r',saveEvidence='SELECT public.save_fiscal_owner_holdings_evidence($1,$2,$3,$4,$5) r';
+   const evidenceArgs=[ids.branchA,'selected_period_review',savedReview.review_reference,reviewed.source_digest,randomUUID()];
+   expect(await operation(a,ids.users.super_admin,prepareEvidence,evidenceArgs)).toMatchObject({success:false,error:'FISCAL_HOLDINGS_OWNER_REQUIRED'});
+   const evidence=await operation(a,ids.users.owner,prepareEvidence,evidenceArgs) as Result&{scope_reference?:string;scope_digest?:string};
+   expect(evidence,JSON.stringify(evidence)).toMatchObject({success:true,source_class:'selected_period_review',period_start:day,through_date:day,opening_date:next,record_counts_not_balances:true,known_obligations_preserved:true,owner_documents_verified:false,whole_holdings_assessed:false,opening_applied:false,receipt_created:false});
+   const warehousePage=await operation(a,ids.users.owner,pageEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,ids.branchA,'warehouse',0,25]) as Result&{rows?:Array<{key:string;record_count:number;scope_valid:boolean}>};
+   expect(warehousePage,JSON.stringify(warehousePage)).toMatchObject({success:true,current_source_rechecked:false,rows:expect.arrayContaining([expect.objectContaining({kind:'warehouse',branch_id:ids.branchA,scope_valid:true,verified:false})])});
+   expect(warehousePage.rows?.some(x=>x.scope_valid&&x.record_count>0)).toBe(true);
+   expect(JSON.stringify(warehousePage)).not.toContain(ids.whA);expect(JSON.stringify(warehousePage)).not.toContain(stockProduct);expect(JSON.stringify(warehousePage)).not.toContain(rawStock);
+   const warehouseKey=warehousePage.rows?.find(x=>x.scope_valid&&x.record_count>0)?.key;
+   expect(warehouseKey).toBeTruthy();
+   const candidate=await operation(a,ids.users.owner,saveEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,randomUUID(),{[warehouseKey!]:{mode:'unavailable'}}]);
+   expect(candidate,JSON.stringify(candidate)).toMatchObject({success:true,saved_document_candidates:0,saved_unavailable:1,current_source_rechecked:true,known_obligations_preserved:true,owner_documents_verified:false,opening_applied:false,receipt_created:false});
    expect((await a.query("SELECT has_table_privilege('authenticated','private.fiscal_selected_period_owner_review','SELECT') accessible")).rows[0].accessible).toBe(false);
    await a.query('SAVEPOINT owner_review_immutable');try{
     await expect(a.query("UPDATE private.fiscal_selected_period_owner_review SET choices='{}' WHERE id=$1",[savedReview.review_reference])).rejects.toThrow();

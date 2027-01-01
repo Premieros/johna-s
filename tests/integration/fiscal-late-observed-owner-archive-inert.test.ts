@@ -86,6 +86,45 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
   const scopeRow=(await db.query('SELECT manifest,summary FROM private.fiscal_late_coordinate_review WHERE id=$1',[review.review_reference])).rows[0];
   expect(scopeRow.manifest).toEqual(expect.arrayContaining([expect.objectContaining({group:'parties',kind:'customer',branch_id:ids.branchA,id:ids.custA})]));
   expect(JSON.stringify(scopeRow.manifest)).not.toContain(ids.custB);
+  // Actual owner-held documentary preparation uses current exact late scope,
+  // not an invented historical holding or reassigned debt.
+  const prepareEvidence='SELECT public.prepare_fiscal_owner_holdings_evidence($1,$2,$3,$4,$5) r',readEvidence='SELECT public.get_fiscal_owner_holdings_evidence_page($1,$2,$3,$4,$5,$6,$7) r',
+   saveEvidence='SELECT public.save_fiscal_owner_holdings_evidence($1,$2,$3,$4,$5::jsonb) r';
+  const evidenceArgs=[ids.branchA,'late_coordinate_review',review.review_reference,review.manifest_digest,randomUUID()];
+  expect((await runAs(db,ids.users.super_admin,prepareEvidence,evidenceArgs)).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_HOLDINGS_OWNER_REQUIRED'});
+  expect((await runAs(db,ids.users.cashier_b,prepareEvidence,evidenceArgs)).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_HOLDINGS_OWNER_REQUIRED'});
+  const evidence=(await runAsPersist(db,ids.users.owner,prepareEvidence,evidenceArgs)).rows[0]?.r as {scope_reference:string;scope_digest:string};
+  expect(evidence,JSON.stringify(evidence)).toMatchObject({success:true,source_class:'late_coordinate_review',period_start:start,through_date:end,opening_date:'2021-01-01',branch_scope:[ids.branchA],
+   record_counts_not_balances:true,known_obligations_preserved:true,owner_documents_verified:false,historically_certified:false,whole_holdings_assessed:false,ready:false,opening_applied:false,receipt_created:false});
+  expect((await runAs(db,ids.users.owner,prepareEvidence,evidenceArgs)).rows[0]?.r).toMatchObject({scope_reference:evidence.scope_reference,scope_digest:evidence.scope_digest,replay:true});
+  const evidencePageArgs=[ids.branchA,evidence.scope_reference,evidence.scope_digest,ids.branchA];
+  type EvidencePage={rows:Array<{key:string;kind:string;scope_valid:boolean;record_count:number|null;candidate:unknown}>};
+  const warehouses=(await runAs(db,ids.users.owner,readEvidence,[...evidencePageArgs,'warehouse',0,25])).rows[0]?.r as EvidencePage;
+  const customers=(await runAs(db,ids.users.owner,readEvidence,[...evidencePageArgs,'customer',0,25])).rows[0]?.r as EvidencePage;
+  expect(warehouses,JSON.stringify(warehouses)).toMatchObject({success:true,current_source_rechecked:false,rows:expect.arrayContaining([expect.objectContaining({kind:'warehouse',branch_id:ids.branchA,scope_valid:true,verified:false,candidate:null})])});
+  expect(customers,JSON.stringify(customers)).toMatchObject({success:true,rows:expect.arrayContaining([expect.objectContaining({kind:'customer',branch_id:ids.branchA,scope_valid:true,verified:false,candidate:null})])});
+  expect(JSON.stringify(warehouses)).not.toContain(ids.whA);expect(JSON.stringify(customers)).not.toContain(ids.custA);expect(JSON.stringify(customers)).not.toContain(ids.custB);
+  expect((await runAs(db,ids.users.owner,readEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,ids.branchB,null,0,25])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_HOLDINGS_PAGE_INVALID'});
+  const actualDocDate=(await db.query<{d:string}>("SELECT (statement_timestamp() AT TIME ZONE 'Africa/Cairo')::date::text d")).rows[0].d;
+  const warehouseKey=warehouses.rows.find(x=>x.scope_valid)!.key,customerKey=customers.rows.find(x=>x.scope_valid)!.key;
+  const entries={[warehouseKey]:{mode:'document_candidate',document_date:actualDocDate,reference:'QA actual current warehouse record reference'},[customerKey]:{mode:'unavailable'}};
+  const requestEvidence=randomUUID(),saveEvidenceArgs=[ids.branchA,evidence.scope_reference,evidence.scope_digest,requestEvidence,JSON.stringify(entries)];
+  expect((await runAs(db,ids.users.owner,saveEvidence,[...saveEvidenceArgs.slice(0,3),randomUUID(),JSON.stringify({[warehouseKey]:{...entries[warehouseKey],document_date:'2020-12-29'}})])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_HOLDINGS_DOCUMENT_DATE_INVALID'});
+  expect((await runAs(db,ids.users.owner,saveEvidence,[...saveEvidenceArgs.slice(0,3),randomUUID(),JSON.stringify({[customerKey]:{mode:'document_candidate',document_date:actualDocDate,reference:'QA invalid inferred balance',amount:0}})])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_HOLDINGS_CANDIDATE_INVALID'});
+  const savedEvidence=(await runAsPersist(db,ids.users.owner,saveEvidence,saveEvidenceArgs)).rows[0]?.r;
+  expect(savedEvidence,JSON.stringify(savedEvidence)).toMatchObject({success:true,saved_document_candidates:1,saved_unavailable:1,current_source_rechecked:true,known_obligations_preserved:true,owner_documents_verified:false,whole_holdings_assessed:false,opening_applied:false,receipt_created:false});
+  expect((await runAs(db,ids.users.owner,saveEvidence,saveEvidenceArgs)).rows[0]?.r).toEqual(savedEvidence);
+  expect((await runAs(db,ids.users.owner,readEvidence,[...evidencePageArgs,'warehouse',0,25])).rows[0]?.r).toMatchObject({success:true,document_candidate_count:1,unavailable_count:1,rows:expect.arrayContaining([expect.objectContaining({key:warehouseKey,candidate:{mode:'document_candidate',document_date:actualDocDate,reference:'QA actual current warehouse record reference',document_date_class:'later_document_candidate',verified:false}})])});
+  expect((await runAs(db,ids.users.owner,readEvidence,[...evidencePageArgs,'customer',0,25])).rows[0]?.r).toMatchObject({success:true,rows:expect.arrayContaining([expect.objectContaining({key:customerKey,candidate:{mode:'unavailable',verified:false}})])});
+  expect((await runAs(db,ids.users.owner,'SELECT coordinates FROM private.fiscal_owner_holdings_evidence_scope')).error).toMatch(/permission denied/);
+  await db.query('SAVEPOINT stale_holdings_evidence');try{
+   await db.query("UPDATE public.customers SET name='QA changed evidence scope' WHERE id=$1",[ids.custA]);
+   expect((await runAs(db,ids.users.owner,saveEvidence,saveEvidenceArgs)).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_HOLDINGS_REVIEW_STALE'});
+  }finally{await db.query('ROLLBACK TO SAVEPOINT stale_holdings_evidence');await db.query('RELEASE SAVEPOINT stale_holdings_evidence');}
+  await db.query('SAVEPOINT foreign_holdings_evidence');try{
+   await db.query("UPDATE public.customers SET name='QA changed unrelated evidence scope' WHERE id=$1",[ids.custB]);
+   expect((await runAs(db,ids.users.owner,saveEvidence,saveEvidenceArgs)).rows[0]?.r).toEqual(savedEvidence);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT foreign_holdings_evidence');await db.query('RELEASE SAVEPOINT foreign_holdings_evidence');}
   const cash=review.accounts.find((a:{type:string;scope_valid:boolean})=>a.type==='cash'&&a.scope_valid);
   expect(cash).toBeTruthy();if(!cash)throw new Error('fixture cash account missing');expect(cash.reporting_zero_candidate_available).toBe(false);
   const preserve={gl:'preserve_known',settlements:'preserve_known',parties:'preserve_known',stock:'preserve_known',open_work:'preserve_known'};

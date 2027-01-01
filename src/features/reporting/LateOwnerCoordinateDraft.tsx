@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {accounting} from '@/api';
 import type {FiscalLateCoordinateReview,FiscalLateCoordinateProposal} from '@/api/domains/accounting';
 import {useBranches} from '@/hooks/useBranches';
+import {OwnerHoldingsEvidenceDraft} from './OwnerHoldingsEvidenceDraft';
 import {proposedMinor} from './ProspectiveOpeningDraft';
 
 type Row={mode:string;amount:string;reference:string};
@@ -104,6 +105,7 @@ export function LateOwnerCoordinateDraft({branch,archiveReference,sourceDigest,a
    <label className="flex items-center gap-2"><input type="checkbox" disabled={busy} checked={preserve} onChange={e=>{setPreserve(e.target.checked);setSaved(null);}}/>{label('الاحتفاظ بكل المديونيات والمخزون والتسويات والحركات القائمة دون تعديل','Preserve all recorded debts, stock, settlements and open work unchanged')}</label>
    <button type="button" disabled={busy||!preserve} onClick={()=>void submit()} className="rounded border px-3 py-2">{label('حفظ مراجعة الحسابات فقط','Save account review only')}</button>
    {saved&&<p role="status" data-testid="late-coordinate-proposal-saved">{label('حُفظت المراجعة فقط. لم يُعتمد افتتاح أو يُغلق النظام.','Account review saved only. No opening was approved and no period was sealed.')}</p>}
+   {review.review_reference&&review.manifest_digest&&<OwnerHoldingsEvidenceDraft key={review.review_reference} branch={branch} sourceClass="late_coordinate_review" reviewReference={review.review_reference} sourceDigest={review.manifest_digest} ar={ar}/>} 
   </>}
  </section>;
 }
