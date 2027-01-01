@@ -8,6 +8,7 @@ const url=getDbUrl();
 const local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname);
 describe.skipIf(!local)('inactive prospective treasury reporting projection',()=>{
  let db:pg.Client,ids:RlsIds,available=false,org='',cashAccount='',receipt='',oldClose='';
+ let tx='';
  let today='',first='',through='',earlier='',oldStart:Date,oldEnd:Date,firstStart:Date,firstEnd:Date,todayStart:Date;
  async function as<T>(actor:string,sql:string,args:unknown[]):Promise<T>{
   await db.query("SELECT set_config('app.user_id',$1,true)",[actor]);
@@ -49,6 +50,11 @@ describe.skipIf(!local)('inactive prospective treasury reporting projection',()=
   const digest=await original();
   const cap=(await db.query<{id:string}>(`INSERT INTO private.fiscal_prospective_capture(organization_id,request_id,owner_id,through_date,branch_revisions,boundaries,captured_at)
    VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,[org,randomUUID(),ids.users.owner,through,{[ids.branchA]:0},{[ids.branchA]:{qa_fixture:true}},oldStart])).rows[0].id;
+  // Create canonical fixture movement before installing synthetic receipt.
+  const transfer=await as<{success:boolean;transaction_id?:string;error?:string}>(ids.users.super_admin,
+   "SELECT public.process_treasury_transfer_v2($1,$2,20,'QA prospective transfer') r",[cashAccount,ids.treasuryBankA]);
+  expect(transfer,JSON.stringify(transfer)).toMatchObject({success:true,transaction_id:expect.any(String)});
+  tx=transfer.transaction_id!;
   receipt=(await db.query<{id:string}>(`INSERT INTO private.fiscal_prospective_receipt(organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings)
    VALUES($1,$2,$3,$4,$5,$6,$7,'{}'::jsonb,$8) RETURNING id`,[org,cap,randomUUID(),ids.users.owner,through,{[ids.branchA]:1},
     {[ids.branchA]:{daily_close_id:oldClose,digest,window_start:oldStart.toISOString(),window_end:oldEnd.toISOString(),confirmed_new_start:first}},
@@ -76,10 +82,6 @@ describe.skipIf(!local)('inactive prospective treasury reporting projection',()=
   // Execute the actual canonical transfer against seeded test funds, not a
   // mocked source. Its post-cutoff date proof and reviewed classification
   // are then supplied synthetically because integration remains disabled.
-  const transfer=await as<{success:boolean;transaction_id?:string;error?:string}>(ids.users.super_admin,
-   "SELECT public.process_treasury_transfer_v2($1,$2,20,'QA prospective transfer') r",[cashAccount,ids.treasuryBankA]);
-  expect(transfer,JSON.stringify(transfer)).toMatchObject({success:true,transaction_id:expect.any(String)});
-  const tx=transfer.transaction_id!;
   const end=(await db.query<{d:Date}>("SELECT date_trunc('milliseconds',statement_timestamp()) d")).rows[0].d;
   await close(today,ids.branchA,todayStart,end,30,5);
   expect(await projection()).toEqual(before);
