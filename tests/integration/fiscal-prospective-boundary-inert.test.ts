@@ -73,15 +73,16 @@ describe.skipIf(!local)('inactive prospective owner cutoff and separate reportin
    const prepare='SELECT public.prepare_fiscal_period_capture($1,$2,$3,$4) r',args=[ids.branchA,prior.start,day,randomUUID()];
    expect((await runAs(db,ids.users.branch_manager,prepare,args)).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_OWNER_REQUIRED'});
    expect((await runAs(db,ids.users.super_admin,prepare,args)).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_OWNER_REQUIRED'});
-   const prepared=(await runAsPersist(db,ids.users.owner,prepare,args)).rows[0]?.r;
+   const prepared=(await runAsPersist(db,ids.users.owner,prepare,args)).rows[0]?.r as {capture_reference?:string}|undefined;
    expect(prepared,JSON.stringify(prepared)).toMatchObject({success:true,period_start:prior.start,through_date:day,pre_cutoff_capture:true,historically_certified:false,whole_holdings_assessed:false,ready:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false,summary:{branches:1,expected_prior_days:2,pinned_prior_days:1,uncovered_prior_days:1,historical_nonoperation_certified:false}});
    expect(JSON.stringify(prepared)).not.toContain(source);
+   expect(prepared?.capture_reference).toBeTruthy();
    expect((await runAs(db,ids.users.owner,prepare,args)).rows[0]?.r).toEqual(prepared);
    expect((await runAs(db,ids.users.owner,prepare,[ids.branchA,prior.start,day,randomUUID()])).rows[0]?.r).toEqual(prepared);
    const earlier=(await db.query<{d:string}>('SELECT ($1::date-3)::text d',[day])).rows[0].d;
    expect((await runAs(db,ids.users.owner,prepare,[ids.branchA,earlier,day,args[3]])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_PERIOD_SELECTION_CONFLICT'});
    expect((await runAs(db,ids.users.owner,'SELECT public.advance_fiscal_owner_period_source_plan($1,$2,$3,$4,$5) r',[ids.branchA,earlier,day,randomUUID(),1])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_PERIOD_SELECTION_MISMATCH'});
-   const pin=(await db.query('SELECT daily_close_id,source_digest FROM private.fiscal_prospective_old_daily_close_pin WHERE capture_id=$1',[prepared.capture_reference])).rows;
+   const pin=(await db.query('SELECT daily_close_id,source_digest FROM private.fiscal_prospective_old_daily_close_pin WHERE capture_id=$1',[prepared?.capture_reference])).rows;
    expect(pin).toEqual([{daily_close_id:source,source_digest:expect.stringMatching(/^[0-9a-f]{32}$/)}]);
    expect(await receipts()).toBe(0);
   }finally{await db.query('ROLLBACK TO SAVEPOINT selected_period_capture');await db.query('RELEASE SAVEPOINT selected_period_capture');}
