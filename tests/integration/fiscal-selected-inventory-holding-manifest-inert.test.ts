@@ -200,6 +200,24 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   expect(await preview(null,choices)).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_SOURCE_CHANGED'});
   expect(await preview(null,{},ids.users.super_admin)).toMatchObject({success:false,error:'FISCAL_OWNER_REQUIRED'});
   await a.query('ROLLBACK');
+  // Actual authenticated facade resolves capture and revision server-side.
+  await a.query('BEGIN');
+  const transported=await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_opening($1,$2,$3,$4) r',[ids.branchA,day,null,{}]);
+  expect(transported).toMatchObject({success:true,ready:false,source_digest:review.source_digest,owner_confirmation_available:false,proposals:{[ids.branchA]:{stock:{known_evidence_protected:true},supplier_payable:{known_evidence_protected:true}}}});
+  expect(transported).not.toHaveProperty('source_packet');await a.query('ROLLBACK');
+  await a.query('BEGIN');
+  expect(await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_opening($1,$2,$3,$4) r',[ids.branchA,day,review.source_digest,choices])).toMatchObject({success:true,opening_applied:false,receipt_created:false});
+  await a.query('ROLLBACK');
+  await a.query('BEGIN');
+  expect(await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_opening($1,$2,$3,$4) r',[ids.branchA,day,beforeReview.source_digest,choices])).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_SOURCE_CHANGED'});
+  await a.query('ROLLBACK');
+  await a.query('BEGIN');
+  expect(await operation(a,ids.users.super_admin,'SELECT public.preview_fiscal_owner_opening($1,$2,$3,$4) r',[ids.branchA,day,null,{}])).toEqual({success:false,error:'FISCAL_OWNER_REQUIRED'});
+  await a.query('ROLLBACK');
+  await a.query('BEGIN');
+  expect(await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_opening($1,$2,$3,$4) r',[ids.branchB,day,null,{}])).toEqual({success:false,error:'FISCAL_OWNER_REQUIRED'});
+  await a.query('ROLLBACK');
+  expect((await observer.query("SELECT has_function_privilege('anon','public.preview_fiscal_owner_opening(uuid,date,text,jsonb)','EXECUTE') AS anon,has_function_privilege('authenticated','public.preview_fiscal_owner_opening(uuid,date,text,jsonb)','EXECUTE') AS authenticated")).rows[0]).toEqual({anon:false,authenticated:true});
   expect(await state()).toEqual(originals);expect(await qty()).toBe(9);expect(await rev()).toBe(4);expect(await receipts()).toBe(0);
   expect((await observer.query('SELECT count(*)::int n FROM private.fiscal_prospective_opening_evidence WHERE capture_id=$1',[cap])).rows[0].n).toBe(0);
   expect((await observer.query('SELECT sealed_through FROM private.fiscal_period_registry WHERE branch_id=$1',[ids.branchA])).rows[0].sealed_through).toBeNull();
