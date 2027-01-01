@@ -4,7 +4,7 @@ import {useBranches} from '@/hooks/useBranches';
 import {proposedMinor} from './ProspectiveOpeningDraft';
 
 type Plan=NonNullable<Awaited<ReturnType<typeof accounting.previewFiscalOwnerOpening>>['data']>;
-type Choice={mode:'carry_known'|'owner_adjusted'|'default_zero_unverified';reason:string;amount?:number};
+type Choice={mode:'carry_known'|'owner_adjusted'|'default_zero_unverified'|'owner_cash_count_candidate'|'owner_external_statement_candidate';reason:string;amount?:number;opening_date?:string};
 const categories=[
  ['cash','نقدي','Cash'],['bank','بنك','Bank'],['card','فيزا','Card'],
  ['employee_receivable','مديونيات الموظفين','Employee receivables'],
@@ -19,6 +19,7 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
  const controller=useRef<AbortController|null>(null);
  useEffect(()=>()=>{generation.current++;controller.current?.abort();onBoundDay(null);},[onBoundDay]);
  const label=(a:string,b:string)=>ar?a:b;
+ const nextOpeningDay=()=>{const d=new Date(day+'T00:00:00Z');if(!Number.isFinite(d.getTime()))return null;d.setUTCDate(d.getUTCDate()+1);return d.toISOString().slice(0,10);};
  async function request(check:boolean){
   if(busy)return;
   const packet:Record<string,Record<string,Choice>>={};
@@ -36,6 +37,10 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
       const minor=input.mode==='default_zero_unverified'?0:proposedMinor(input.amount);
       if(minor===null||minor<0){setError(true);setValidated(false);return;}
       choice={mode:input.mode,reason,amount:minor/100};
+     }else if((category==='cash'&&input.mode==='owner_cash_count_candidate')||((category==='bank'||category==='card')&&input.mode==='owner_external_statement_candidate')){
+      const minor=proposedMinor(input.amount),openingDate=nextOpeningDay();
+      if(minor===null||minor<0||!openingDate||(input.mode==='owner_external_statement_candidate'&&evidence.known_evidence_protected&&minor===0)){setError(true);setValidated(false);return;}
+      choice={mode:input.mode,reason,amount:minor/100,opening_date:openingDate};
      }else{setError(true);setValidated(false);return;}
      (packet[id]??={})[category]=choice;
     }
@@ -50,6 +55,12 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
    if(result.error||p?.success!==true||p.through_date!==day||p.ready!==false||p.owner_confirmation_available!==false||p.opening_applied!==false||p.receipt_created!==false||!p.source_digest||!p.proposals?.[branch]||Object.keys(p.proposals).some(id=>!branches.some(b=>b.id===id&&b.is_active))){
     setPlan(null);onBoundDay(null);setChoices({});setError(true);return;
    }
+   if(check&&(!p.proposal_digest||p.source_digest!==plan?.source_digest||Object.entries(packet).some(([id,entries])=>Object.entries(entries).some(([category,choice])=>{
+    const echoed=p.proposals?.[id]?.[category]?.proposal as Record<string,unknown>|null|undefined;
+    return !echoed||Object.keys(echoed).length!==Object.keys(choice).length||Object.entries(choice).some(([key,value])=>echoed[key]!==value);
+   })))){
+    setPlan(null);onBoundDay(null);setChoices({});setError(true);return;
+   }
    setPlan(p);onBoundDay(day);if(!check)setChoices({});else setValidated(true);
   }catch{if(token===generation.current){setPlan(null);onBoundDay(null);setChoices({});setError(true);}}
   finally{if(token===generation.current)setBusy(false);}
@@ -60,6 +71,7 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
  return <section data-testid="bound-owner-opening-review" className="space-y-2 rounded border border-ui-border p-3">
   <h3 className="font-bold">{label('مراجعة افتتاح المؤسسة من المصدر','Review organization opening from source')}</h3>
   <p>{label('مراجعة الأرصدة المرتبطة بالمصدر فقط. لا يمكن حفظ أو اعتماد أي إغلاق هنا.','Source-bound review only. No close or opening can be saved or approved here.')}</p>
+  <p className="text-sm">{label('يمكن للمالك اقتراح النقدي المجرد عند بداية الفترة أو مبلغ كشف البنك وتسوية الفيزا. الاقتراح لا يغيّر قفلة أو مديونية مثبتة.','The owner may propose counted opening cash or a bank/card statement amount. The proposal never changes a recorded closing or obligation.')}</p>
   <button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={()=>void request(false)}>{label('فحص خطة الافتتاح','Review opening plan')}</button>
   {busy&&<span role="status">{label('جارٍ الفحص','Checking…')}</span>}
   {error&&<p role="alert">{label('المصدر أو النطاق أو الاختيار غير مؤكد. أعد الفحص؛ لم يُعتمد أي رصيد.','Source, scope or choice not verified. Review again; no balance approved.')}</p>}
@@ -84,10 +96,12 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
       <td><select aria-label={name+' '+label('اختيار الخطة','plan choice')} value={input.mode} disabled={busy} onChange={e=>edit(id,category,{mode:e.target.value,amount:''})}>
        <option value="">{label('بدون اقتراح','No proposal')}</option>
        {row.known_evidence_protected&&<option value="carry_known">{label('الاحتفاظ بالمثبت','Keep evidence')}</option>}
+       {category==='cash'&&<option value="owner_cash_count_candidate">{label('اقتراح جرد افتتاحي فعلي','Propose counted opening cash')}</option>}
+       {(category==='bank'||category==='card')&&<option value="owner_external_statement_candidate">{label('اقتراح مبلغ كشف أو تسوية','Propose statement amount')}</option>}
        {!row.known_evidence_protected&&category==='bank'&&<><option value="default_zero_unverified">{label('اقتراح صفر افتتاحي غير مثبت','Propose unverified zero')}</option><option value="owner_adjusted">{label('اقتراح رصيد افتتاحي','Propose opening amount')}</option></>}
       </select></td>
-      <td>{input.mode==='owner_adjusted'&&<input aria-label={name+' amount'} inputMode="decimal" value={input.amount} disabled={busy} onChange={e=>edit(id,category,{amount:e.target.value})}/>}</td>
-      <td>{input.mode&&<input aria-label={name+' '+label('السبب','plan reason')} value={input.reason} disabled={busy} onChange={e=>edit(id,category,{reason:e.target.value})}/>}</td>
+      <td>{['owner_adjusted','owner_cash_count_candidate','owner_external_statement_candidate'].includes(input.mode)&&<input aria-label={name+' amount'} inputMode="decimal" value={input.amount} disabled={busy} onChange={e=>edit(id,category,{amount:e.target.value})}/>}</td>
+      <td>{input.mode&&<input aria-label={name+' '+label('السبب','plan reason')} value={input.reason} placeholder={input.mode==='owner_cash_count_candidate'?label('جرد فعلي قبل أول حركة','Counted before first movement'):input.mode==='owner_external_statement_candidate'?label('مرجع الكشف أو التسوية','Statement or settlement reference'):undefined} disabled={busy} onChange={e=>edit(id,category,{reason:e.target.value})}/>}</td>
      </tr>;
     })}</tbody></table></div>
    </div>)}

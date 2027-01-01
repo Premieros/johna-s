@@ -159,11 +159,19 @@ describe.skipIf(!enabled)('prospective receipt shared writer date guard, isolate
   expect(await qty()).toBe(8);expect(await rev()).toBe(7);
   expect((await observer.query('SELECT effective_date::text d FROM private.fiscal_sale_source WHERE sale_id=$1',[newSale.sale_id])).rows).toEqual([{d:next}]);
   expect((await observer.query('SELECT reporting_openings->($2::text) opening FROM private.fiscal_prospective_receipt WHERE organization_id=$1',[org,ids.branchA])).rows[0].opening).toMatchObject({cash:{historical_amount:22,new_reporting_opening:22,operational_balance_changed:false},card:{historical_amount:null,new_reporting_opening:0,mode:'default_zero_unverified'},bank:{historical_amount:null,new_reporting_opening:0}});
-  // A newly enrolled branch is not silently treated as a previously
-  // confirmed member of the period scope. This is isolated metadata only.
-  const newBranch=(await observer.query<{id:string}>("INSERT INTO public.branches(name,organization_id) VALUES('QA later branch',$1) RETURNING id",[org])).rows[0].id;
-  await observer.query('INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start,evidence_revision) VALUES($1,$2,$3,0)',[newBranch,org,next]);
-  await guardReject(observer,org,newBranch,next,/FISCAL_PROSPECTIVE_BRANCH_UNRESOLVED/);
+  // Ordinary topology mutation is fenced first; then a rollback-only
+  // synthetic corrupt scope still cannot masquerade as the confirmed branch.
+  await observer.query('BEGIN');
+  try{await expect(observer.query("INSERT INTO public.branches(name,organization_id) VALUES('QA later branch',$1) RETURNING id",[org])).rejects.toThrow(/FISCAL_TOPOLOGY_VERSION_REQUIRED/);}
+  finally{await observer.query('ROLLBACK');}
+  await observer.query('BEGIN');
+  try{
+   await observer.query('ALTER TABLE public.branches DISABLE TRIGGER fiscal_direct_topology_guard');
+   const newBranch=(await observer.query<{id:string}>("INSERT INTO public.branches(name,organization_id) VALUES('QA corrupt later branch',$1) RETURNING id",[org])).rows[0].id;
+   await observer.query('ALTER TABLE public.branches ENABLE TRIGGER fiscal_direct_topology_guard');
+   await observer.query('INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start,evidence_revision) VALUES($1,$2,$3,0)',[newBranch,org,next]);
+   await expect(observer.query('SELECT private.fiscal_assert_open_date($1,$2,$3)',[org,newBranch,next])).rejects.toThrow(/FISCAL_PROSPECTIVE_BRANCH_UNRESOLVED/);
+  }finally{await observer.query('ROLLBACK');}
   expect((await observer.query('SELECT to_jsonb(c) packet FROM public.daily_closes c WHERE id=$1',[close.daily_close_id])).rows).toEqual(originalPacket);
  },45000);
 });

@@ -94,10 +94,12 @@ describe.skipIf(!local)('inactive selected employee AR invoice projection',()=>{
   expect(await state()).toEqual(before);expect(await revision()).toBe(0);
   await db.query("CREATE OR REPLACE FUNCTION private.fiscal_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
   await db.query("CREATE OR REPLACE FUNCTION private.fiscal_customer_full_receipt_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$");
-  async function overnight(){
+  async function overnight(syntheticCorruption=false){
+   if(syntheticCorruption)await db.query('ALTER TABLE public.branch_settings DISABLE TRIGGER fiscal_direct_business_settings_guard');
    await db.query(`WITH c AS (SELECT (now() AT TIME ZONE 'Africa/Cairo')::time t)
     UPDATE public.branch_settings bs SET business_day_start=c.t+(time '24:00'-c.t)/2,
      business_day_end=c.t+(time '24:00'-c.t)/4 FROM c WHERE bs.branch_id=$1`,[ids.branchA]);
+   if(syntheticCorruption)await db.query('ALTER TABLE public.branch_settings ENABLE TRIGGER fiscal_direct_business_settings_guard');
    await db.query(`UPDATE public.business_day_state s SET business_date=$2,
     started_at=($2::date+(SELECT business_day_start FROM public.branch_settings WHERE branch_id=$1)) AT TIME ZONE 'Africa/Cairo'
     WHERE s.branch_id=$1`,[ids.branchA,through]);
@@ -149,8 +151,13 @@ describe.skipIf(!local)('inactive selected employee AR invoice projection',()=>{
    expect(await proj()).toMatchObject({success:false,error:'FISCAL_AR_RECEIPT_SOURCE_UNVERIFIED'});
   }finally{await db.query('ROLLBACK TO SAVEPOINT unbound_payment');await db.query('RELEASE SAVEPOINT unbound_payment');}
   expect(await proj()).toEqual(opening);
+  await db.query('SAVEPOINT direct_settings_refusal');
+  try{await expect(overnight()).rejects.toThrow(/FISCAL_BUSINESS_DAY_CONFIG_VERSION_REQUIRED/);}
+  finally{await db.query('ROLLBACK TO SAVEPOINT direct_settings_refusal');await db.query('RELEASE SAVEPOINT direct_settings_refusal');}
+  // In a rollback-only corrupt-source fixture, also prove the independent
+  // canonical writer refuses an old date even if the settings guard were bypassed.
   await db.query('SAVEPOINT frozen_effective_date');
-  try{await overnight();expect(await proj()).toMatchObject({success:false,error:'FISCAL_AR_POSTING_DATE_CONFLICT'});expect(await receive(100,oldCash)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_PROSPECTIVE_PERIOD_FROZEN'});}
+  try{await overnight(true);expect(await proj()).toMatchObject({success:false,error:'FISCAL_AR_POSTING_DATE_CONFLICT'});expect(await receive(100,oldCash)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_PROSPECTIVE_PERIOD_FROZEN'});}
   finally{await db.query('ROLLBACK TO SAVEPOINT frozen_effective_date');await db.query('RELEASE SAVEPOINT frozen_effective_date');}
   await db.query('SAVEPOINT unknown_date');
   try{await db.query('DELETE FROM public.business_day_state WHERE branch_id=$1',[ids.branchA]);expect(await receive(100,oldCash)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_EFFECTIVE_DATE_UNKNOWN'});}

@@ -38,7 +38,8 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   if(path.endsWith('/rpc/can_review_fiscal_period'))return route.fulfill({json:route.request().postDataJSON().p_branch_id===branch});
   if(path.endsWith('/rpc/preview_fiscal_owner_opening')){
    const payload=route.request().postDataJSON();planReads.push(payload);
-   return route.fulfill({json:{success:true,ready:false,through_date:'2026-12-31',source_digest:'qa-bound-digest',coverage_available:true,coverage_current_certified:false,coverage_observed_at:'2027-01-01T03:05:00Z',coverage_summary:{branch_count:1,coordinate_count:9,saved_missing_dates:0,saved_duplicate_dates:0,saved_invalid_dates:1,treasury_coordinates_without_selected_proof:2,party_documents_without_selected_proof:3,current_lots_without_selected_proof:4},owner_confirmation_available:false,opening_applied:false,receipt_created:false,proposals:{[branch]:{
+   return route.fulfill({json:{success:true,ready:false,through_date:'2026-12-31',source_digest:'qa-bound-digest',proposal_digest:'qa-checked-proposal',coverage_available:true,coverage_current_certified:false,coverage_observed_at:'2027-01-01T03:05:00Z',coverage_summary:{branch_count:1,coordinate_count:9,saved_missing_dates:0,saved_duplicate_dates:0,saved_invalid_dates:1,treasury_coordinates_without_selected_proof:2,party_documents_without_selected_proof:3,current_lots_without_selected_proof:4},owner_confirmation_available:false,opening_applied:false,receipt_created:false,proposals:{[branch]:{
+    cash:{historical_amount:null,whole_category_assessed:false,known_evidence_protected:true,known_evidence_preserved:true,owner_observation_verified:false,proposal:payload.p_choices?.[branch]?.cash??null,applied:false},
     bank:{historical_amount:null,whole_category_assessed:false,known_evidence_protected:false,proposal:payload.p_choices?.[branch]?.bank??null,applied:false},
     stock:{historical_amount:null,whole_category_assessed:false,known_evidence_protected:true,proposal:null,applied:false}
    }}}});
@@ -116,13 +117,16 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await expect(coverage).toContainText('Stored observation only; does not certify complete holdings or closure');
  await expect(coverage).toContainText('Conflicting closing days');
  await expect(coverage).toContainText('Missing saved closing days');
+ await bound.getByLabel('Cash plan choice').selectOption('owner_cash_count_candidate');
+ await bound.getByLabel('Cash amount').fill('0');
+ await bound.getByLabel('Cash plan reason').fill('QA counted before first movement');
  await bound.getByLabel('Bank plan choice').selectOption('default_zero_unverified');
  await bound.getByLabel('Bank plan reason').fill('QA pending only');
  await bound.getByRole('button',{name:'Check choices against source'}).click();
  await expect(bound).toContainText('Choices checked; nothing saved and no opening applied.');
  expect(planReads).toEqual([
   {p_branch_id:branch,p_through_date:'2026-12-31',p_expected_digest:null,p_choices:{}},
-  {p_branch_id:branch,p_through_date:'2026-12-31',p_expected_digest:'qa-bound-digest',p_choices:{[branch]:{bank:{mode:'default_zero_unverified',reason:'QA pending only',amount:0}}}}
+  {p_branch_id:branch,p_through_date:'2026-12-31',p_expected_digest:'qa-bound-digest',p_choices:{[branch]:{cash:{mode:'owner_cash_count_candidate',reason:'QA counted before first movement',amount:0,opening_date:'2027-01-01'},bank:{mode:'default_zero_unverified',reason:'QA pending only',amount:0}}}}
  ]);
  await expect(scope.getByRole('button',{name:/Confirm close \(unavailable\)|اعتماد الإغلاق \(غير متاح\)/})).toBeDisabled();
  expect(mutations).toEqual([]);

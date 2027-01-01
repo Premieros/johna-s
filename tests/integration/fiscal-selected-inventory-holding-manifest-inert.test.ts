@@ -198,6 +198,18 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   expect(await preview(review.source_digest!,{[ids.branchA]:{stock:zero}})).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_CHOICE_CONFLICT',category:'stock'});
   expect(await preview(review.source_digest!,{[ids.branchA]:{supplier_payable:revise}})).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_CHOICE_CONFLICT',category:'supplier_payable'});
   expect(await preview(review.source_digest!,{[ids.branchA]:{cash:zero}})).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_CHOICE_CONFLICT',category:'cash'});
+  const counted={mode:'owner_cash_count_candidate',amount:0,opening_date:next,reason:'Owner count candidate, before the first movement'};
+  const cardStatement={mode:'owner_external_statement_candidate',amount:10,opening_date:next,reason:'Owner statement reference'};
+  const ownerObservations={[ids.branchA]:{stock:carry,supplier_payable:carry,cash:counted,card:cardStatement}};
+  expect(await preview(review.source_digest!,ownerObservations)).toMatchObject({success:true,ready:false,opening_applied:false,physical_cash_verified:false,card_merchant_verified:false,proposals:{[ids.branchA]:{
+   cash:{historical_amount:null,proposal:counted,known_evidence_protected:true,known_evidence_preserved:true,owner_observation_verified:false,applied:false},
+   card:{proposal:cardStatement,known_evidence_protected:true,known_evidence_preserved:true,applied:false},
+   stock:{proposal:carry,applied:false},supplier_payable:{proposal:carry,applied:false}
+  }}});
+  expect(await preview(review.source_digest!,{[ids.branchA]:{card:{...cardStatement,amount:0}}})).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_CHOICE_CONFLICT',category:'card'});
+  expect(await preview(review.source_digest!,{[ids.branchA]:{cash:{...counted,opening_date:day}}})).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_CHOICE_CONFLICT',category:'cash'});
+  expect(await preview(review.source_digest!,{[ids.branchA]:{stock:counted}})).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_CHOICE_CONFLICT',category:'stock'});
+
   expect(await preview(null,choices)).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_SOURCE_CHANGED'});
   expect(await preview(null,{},ids.users.super_admin)).toMatchObject({success:false,error:'FISCAL_OWNER_REQUIRED'});
   await a.query('ROLLBACK');
@@ -208,6 +220,14 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   expect(transported).not.toHaveProperty('source_packet');await a.query('ROLLBACK');
   await a.query('BEGIN');
   expect(await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_opening($1,$2,$3,$4) r',[ids.branchA,day,review.source_digest,choices])).toMatchObject({success:true,opening_applied:false,receipt_created:false});
+  await a.query('ROLLBACK');
+  await a.query('BEGIN');
+  const observed=await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_opening($1,$2,$3,$4) r',[ids.branchA,day,review.source_digest,ownerObservations]);
+  const changed=await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_opening($1,$2,$3,$4) r',[ids.branchA,day,review.source_digest,{[ids.branchA]:{...ownerObservations[ids.branchA],cash:{...counted,amount:25}}}]);
+  expect(observed).toMatchObject({success:true,proposal_digest:expect.any(String),opening_applied:false,receipt_created:false});
+  expect(changed).toMatchObject({success:true,proposal_digest:expect.any(String),opening_applied:false,receipt_created:false});
+  expect((observed as Result&{proposal_digest:string}).proposal_digest).not.toBe((changed as Result&{proposal_digest:string}).proposal_digest);
+  expect(observed).not.toHaveProperty('source_packet');
   await a.query('ROLLBACK');
   await a.query('BEGIN');
   expect(await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_opening($1,$2,$3,$4) r',[ids.branchA,day,beforeReview.source_digest,choices])).toMatchObject({success:false,error:'FISCAL_OPENING_PLAN_SOURCE_CHANGED'});

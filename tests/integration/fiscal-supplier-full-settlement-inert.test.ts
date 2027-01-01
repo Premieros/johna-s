@@ -92,10 +92,12 @@ describe.skipIf(!local)('actual disabled full supplier settlement, old obligatio
   // Real current time belongs to yesterday's work date under this alternate
   // synthetic overnight configuration, but actual canonical CURRENT_DATE
   // would post today's journal. The stage must refuse, not change either date.
-  async function overnight(){
+  async function overnight(syntheticCorruption=false){
+   if(syntheticCorruption)await db.query('ALTER TABLE public.branch_settings DISABLE TRIGGER fiscal_direct_business_settings_guard');
    await db.query(`WITH c AS (SELECT (now() AT TIME ZONE 'Africa/Cairo')::time t)
     UPDATE public.branch_settings bs SET business_day_start=c.t+(time '24:00'-c.t)/2,
      business_day_end=c.t+(time '24:00'-c.t)/4 FROM c WHERE bs.branch_id=$1`,[ids.branchA]);
+   if(syntheticCorruption)await db.query('ALTER TABLE public.branch_settings ENABLE TRIGGER fiscal_direct_business_settings_guard');
    await db.query(`UPDATE public.business_day_state s SET business_date=$2,
     started_at=($2::date+(SELECT business_day_start FROM public.branch_settings WHERE branch_id=$1)) AT TIME ZONE 'Africa/Cairo'
     WHERE s.branch_id=$1`,[ids.branchA,through]);
@@ -110,8 +112,13 @@ describe.skipIf(!local)('actual disabled full supplier settlement, old obligatio
   const request=randomUUID(),capture=randomUUID(),receipt=randomUUID(),boundary={[ids.branchA]:{window_end:bounds.cutoff}};
   await db.query("INSERT INTO private.fiscal_prospective_capture(id,organization_id,request_id,owner_id,through_date,branch_revisions,boundaries) VALUES($1,$2,$3,$4,$5,$6,$7)",[capture,org,request,ids.users.owner,through,{[ids.branchA]:0},boundary]);
   await db.query("INSERT INTO private.fiscal_prospective_receipt(id,organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'{}','{}')",[receipt,org,capture,request,ids.users.owner,through,{[ids.branchA]:0},boundary]);
+  await db.query('SAVEPOINT direct_settings_refusal');
+  try{await expect(overnight()).rejects.toThrow(/FISCAL_BUSINESS_DAY_CONFIG_VERSION_REQUIRED/);}
+  finally{await db.query('ROLLBACK TO SAVEPOINT direct_settings_refusal');await db.query('RELEASE SAVEPOINT direct_settings_refusal');}
+  // In a rollback-only corrupt-source fixture, also prove the independent
+  // canonical writer refuses an old date even if the settings guard were bypassed.
   await db.query('SAVEPOINT frozen_effective_date');
-  try{await overnight();expect(await pay(100,cash,oldCash)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_PROSPECTIVE_PERIOD_FROZEN'});}
+  try{await overnight(true);expect(await pay(100,cash,oldCash)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_PROSPECTIVE_PERIOD_FROZEN'});}
   finally{await db.query('ROLLBACK TO SAVEPOINT frozen_effective_date');await db.query('RELEASE SAVEPOINT frozen_effective_date');}
   await db.query('SAVEPOINT unknown_date');
   try{await db.query('DELETE FROM public.business_day_state WHERE branch_id=$1',[ids.branchA]);expect(await pay(100,cash,oldCash)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_EFFECTIVE_DATE_UNKNOWN'});}
