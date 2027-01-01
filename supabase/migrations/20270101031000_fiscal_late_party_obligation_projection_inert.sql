@@ -90,12 +90,12 @@ CREATE TABLE private.fiscal_late_party_obligation_projection(
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),observation_id uuid NOT NULL REFERENCES private.fiscal_late_existing_event_observation(id),
  core_projection_id uuid NOT NULL REFERENCES private.fiscal_late_existing_core_projection(id),owner_id uuid NOT NULL,organization_id uuid NOT NULL,request_id uuid NOT NULL,
  observation_digest text NOT NULL,core_digest text NOT NULL,projection_digest text NOT NULL CHECK(projection_digest~'^[0-9a-f]{32}$'),
- observed_at timestamptz NOT NULL DEFAULT statement_timestamp(),party_count integer NOT NULL,reconciled_count integer NOT NULL,unresolved_count integer NOT NULL,
- scope_blockers integer NOT NULL, CHECK(party_count=reconciled_count+unresolved_count),UNIQUE(observation_id,request_id)
+ observed_at timestamptz NOT NULL DEFAULT statement_timestamp(),party_count integer NOT NULL,reconciled_count integer NOT NULL,unresolved_count integer NOT NULL,no_recorded_obligation_count integer NOT NULL,
+ scope_blockers integer NOT NULL, CHECK(party_count=reconciled_count+unresolved_count+no_recorded_obligation_count),UNIQUE(observation_id,request_id)
 );
 CREATE TABLE private.fiscal_late_party_obligation_pin(
  projection_id uuid NOT NULL REFERENCES private.fiscal_late_party_obligation_projection(id),branch_id uuid NOT NULL,party_kind text NOT NULL CHECK(party_kind IN('customer','supplier')),party_id uuid NOT NULL,
- status text NOT NULL CHECK(status IN('recorded_book_reconciled','unresolved')),reason text,recorded_current_document_debt numeric,recorded_current_gl numeric,
+ status text NOT NULL CHECK(status IN('recorded_book_reconciled','no_recorded_obligation','unresolved')),reason text,recorded_current_document_debt numeric,recorded_current_gl numeric,
  recorded_old_book_candidate numeric,verified_new_book_movement numeric,source_manifest jsonb NOT NULL,pin_digest text NOT NULL,
  CHECK((status='recorded_book_reconciled')=(recorded_old_book_candidate IS NOT NULL AND verified_new_book_movement IS NOT NULL AND reason IS NULL)),
  PRIMARY KEY(projection_id,branch_id,party_kind,party_id)
@@ -176,8 +176,8 @@ BEGIN
   THEN bad:=true; END IF;
   IF bad THEN scopebad:=scopebad+1; END IF;
   WITH parties AS MATERIALIZED (
-   SELECT 'customer' kind,id,customer_type='employee' employee FROM public.customers WHERE branch_id=b
-   UNION ALL SELECT 'supplier',id,false FROM public.suppliers WHERE branch_id=b
+   SELECT 'customer' kind,id,customer_type='employee' employee,balance master_balance_hint FROM public.customers WHERE branch_id=b
+   UNION ALL SELECT 'supplier',id,false,balance FROM public.suppliers WHERE branch_id=b
   ), document_rows AS MATERIALIZED (
    SELECT 'customer' kind,s.customer_id party,'sale' family,s.id::text origin,(s.total-coalesce(s.paid_amount,0)-coalesce(s.refunded_amount,0)) amount,
     md5(to_jsonb(s)::text) digest,(s.total IS NULL OR s.total<0 OR coalesce(s.paid_amount,0)<0 OR coalesce(s.refunded_amount,0)<0 OR coalesce(s.paid_amount,0)+coalesce(s.refunded_amount,0)>s.total) invalid
@@ -207,27 +207,38 @@ BEGIN
     jsonb_agg(jsonb_build_array(f.id,l.id,f.fact->>'source_digest',f.fact->>'class') ORDER BY f.id,l.id) sources
    FROM facts f JOIN public.journal_entry_lines l ON l.journal_entry_id=f.id WHERE l.account_id IN(ar,ap) GROUP BY 1,2
   ), payment_rows AS MATERIALIZED (
-   SELECT 'customer' kind,p.customer_id party,p.id,'payment' ref,(p.sale_id IS NULL AND EXISTS(SELECT 1 FROM public.customers cu WHERE cu.id=p.customer_id AND cu.branch_id=b AND cu.customer_type='employee')) employee_receivable_ref,p.reference_number,p.created_at,p.amount,md5(to_jsonb(p)::text) digest FROM public.customer_payments p WHERE p.branch_id=b
-   UNION ALL SELECT 'supplier',p.supplier_id,p.id,'supplier_payment',false,p.reference_number,p.created_at,p.amount,md5(to_jsonb(p)::text) FROM public.supplier_payments p WHERE p.branch_id=b
+   SELECT 'customer' kind,p.customer_id party,p.id,'payment' ref,(p.sale_id IS NULL AND EXISTS(SELECT 1 FROM public.customers cu WHERE cu.id=p.customer_id AND cu.branch_id=b AND cu.customer_type='employee')) employee_receivable_ref,p.reference_number,p.created_at,p.amount,false invalid_allocation,md5(to_jsonb(p)::text) digest FROM public.customer_payments p WHERE p.branch_id=b
+   UNION ALL SELECT 'supplier',p.supplier_id,p.id,'supplier_payment',false,p.reference_number,p.created_at,p.amount,
+    (p.allocation_mode NOT IN('managed','legacy') OR (SELECT coalesce(sum(CASE a.event_type WHEN 'apply' THEN a.amount ELSE -a.amount END),0) FROM public.supplier_payment_allocations a WHERE a.supplier_payment_id=p.id) NOT BETWEEN 0 AND p.amount),md5(to_jsonb(p)::text) FROM public.supplier_payments p WHERE p.branch_id=b
   ), payment_facts AS MATERIALIZED (
-   SELECT p.kind,p.party,p.id,p.digest,p.amount,
+   SELECT p.kind,p.party,p.id,p.digest,p.amount,p.invalid_allocation,
     (SELECT count(*) FROM facts f JOIN public.journal_entries j ON j.id=f.id
      WHERE f.fact IS NOT NULL AND (j.reference_type=p.ref OR (p.employee_receivable_ref AND j.reference_type='employee_receivable_payment')) AND j.reference_id=p.id AND j.created_at=p.created_at AND j.reference_number IS NOT DISTINCT FROM p.reference_number
      AND (SELECT sum(CASE WHEN p.kind='customer' THEN l.credit-l.debit ELSE l.debit-l.credit END) FROM public.journal_entry_lines l
           WHERE l.journal_entry_id=j.id AND CASE WHEN p.kind='customer' THEN l.account_id=ar AND l.customer_id=p.party ELSE l.account_id=ap AND l.supplier_id=p.party END)=p.amount) matches
    FROM payment_rows p
   ), payment_summary AS MATERIALIZED (
-   SELECT p.kind,p.party,bool_or(p.amount IS NULL OR p.amount<=0 OR p.matches<>1) invalid,jsonb_agg(jsonb_build_array(p.id,p.digest) ORDER BY p.id) sources FROM payment_facts p GROUP BY p.kind,p.party
+   SELECT p.kind,p.party,bool_or(p.amount IS NULL OR p.amount<=0 OR p.matches<>1 OR p.invalid_allocation IS DISTINCT FROM false) invalid,jsonb_agg(jsonb_build_array(p.id,p.digest) ORDER BY p.id) sources FROM payment_facts p GROUP BY p.kind,p.party
+  ), allocation_rows AS MATERIALIZED (
+   SELECT x.supplier_id party,x.id,md5(to_jsonb(x)::text) digest,
+    (x.amount<=0 OR NOT EXISTS(SELECT 1 FROM public.supplier_payments p WHERE p.id=x.supplier_payment_id AND p.branch_id=b AND p.supplier_id=x.supplier_id)
+    OR NOT ((x.target_type='purchase' AND x.opening_balance_id IS NULL AND EXISTS(SELECT 1 FROM public.purchases pp WHERE pp.id=x.purchase_id AND pp.branch_id=b AND pp.supplier_id=x.supplier_id))
+     OR (x.target_type='opening_balance' AND x.purchase_id IS NULL AND EXISTS(SELECT 1 FROM public.supplier_opening_balances pp WHERE pp.id=x.opening_balance_id AND pp.branch_id=b AND pp.supplier_id=x.supplier_id)))
+    OR (x.event_type='unapply' AND NOT EXISTS(SELECT 1 FROM public.supplier_payment_allocations p WHERE p.id=x.reverses_allocation_id AND p.event_type='apply' AND p.branch_id=b AND p.supplier_id=x.supplier_id AND p.supplier_payment_id=x.supplier_payment_id AND p.target_type=x.target_type AND p.purchase_id IS NOT DISTINCT FROM x.purchase_id AND p.opening_balance_id IS NOT DISTINCT FROM x.opening_balance_id AND p.created_at<=x.created_at))
+    OR (x.event_type='apply' AND coalesce((SELECT sum(u.amount) FROM public.supplier_payment_allocations u WHERE u.reverses_allocation_id=x.id AND u.event_type='unapply'),0)>x.amount)) invalid
+   FROM public.supplier_payment_allocations x WHERE x.branch_id=b
+  ), allocation_summary AS MATERIALIZED (
+   SELECT p.party,bool_or(p.invalid IS DISTINCT FROM false) invalid,jsonb_agg(jsonb_build_array(p.id,p.digest) ORDER BY p.id) sources FROM allocation_rows p GROUP BY p.party
   ), combined AS (
-   SELECT p.kind,p.id,coalesce(d.amount,0) docamount,coalesce(g.current_amount,0) glamount,coalesce(g.old_amount,0) oldamount,coalesce(g.new_amount,0) newamount,
-    jsonb_build_object('document_sources',coalesce(d.sources,'[]'::jsonb),'journal_sources',coalesce(g.sources,'[]'::jsonb),'payment_sources',coalesce(ps.sources,'[]'::jsonb),'terminal_cutoff',cutoff,'mapping',CASE WHEN p.kind='customer' THEN ar ELSE ap END) manifest,
-    CASE WHEN bad THEN 'BRANCH_SCOPE_OR_UNASSIGNED_OBLIGATION' WHEN coalesce(d.invalid,false) THEN 'DOCUMENT_DEBT_SOURCE_INVALID' WHEN coalesce(g.invalid,false) THEN 'JOURNAL_SOURCE_OR_DATE_UNVERIFIED' WHEN coalesce(ps.invalid,false) THEN 'PAYMENT_SOURCE_ORIGINAL_BOOK_LINK_MISSING'
+   SELECT p.kind,p.id,CASE WHEN coalesce(d.invalid,false) THEN NULL ELSE coalesce(d.amount,0) END docamount,coalesce(g.current_amount,0) glamount,coalesce(g.old_amount,0) oldamount,coalesce(g.new_amount,0) newamount,
+    jsonb_build_object('document_sources',coalesce(d.sources,'[]'::jsonb),'journal_sources',coalesce(g.sources,'[]'::jsonb),'payment_sources',coalesce(ps.sources,'[]'::jsonb),'allocation_sources',coalesce(als.sources,'[]'::jsonb),'legacy_master_balance_hint',p.master_balance_hint,'terminal_cutoff',cutoff,'mapping',CASE WHEN p.kind='customer' THEN ar ELSE ap END) manifest,
+    CASE WHEN bad THEN 'BRANCH_SCOPE_OR_UNASSIGNED_OBLIGATION' WHEN coalesce(d.invalid,false) THEN 'DOCUMENT_DEBT_SOURCE_INVALID' WHEN coalesce(g.invalid,false) THEN 'JOURNAL_SOURCE_OR_DATE_UNVERIFIED' WHEN coalesce(ps.invalid,false) THEN 'PAYMENT_SOURCE_ORIGINAL_BOOK_LINK_MISSING' WHEN coalesce(als.invalid,false) THEN 'SUPPLIER_ALLOCATION_SOURCE_INVALID' WHEN coalesce(p.master_balance_hint,0)<>0 AND p.master_balance_hint IS DISTINCT FROM coalesce(d.amount,0) THEN 'LEGACY_MASTER_BALANCE_CONTRADICTS_DOCUMENTS'
      WHEN coalesce(d.amount,0) IS DISTINCT FROM coalesce(g.current_amount,0) THEN 'DOCUMENTS_DO_NOT_RECONCILE_WITH_BOOK'
      WHEN coalesce(g.old_amount,0)+coalesce(g.new_amount,0) IS DISTINCT FROM coalesce(g.current_amount,0) OR coalesce(g.old_amount,0)<0 THEN 'CARRY_DOES_NOT_RECONCILE'
-     WHEN d.party IS NULL AND g.party IS NULL THEN 'NO_RECORDED_OBLIGATION_NOT_HISTORICAL_ZERO' END reason
-   FROM parties p LEFT JOIN docs d ON d.kind=p.kind AND d.party=p.id LEFT JOIN gl g ON g.kind=p.kind AND g.party=p.id LEFT JOIN payment_summary ps ON ps.kind=p.kind AND ps.party=p.id
+     WHEN coalesce(d.amount,0)=0 AND g.party IS NULL AND ps.party IS NULL AND als.party IS NULL AND coalesce(p.master_balance_hint,0)=0 THEN 'NO_RECORDED_OBLIGATION_NOT_HISTORICAL_ZERO' END reason
+   FROM parties p LEFT JOIN docs d ON d.kind=p.kind AND d.party=p.id LEFT JOIN gl g ON g.kind=p.kind AND g.party=p.id LEFT JOIN payment_summary ps ON ps.kind=p.kind AND ps.party=p.id LEFT JOIN allocation_summary als ON p.kind='supplier' AND als.party=p.id
   )
-  SELECT coalesce(jsonb_agg(jsonb_build_object('branch_id',b,'party_kind',kind,'party_id',id,'status',CASE WHEN reason IS NULL THEN 'recorded_book_reconciled' ELSE 'unresolved' END,'reason',reason,'recorded_current_document_debt',docamount,'recorded_current_gl',glamount,
+  SELECT coalesce(jsonb_agg(jsonb_build_object('branch_id',b,'party_kind',kind,'party_id',id,'status',CASE WHEN reason IS NULL THEN 'recorded_book_reconciled' WHEN reason='NO_RECORDED_OBLIGATION_NOT_HISTORICAL_ZERO' THEN 'no_recorded_obligation' ELSE 'unresolved' END,'reason',reason,'recorded_current_document_debt',CASE WHEN reason IS DISTINCT FROM 'NO_RECORDED_OBLIGATION_NOT_HISTORICAL_ZERO' THEN docamount END,'recorded_current_gl',CASE WHEN reason IS DISTINCT FROM 'NO_RECORDED_OBLIGATION_NOT_HISTORICAL_ZERO' THEN glamount END,
     'recorded_old_book_candidate',CASE WHEN reason IS NULL THEN oldamount END,'verified_new_book_movement',CASE WHEN reason IS NULL THEN newamount END,'source_manifest',manifest) ORDER BY kind,id),'[]'::jsonb) INTO branchrows FROM combined;
   rows:=rows||branchrows;
  END LOOP;
@@ -237,7 +248,7 @@ REVOKE ALL ON FUNCTION private.fiscal_late_party_obligation_materialize(private.
 
 CREATE FUNCTION private.fiscal_prepare_late_party_obligation_projection(p_branch uuid,p_observation uuid,p_core uuid,p_request uuid)
 RETURNS jsonb LANGUAGE plpgsql SET search_path=pg_catalog SET timezone='UTC' AS $$
-DECLARE o private.fiscal_late_existing_event_observation%ROWTYPE;c private.fiscal_late_existing_core_projection%ROWTYPE;a private.fiscal_late_observed_archive%ROWTYPE;r private.fiscal_late_party_obligation_projection%ROWTYPE;m jsonb;n int;ok int;
+DECLARE o private.fiscal_late_existing_event_observation%ROWTYPE;c private.fiscal_late_existing_core_projection%ROWTYPE;a private.fiscal_late_observed_archive%ROWTYPE;r private.fiscal_late_party_obligation_projection%ROWTYPE;m jsonb;n int;ok int;absent int;
 BEGIN
  SELECT * INTO o FROM private.fiscal_late_existing_event_observation WHERE id=p_observation AND owner_id=auth.uid();
  IF NOT FOUND OR p_request IS NULL THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PARTY_ACCESS_REQUIRED'); END IF;
@@ -252,13 +263,13 @@ BEGIN
  IF FOUND THEN
   IF r.owner_id IS DISTINCT FROM auth.uid() OR r.core_projection_id IS DISTINCT FROM c.id OR r.projection_digest IS DISTINCT FROM m->>'projection_digest' THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PARTY_SOURCE_CHANGED'); END IF;
  ELSE
-  SELECT count(*)::int,count(*) FILTER(WHERE x->>'status'='recorded_book_reconciled')::int INTO n,ok FROM jsonb_array_elements(m->'rows')x;
-  INSERT INTO private.fiscal_late_party_obligation_projection(observation_id,core_projection_id,owner_id,organization_id,request_id,observation_digest,core_digest,projection_digest,party_count,reconciled_count,unresolved_count,scope_blockers)
-  VALUES(o.id,c.id,auth.uid(),o.organization_id,p_request,o.manifest_digest,c.projection_digest,m->>'projection_digest',n,ok,n-ok,(m->>'scope_blockers')::int) RETURNING * INTO r;
+  SELECT count(*)::int,count(*) FILTER(WHERE x->>'status'='recorded_book_reconciled')::int,count(*) FILTER(WHERE x->>'status'='no_recorded_obligation')::int INTO n,ok,absent FROM jsonb_array_elements(m->'rows')x;
+  INSERT INTO private.fiscal_late_party_obligation_projection(observation_id,core_projection_id,owner_id,organization_id,request_id,observation_digest,core_digest,projection_digest,party_count,reconciled_count,unresolved_count,no_recorded_obligation_count,scope_blockers)
+  VALUES(o.id,c.id,auth.uid(),o.organization_id,p_request,o.manifest_digest,c.projection_digest,m->>'projection_digest',n,ok,n-ok-absent,absent,(m->>'scope_blockers')::int) RETURNING * INTO r;
   INSERT INTO private.fiscal_late_party_obligation_pin(projection_id,branch_id,party_kind,party_id,status,reason,recorded_current_document_debt,recorded_current_gl,recorded_old_book_candidate,verified_new_book_movement,source_manifest,pin_digest)
   SELECT r.id,(x->>'branch_id')::uuid,x->>'party_kind',(x->>'party_id')::uuid,x->>'status',x->>'reason',(x->>'recorded_current_document_debt')::numeric,(x->>'recorded_current_gl')::numeric,(x->>'recorded_old_book_candidate')::numeric,(x->>'verified_new_book_movement')::numeric,x->'source_manifest',md5(x::text) FROM jsonb_array_elements(m->'rows')x;
  END IF;
- RETURN jsonb_build_object('success',true,'projection_reference',r.id,'projection_digest',r.projection_digest,'party_count',r.party_count,'reconciled_count',r.reconciled_count,'unresolved_count',r.unresolved_count,
+ RETURN jsonb_build_object('success',true,'projection_reference',r.id,'projection_digest',r.projection_digest,'party_count',r.party_count,'reconciled_count',r.reconciled_count,'unresolved_count',r.unresolved_count,'no_recorded_obligation_count',r.no_recorded_obligation_count,
   'scope_blockers',r.scope_blockers,'recorded_book_candidate_only',true,'historical_physical_balance_certified',false,'owner_reentry_required_for_reconciled_book',false,'source_financial_complete',false,'ready',false,'receipt_created',false);
 END $$;
 REVOKE ALL ON FUNCTION private.fiscal_prepare_late_party_obligation_projection(uuid,uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
@@ -274,7 +285,7 @@ BEGIN
  IF a.id IS NULL OR NOT private.fiscal_late_coordinate_permissions() THEN RETURN jsonb_build_object('success',false,'error','FISCAL_PARTY_ACCESS_REQUIRED'); END IF;
  SELECT coalesce(jsonb_object_agg(kind,v),'{}'::jsonb) INTO summary FROM (
   SELECT party_kind kind,jsonb_build_object('recorded_current_document_debt',sum(recorded_current_document_debt),'recorded_current_gl',sum(recorded_current_gl),
-   'reconciled_recorded_old_book_subtotal',sum(recorded_old_book_candidate),'verified_new_book_movement_subtotal',sum(verified_new_book_movement),'known_count',count(*) FILTER(WHERE status='recorded_book_reconciled'),'unresolved_count',count(*) FILTER(WHERE status<>'recorded_book_reconciled'))v
+   'reconciled_recorded_old_book_subtotal',sum(recorded_old_book_candidate),'verified_new_book_movement_subtotal',sum(verified_new_book_movement),'known_count',count(*) FILTER(WHERE status='recorded_book_reconciled'),'unresolved_count',count(*) FILTER(WHERE status='unresolved'),'no_recorded_obligation_count',count(*) FILTER(WHERE status='no_recorded_obligation'))v
   FROM private.fiscal_late_party_obligation_pin WHERE projection_id=r.id AND branch_id=p_branch GROUP BY party_kind)q;
  RETURN jsonb_build_object('success',true,'branch_reference',p_branch,'source_summary',summary,'recorded_book_candidate_only',true,'complete',false,'historical_physical_balance_certified',false,'receipt_created',false);
 END $$;
@@ -306,7 +317,7 @@ BEGIN
  ORDER BY c.created_at DESC,c.id DESC LIMIT 1;
  SELECT c.id INTO cash_reconciliation FROM private.fiscal_late_cash_reconciliation c WHERE c.observation_id=adoption_observation AND c.owner_id=auth.uid() AND c.organization_id=p.organization_id
   AND c.unresolved_count=0 AND c.verified_count=c.source_count ORDER BY c.created_at DESC,c.id DESC LIMIT 1;
- SELECT q.id INTO party_projection FROM private.fiscal_late_party_obligation_projection q WHERE q.observation_id=adoption_observation AND q.core_projection_id=core_projection AND q.owner_id=auth.uid() AND q.organization_id=p.organization_id AND q.scope_blockers=0 AND q.unresolved_count=0 AND q.reconciled_count=q.party_count ORDER BY q.observed_at DESC,q.id DESC LIMIT 1;
+ SELECT q.id INTO party_projection FROM private.fiscal_late_party_obligation_projection q WHERE q.observation_id=adoption_observation AND q.core_projection_id=core_projection AND q.owner_id=auth.uid() AND q.organization_id=p.organization_id AND q.scope_blockers=0 AND q.unresolved_count=0 AND q.reconciled_count+q.no_recorded_obligation_count=q.party_count ORDER BY q.observed_at DESC,q.id DESC LIMIT 1;
  IF party_projection IS NULL OR cash_reconciliation IS NULL OR core_projection IS NULL OR adoption_observation IS NULL OR private.fiscal_late_existing_event_admission_ready(p.organization_id,p.source_review_id) IS NOT TRUE OR revisions IS NULL OR revisions IS DISTINCT FROM p.revisions
  OR d.summary->>'registry_revision_scope_complete' IS DISTINCT FROM 'true'
  OR d.summary->>'whole_holdings_assessed' IS DISTINCT FROM 'true'
@@ -378,7 +389,7 @@ BEGIN
  IF NEW.owner_reporting_opening_plan_id IS NULL AND NEW.late_party_obligation_projection_id IS NULL THEN RETURN NEW; END IF;
  IF NEW.owner_reporting_opening_plan_id IS NULL OR NEW.late_party_obligation_projection_id IS NULL OR NOT EXISTS(
  SELECT 1 FROM private.fiscal_late_party_obligation_projection p WHERE p.id=NEW.late_party_obligation_projection_id AND p.organization_id=NEW.organization_id AND p.owner_id=NEW.owner_id
- AND p.observation_id=NEW.late_existing_event_observation_id AND p.core_projection_id=NEW.late_existing_core_projection_id AND p.scope_blockers=0 AND p.unresolved_count=0 AND p.reconciled_count=p.party_count)
+ AND p.observation_id=NEW.late_existing_event_observation_id AND p.core_projection_id=NEW.late_existing_core_projection_id AND p.scope_blockers=0 AND p.unresolved_count=0 AND p.reconciled_count+p.no_recorded_obligation_count=p.party_count)
  THEN RAISE EXCEPTION 'FISCAL_LATE_PARTY_RECEIPT_BINDING_REQUIRED'; END IF;
  RETURN NEW;
 END $$;

@@ -53,6 +53,8 @@ describe.skipIf(!local)('existing recorded party book carry without owner reentr
   await native('SELECT public.process_treasury_deposit($1,$2,$3,$4) r',[ids.branchA,cashA,200,'QA']);
   src.customerPayment=await native('SELECT public.receive_payment($1,$2,$3,$4,$5,$6) r',[customer,ids.branchA,30,'cash',null,'QA']);
   src.supplierPayment=await native('SELECT public.pay_supplier_from_treasury($1,$2,$3,$4,$5,$6) r',[supplier,ids.branchA,20,cashA,src.purchase,'QA']);
+  src.dormant=await row("INSERT INTO public.customers(name,branch_id) VALUES('QA dormant no recorded debt',$1) RETURNING id",[ids.branchA]);
+  src.masterOnly=await row("INSERT INTO public.customers(name,branch_id,balance) VALUES('QA legacy master only',$1,9) RETURNING id",[ids.branchA]);
   src.mismatch=await row("INSERT INTO public.customers(name,branch_id,customer_type) VALUES('QA missing journal employee',$1,'employee') RETURNING id",[ids.branchA]);
   await row("INSERT INTO public.sales(invoice_number,branch_id,warehouse_id,customer_id,subtotal,discount_amount,tax_amount,total,paid_amount,refunded_amount,payment_method,status,created_at) VALUES($1,$2,$3,$4,16,0,0,16,0,0,'credit','completed',$5) RETURNING id",[randomUUID(),ids.branchA,ids.whA,src.mismatch,old]);
  },30000);
@@ -69,11 +71,13 @@ describe.skipIf(!local)('existing recorded party book carry without owner reentr
   const core=(await q("SELECT private.fiscal_prepare_late_existing_core_projection($1,$2,$3) r",[ids.branchA,obs.observation_reference,randomUUID()]))[0].r;expect(core,JSON.stringify(core)).toMatchObject({success:true,ready:false});
   const sql='SELECT private.fiscal_prepare_late_party_obligation_projection($1,$2,$3,$4) r',args=[ids.branchA,obs.observation_reference,core.projection_reference,randomUUID()];
   const proof=(await q(sql,args))[0].r;expect(proof,JSON.stringify(proof)).toMatchObject({success:true,recorded_book_candidate_only:true,ready:false,receipt_created:false});
-  const p=(await q("SELECT party_id,status,reason,recorded_current_document_debt::text debt,recorded_current_gl::text gl,recorded_old_book_candidate::text old_book,verified_new_book_movement::text new_movement FROM private.fiscal_late_party_obligation_pin WHERE projection_id=$1 AND party_id=ANY($2::uuid[])",[proof.projection_reference,[src.customer,src.supplier,src.mismatch]]));
+  const p=(await q("SELECT party_id,status,reason,recorded_current_document_debt::text debt,recorded_current_gl::text gl,recorded_old_book_candidate::text old_book,verified_new_book_movement::text new_movement FROM private.fiscal_late_party_obligation_pin WHERE projection_id=$1 AND party_id=ANY($2::uuid[])",[proof.projection_reference,[src.customer,src.supplier,src.mismatch,src.dormant,src.masterOnly]]));
   const customer=p.find(x=>x.party_id===src.customer),supplier=p.find(x=>x.party_id===src.supplier),bad=p.find(x=>x.party_id===src.mismatch);
   expect(customer,JSON.stringify(p)).toMatchObject({status:'recorded_book_reconciled'});expect([Number(customer.debt),Number(customer.gl),Number(customer.old_book),Number(customer.new_movement)]).toEqual([70,70,100,-30]);
   expect(supplier,JSON.stringify(p)).toMatchObject({status:'recorded_book_reconciled'});expect([Number(supplier.debt),Number(supplier.gl),Number(supplier.old_book),Number(supplier.new_movement)]).toEqual([60,60,80,-20]);
   expect(bad).toMatchObject({status:'unresolved',reason:'DOCUMENTS_DO_NOT_RECONCILE_WITH_BOOK',old_book:null,new_movement:null});
+  expect(p.find(x=>x.party_id===src.dormant)).toMatchObject({status:'no_recorded_obligation',reason:'NO_RECORDED_OBLIGATION_NOT_HISTORICAL_ZERO',debt:null,gl:null,old_book:null,new_movement:null});
+  expect(p.find(x=>x.party_id===src.masterOnly)).toMatchObject({status:'unresolved',reason:'LEGACY_MASTER_BALANCE_CONTRADICTS_DOCUMENTS',old_book:null,new_movement:null});
   const report=(await q("SELECT private.fiscal_late_party_obligation_report($1,$2) r",[ids.branchA,proof.projection_reference]))[0].r;expect(report,JSON.stringify(report)).toMatchObject({success:true,recorded_book_candidate_only:true,complete:false,source_summary:{customer:{reconciled_recorded_old_book_subtotal:100,verified_new_book_movement_subtotal:-30},supplier:{reconciled_recorded_old_book_subtotal:80,verified_new_book_movement_subtotal:-20}}});
   expect((await q(sql,args))[0].r).toEqual(proof);
   await q("RESET app.user_id");
