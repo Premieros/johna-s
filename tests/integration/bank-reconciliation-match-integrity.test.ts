@@ -41,7 +41,7 @@ describe.skipIf(!local)('ordinary bank reconciliation exact cutoff and matching'
 describe.skipIf(!local)('ordinary bank reconciliation concurrent committed header lock',()=>{
  it('two sessions serialize match and complete against one header',async ctx=>{
   const a=openDb(url!),b=openDb(url!),watch=openDb(url!);await Promise.all([a.connect(),b.connect(),watch.connect()]);
-  const suffix=randomUUID(),actor=randomUUID();let org='',branch='',recon='',journal='',first='',second='';let pending:Promise<unknown>|undefined;
+  const suffix=randomUUID(),actor=randomUUID(),role='qa_bank_'+suffix.replaceAll('-','');let org='',branch='',recon='',journal='',first='',second='';let pending:Promise<unknown>|undefined;
   const rows=async(s:string,p:unknown[]=[]) => (await watch.query(s,p)).rows;
   const call=async(c:pg.Client,s:string,p:unknown[]):Promise<R>=>{
    const r=await runAsPersist(c,actor,s,p);expect(r.error).toBeUndefined();return r.rows[0].r as R;
@@ -51,10 +51,11 @@ describe.skipIf(!local)('ordinary bank reconciliation concurrent committed heade
    org=(await rows("INSERT INTO public.organizations(name,slug) VALUES($1,$2) RETURNING id",['QA bank race','qa-bank-'+suffix]))[0].id;
    branch=(await rows("INSERT INTO public.branches(name,organization_id) VALUES('QA bank race',$1) RETURNING id",[org]))[0].id;
    await rows("SELECT public.seed_account_mappings($1)",[branch]);await rows("SELECT public.seed_treasury_accounts($1)",[branch]);
+   await rows("INSERT INTO public.roles(role,name_ar,name_en,permissions,scope,branch_id,is_active) VALUES($1,'اختبار','QA bank race',$2::jsonb,'branch',$3,true)",[role,JSON.stringify(['accounts.view','accounting.reconciliation.manage']),branch]);
    await rows("ALTER TABLE public.users DISABLE TRIGGER trg_users_role_guard");
-   await rows("INSERT INTO public.users(id,email,username,full_name,role,branch_id,is_active) VALUES($1,$2,$3,'QA bank race','owner',$4,true)",[actor,suffix+'@qa.test',suffix,branch]);
+   await rows("INSERT INTO public.users(id,email,username,full_name,role,branch_id,is_active) VALUES($1,$2,$3,'QA bank race',$4,$5,true)",[actor,suffix+'@qa.test',suffix,role,branch]);
    await rows("ALTER TABLE public.users ENABLE TRIGGER trg_users_role_guard");
-   await rows("INSERT INTO public.organization_members(organization_id,user_id,membership_role,is_active) VALUES($1,$2,'owner',true)",[org,actor]);
+   await rows("INSERT INTO public.organization_members(organization_id,user_id,membership_role,is_active) VALUES($1,$2,'member',true)",[org,actor]);
    const bank=(await rows("SELECT id,account_id FROM public.treasury_accounts WHERE branch_id=$1 AND account_type='bank' AND kind='bank'",[branch]))[0];
    const cash=(await rows("SELECT account_id FROM public.account_mappings WHERE branch_id=$1 AND semantic_key='cash'",[branch]))[0].account_id;
    journal=(await rows("INSERT INTO public.journal_entries(branch_id,entry_number,entry_date) VALUES($1,$2,CURRENT_DATE) RETURNING id",[branch,'QA-BANK-RACE-'+suffix]))[0].id;
@@ -63,6 +64,7 @@ describe.skipIf(!local)('ordinary bank reconciliation concurrent committed heade
    first=(await rows("INSERT INTO public.bank_statement_lines(reconciliation_id,statement_date,amount) VALUES($1,CURRENT_DATE,20) RETURNING id",[recon]))[0].id;
    second=(await rows("INSERT INTO public.bank_statement_lines(reconciliation_id,statement_date,amount) VALUES($1,CURRENT_DATE,20) RETURNING id",[recon]))[0].id;
    await watch.query('COMMIT');
+   await a.query('BEGIN');const eligible=await runAsPersist(a,actor,"SELECT public.can_permission('accounting.reconciliation.manage') allowed,public.user_may_access_branch($1) scoped",[branch]);expect(eligible.rows[0]).toMatchObject({allowed:true,scoped:true});await a.query('COMMIT');
    const pid=(await b.query('SELECT pg_backend_pid() pid')).rows[0].pid;
    async function locked(){
     for(let i=0;i<50;i++){
@@ -90,6 +92,7 @@ describe.skipIf(!local)('ordinary bank reconciliation concurrent committed heade
     if(journal){await rows("DELETE FROM public.journal_entry_lines WHERE journal_entry_id=$1",[journal]);await rows("DELETE FROM public.journal_entries WHERE id=$1",[journal]);}
     await rows("DELETE FROM public.organization_members WHERE organization_id=$1",[org]);
     await rows("DELETE FROM public.users WHERE id=$1",[actor]);
+    await rows("DELETE FROM public.roles WHERE role=$1",[role]);
     if(branch)await rows("DELETE FROM public.branches WHERE id=$1",[branch]);
     await rows("DELETE FROM public.organizations WHERE id=$1",[org]);await watch.query('COMMIT');
    }).catch(async()=>{await watch.query('ROLLBACK').catch(()=>{});});
