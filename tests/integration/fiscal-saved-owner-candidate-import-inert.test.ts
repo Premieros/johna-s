@@ -54,6 +54,6 @@ describe.skipIf(!local)('actual owner saved candidate -> canonical late review a
   expect((await db.query("SELECT md5(to_jsonb(t)::text) digest FROM public.treasury_accounts t WHERE id=$1",[cashId])).rows).toEqual(original);
   expect((await db.query("SELECT id,md5(to_jsonb(d)::text) digest FROM public.daily_closes d WHERE branch_id=$1",[ids.branchA])).rows).toEqual(old);
   expect((await db.query("SELECT count(*)::int n FROM private.fiscal_prospective_receipt WHERE organization_id=$1",[org])).rows[0].n).toBe(0);
-  expect((await db.query("SELECT has_function_privilege('anon','public.import_fiscal_owner_saved_opening_candidates(uuid,uuid,text,uuid,text,uuid,uuid)','EXECUTE') anon,has_function_privilege('service_role','public.import_fiscal_owner_saved_opening_candidates(uuid,uuid,text,uuid,text,uuid,uuid)','EXECUTE') service"))[0]).toEqual({anon:false,service:false});
+  expect((await db.query("SELECT has_function_privilege('anon','public.import_fiscal_owner_saved_opening_candidates(uuid,uuid,text,uuid,text,uuid,uuid)','EXECUTE') anon,has_function_privilege('service_role','public.import_fiscal_owner_saved_opening_candidates(uuid,uuid,text,uuid,text,uuid,uuid)','EXECUTE') service")).rows[0]).toEqual({anon:false,service:false});
  });
 });

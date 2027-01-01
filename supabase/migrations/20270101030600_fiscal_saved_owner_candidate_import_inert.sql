@@ -143,5 +143,5 @@ BEGIN
   'imported_count',prior.imported_count,'replay',false,'owner_documents_verified',false,'historically_certified',false,'opening_applied',false,'receipt_created',false,'ready',false);
 END $$;
 REVOKE ALL ON FUNCTION public.import_fiscal_owner_saved_opening_candidates(uuid,uuid,text,uuid,text,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION public.import_fiscal_owner_saved_opening_candidates(uuid,uuid,text,uuid,text,uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.import_fiscal_owner_saved_opening_candidates(uuid,uuid,text,uuid,text,uuid,uuid) TO authenticated;
 COMMIT;
