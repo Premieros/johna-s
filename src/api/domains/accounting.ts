@@ -27,7 +27,7 @@ export const accounting = {
   getOwnerPeriodOpeningCandidates(p:{p_branch_id:string;p_from_date:string;p_to_date:string},signal?:AbortSignal):ApiResult<FiscalOpeningCandidateScope>{return rpc('get_owner_period_opening_candidates',p,signal);},
   saveOwnerPeriodOpeningCandidates(p:{p_branch_id:string;p_from_date:string;p_to_date:string;p_scope_digest:string;p_request_id:string;p_choices:Record<string,FiscalOpeningCandidateInput>},signal?:AbortSignal):ApiResult<FiscalOpeningCandidateSave>{return rpc('save_owner_period_opening_candidates',p,signal);},
   getFiscalOwnerSavedOpeningImportPreview(p:{p_branch_id:string;p_archive_id:string;p_source_digest:string;p_review_id:string;p_manifest_digest:string},signal?:AbortSignal):ApiResult<FiscalSavedOpeningImportPreview>{return rpc('get_fiscal_owner_saved_opening_import_preview',p,signal);},
-  importFiscalOwnerSavedOpeningCandidates(p:{p_branch_id:string;p_archive_id:string;p_source_digest:string;p_review_id:string;p_manifest_digest:string}&{p_candidate_id:string;p_request_id:string},signal?:AbortSignal):ApiResult<FiscalSavedOpeningImportResult>{return rpc('import_fiscal_owner_saved_opening_candidates',p,signal);},
+  importFiscalOwnerSavedOpeningCandidates(p:{p_branch_id:string;p_archive_id:string;p_source_digest:string;p_review_id:string;p_manifest_digest:string;p_candidate_id:string;p_request_id:string},signal?:AbortSignal):ApiResult<FiscalSavedOpeningImportResult>{return rpc('import_fiscal_owner_saved_opening_candidates',p,signal);},
   postShiftExpense(p: {
     p_idempotency_key: string;
     p_branch_id: string;

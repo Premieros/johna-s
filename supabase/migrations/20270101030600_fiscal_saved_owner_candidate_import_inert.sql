@@ -16,7 +16,7 @@ ALTER TABLE private.fiscal_owner_saved_candidate_import ENABLE ROW LEVEL SECURIT
 REVOKE ALL ON private.fiscal_owner_saved_candidate_import FROM PUBLIC,anon,authenticated,service_role;
 CREATE TRIGGER fiscal_owner_saved_candidate_import_immutable BEFORE UPDATE OR DELETE ON private.fiscal_owner_saved_candidate_import FOR EACH ROW EXECUTE FUNCTION private.fiscal_stage_immutable();
 CREATE FUNCTION public.get_fiscal_owner_saved_opening_import_preview(p_branch_id uuid,p_archive_id uuid,p_source_digest text,p_review_id uuid,p_manifest_digest text)
-RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path TO public,pg_temp AS $
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path TO public,pg_temp AS $$
 DECLARE a private.fiscal_late_observed_archive%ROWTYPE;r private.fiscal_late_coordinate_review%ROWTYPE;s jsonb;census jsonb;c private.owner_period_opening_candidate%ROWTYPE;
 BEGIN
  a:=private.fiscal_late_archive_for_owner(p_branch_id,p_archive_id,p_source_digest);
@@ -32,7 +32,7 @@ BEGIN
  IF NOT FOUND OR jsonb_array_length(c.choices) NOT BETWEEN 1 AND 50 THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SAVED_CANDIDATE_SCOPE_UNSUPPORTED'); END IF;
  RETURN jsonb_build_object('success',true,'candidate_reference',c.id,'review_reference',r.id,'manifest_digest',r.manifest_digest,'opening_date',c.opening_date,
   'count',jsonb_array_length(c.choices),'saved_at',c.saved_at,'import_only',true,'owner_documents_verified',false,'historically_certified',false,'opening_applied',false,'receipt_created',false,'ready',false);
-END $;
+END $$;
 REVOKE ALL ON FUNCTION public.get_fiscal_owner_saved_opening_import_preview(uuid,uuid,text,uuid,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.get_fiscal_owner_saved_opening_import_preview(uuid,uuid,text,uuid,text) TO authenticated;
 CREATE FUNCTION public.import_fiscal_owner_saved_opening_candidates(p_branch_id uuid,p_archive_id uuid,p_source_digest text,p_review_id uuid,p_manifest_digest text,p_candidate_id uuid,p_request_id uuid)
