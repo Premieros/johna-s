@@ -128,9 +128,14 @@ BEGIN
  SELECT * INTO sel FROM private.fiscal_period_capture_selection WHERE capture_id=p_capture AND organization_id=p_org AND owner_id=auth.uid();
  IF FOUND THEN
   SELECT md5(COALESCE(jsonb_agg(jsonb_build_array(p.branch_id,p.business_date,p.daily_close_id,p.source_digest) ORDER BY p.branch_id,p.business_date),'[]'::jsonb)::text),count(*)
-   INTO pin_digest,pin_count FROM private.fiscal_prospective_old_daily_close_pin p WHERE p.capture_id=cap.id;
+   INTO pin_digest,pin_count FROM private.fiscal_prospective_old_daily_close_pin p WHERE p.capture_id=cap.id AND p.business_date<p_through;
+  -- The selected capture fixes only earlier dates. The canonical final-day
+  -- materializer independently binds terminal-date pins after the real
+  -- cutoff; adding those is expected, not mutation of earlier evidence.
   RETURN sel.requested_period_start=p_start AND sel.through_date=p_through AND sel.previous_receipt_id IS NOT DISTINCT FROM cap.candidate_previous_receipt_id
-    AND sel.pin_digest=pin_digest AND sel.summary->'pinned_prior_days'=to_jsonb(pin_count);
+    AND sel.pin_digest=pin_digest AND sel.summary->'pinned_prior_days'=to_jsonb(pin_count)
+    AND NOT EXISTS(SELECT 1 FROM private.fiscal_prospective_old_daily_close_pin p WHERE p.capture_id=cap.id
+      AND (NOT p.branch_id=ANY(p_scope) OR p.business_date<p_start OR p.business_date>p_through));
  END IF;
  -- A legacy first observation may be reviewed, never certified as the
  -- selected full range. Do not permit this fallback for following periods.

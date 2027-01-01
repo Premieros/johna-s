@@ -274,9 +274,9 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
    const replay=await operation(a,ids.users.owner,'SELECT public.advance_fiscal_owner_source_plan($1,$2,$3,3) r',[ids.branchA,day,planRequest]);
    expect(replay).toEqual(result);
    const reviewed=await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_period_opening($1,$2,$2,NULL,$3) r',[ids.branchA,day,{}]);
-   expect(reviewed).toMatchObject({success:true,ready:false,coverage_available:true,selected_start_bound:true,requested_period_start:day,historical_range_certified:false,opening_applied:false,receipt_created:false});
+   expect(reviewed,JSON.stringify(reviewed)).toMatchObject({success:true,ready:false,coverage_available:true,selected_start_bound:true,requested_period_start:day,historical_range_certified:false,opening_applied:false,receipt_created:false});
    const checked=await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_period_opening($1,$2,$2,$3,$4) r',[ids.branchA,day,reviewed.source_digest,ownerObservations]);
-   expect(checked).toMatchObject({success:true,ready:false,source_digest:reviewed.source_digest,proposal_digest:expect.stringMatching(/^[0-9a-f]{32}$/),owner_confirmation_available:false,opening_applied:false,receipt_created:false});
+   expect(checked,JSON.stringify(checked)).toMatchObject({success:true,ready:false,source_digest:reviewed.source_digest,proposal_digest:expect.stringMatching(/^[0-9a-f]{32}$/),owner_confirmation_available:false,opening_applied:false,receipt_created:false});
    const saveReview='SELECT public.save_fiscal_owner_period_review($1,$2,$2,$3,$4,$5,$6) r',getReview='SELECT public.get_fiscal_owner_period_review($1,$2,$2,$3) r';
    const requestId=randomUUID(),args=[ids.branchA,day,reviewed.source_digest,checked.proposal_digest,ownerObservations,requestId];
    expect(await operation(a,ids.users.owner,getReview,[ids.branchA,day,reviewed.source_digest])).toMatchObject({success:true,available:false,ready:false});
