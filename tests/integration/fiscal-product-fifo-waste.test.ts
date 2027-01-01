@@ -83,7 +83,7 @@ describe.skipIf(!local)('private prospective actual ready-product FIFO waste and
   expect(await qty(b)).toBe(3);
   const aggregate=await runAsPersist(db,ids.users.owner,'SELECT * FROM public.get_waste_report($1,$2,$2)',[ids.branchA,day]);expect(aggregate.error).toBeUndefined();
   const cname=(await q('SELECT name FROM public.waste_categories WHERE id=$1',[category]))[0].name;
-  expect(aggregate.rows.map(z=>[z.waste_category,z.waste_type,Number(z.total_quantity),Number(z.total_cost),Number(z.entry_count)])).toEqual([[cname,'finished_good',4,40.02,2]]);
+  expect(aggregate.rows.map(z=>[z.waste_category,z.waste_type,Number(z.total_quantity),Number(z.total_cost),Number(z.entry_count)])).toEqual([[cname,'damaged',4,40.02,2]]);
   expect((await runAs(db,ids.users.owner,'SELECT * FROM public.get_waste_report($1,$2,$2)',[ids.branchA,oldDay])).error).toContain('FISCAL_WASTE_REPORT_DATE_RANGE_UNVERIFIED');
   expect((await runAs(db,ids.users.owner,'SELECT * FROM public.get_waste_report($1,$2,$3)',[ids.branchA,oldDay,day])).error).toContain('FISCAL_WASTE_REPORT_DATE_RANGE_UNVERIFIED');
 

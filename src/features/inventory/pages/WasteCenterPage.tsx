@@ -332,10 +332,10 @@ function WasteReport({ ar, branchFilter }: { ar: boolean; branchFilter: string |
         <tbody>{rows.map((r, i) => (
           <tr key={i} className="border-b border-ui-border">
             <td className="py-2">{String(r.waste_category)}</td>
-            <td className="py-2">{String(r.waste_type)}</td>
-            <td className="py-2 text-end">{formatQuantity(Number(r.total_quantity), 3)}</td>
-            <td className="py-2 text-end">{formatNumber(Number(r.total_cost), 1)}</td>
-            <td className="py-2 text-end">{formatNumber(Number(r.entry_count), 0)}</td>
+            <td className="py-2">{(()=>{const type=WASTE_TYPES.find(x=>x.value===r.waste_type);return type?(ar?type.ar:type.en):String(r.waste_type??'—');})()}</td>
+            <td className="py-2 text-end">{r.total_quantity==null?'—':formatQuantity(Number(r.total_quantity),3)}</td>
+            <td className="py-2 text-end">{r.total_cost==null?'—':formatNumber(Number(r.total_cost),2)}</td>
+            <td className="py-2 text-end">{r.entry_count==null?'—':formatNumber(Number(r.entry_count),0)}</td>
           </tr>
         ))}</tbody>
       </table>

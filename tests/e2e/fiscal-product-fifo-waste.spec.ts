@@ -164,6 +164,7 @@ test('actual Waste Center shows report scope failure instead of a zero and reque
  await page.getByLabel('To date',{exact:true}).fill('2027-01-01');
  await page.getByRole('button',{name:'Show',exact:true}).click();
  await expect(page.getByText('Proved category',{exact:true})).toBeVisible();
+ await expect(page.getByText('40.02',{exact:true})).toBeVisible();
  await expect(page.getByText('Recorded waste value is not an ending balance or a financial journal.')).toBeVisible();
  expect(requests[requests.length-1]).toMatchObject({p_branch_id:BRANCH_ID,p_from_date:'2027-01-01',p_to_date:'2027-01-01'});
 });
