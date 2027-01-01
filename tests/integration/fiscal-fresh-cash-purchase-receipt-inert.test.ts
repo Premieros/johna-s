@@ -1,3 +1,4 @@
+import {configureReceiptFixtureState,alternateReceiptFixtureStart} from './fiscalReceiptWorkdayFixture';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
@@ -54,7 +55,7 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive sele
   beforeAll(async () => {
     client = openDb(dbUrl!);
     await client.connect();
-    await client.query('BEGIN');
+    await client.query("BEGIN; SET LOCAL timezone='UTC'");
     if (engine === 'approved') await installApprovedRawWriterFixture(client, dbUrl!);
     await client.query(`ALTER TABLE public.users DISABLE TRIGGER trg_users_role_guard`);
     await client.query("INSERT INTO public.organizations(id,name,slug) VALUES($1::uuid,'QA return org',$1::uuid::text),($2::uuid,'QA unrelated org',$2::uuid::text)",[orgId,otherOrgId]);
@@ -118,19 +119,9 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive sele
   });
 
 
-  async function setStart(start:string){
-    await q("INSERT INTO public.branch_settings(branch_id,business_day_mode,business_day_start,business_day_end) VALUES($1,'fixed_time',$2::time,'23:59:59') ON CONFLICT(branch_id) DO UPDATE SET business_day_mode='fixed_time',business_day_start=EXCLUDED.business_day_start,business_day_end=EXCLUDED.business_day_end",[branchId,start]);
-    return (await q<{d:string;calendar:string}>("SELECT private.current_fixed_business_date($1,now())::text d,(now() AT TIME ZONE 'Africa/Cairo')::date::text calendar",[branchId]))[0];
-  }
 
 
-  async function stateFor(start:string){
-    const d=await setStart(start);
-    await q(`INSERT INTO public.business_day_state(branch_id,business_date,started_at)
-     VALUES($1,$2,($2::date::timestamp+$3::time) AT TIME ZONE 'Africa/Cairo')
-     ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at`,[branchId,d.d,start]);
-    return (await q<{d:string|null}>('SELECT private.fiscal_stage_current_fixed_date($1,$2)::text d',[orgId,branchId]))[0].d;
-  }
+  async function stateFor(start:string){return configureReceiptFixtureState(client,orgId,branchId,start);}
 
   type R={success:boolean;error?:string;replay?:boolean;purchase_id?:string;journal_id?:string;ledger_ids?:string[];batch_ids?:string[];committed_revision?:number;result?:unknown};
   async function issue(key:string|null,invoice:string,date:string,qty=2,actor=manageUserId,account=treasuryId){
@@ -266,6 +257,14 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive sele
       const selectedRawCashLot=(await q<{id:string}>("SELECT id FROM public.raw_material_batches WHERE source_type='purchase' AND source_id=$1 AND raw_material_id=$2",[posted.purchase_id,rawBId]))[0].id;
       const rawCashProof=(await q<{r:R}>("SELECT private.fiscal_selected_raw_batch_source($1,$2,$3,clock_timestamp(),$4) r",[branchId,posted.purchase_id,selectedRawCashLot,calendar]))[0].r;
       expect(rawCashProof,JSON.stringify(rawCashProof)).toMatchObject({success:true,operation_id:bk,invoice_total:44,item_count:2,payment_method:'cash',funding_account:cashAccountId,physical_count_verified:false});
+      const originalWindow=(await q("SELECT r.work_date::text work_date,j.entry_date::text entry_date,p.created_at>=r.window_start AND p.created_at<r.window_end AND j.created_at>=r.window_start AND j.created_at<r.window_end bounded,r.original_journal_digest=private.fiscal_purchase_original_journal_digest(j.id) exact FROM private.fiscal_fresh_purchase_receipt r JOIN public.purchases p ON p.id=r.purchase_id JOIN public.journal_entries j ON j.id=r.journal_id WHERE r.operation_id=$1",[bk]))[0];
+      expect(originalWindow).toEqual({work_date:calendar,entry_date:calendar,bounded:true,exact:true});
+      // A changed original journal is not accepted just because its amount and date still match.
+      await client.query('SAVEPOINT journal_identity_changed');try{
+       await q("UPDATE public.journal_entries SET description=description||' QA altered source' WHERE id=$1",[posted.journal_id]);
+       expect((await q<{r:R}>("SELECT private.fiscal_selected_raw_batch_source($1,$2,$3,clock_timestamp(),$4) r",[branchId,posted.purchase_id,selectedRawCashLot,calendar]))[0].r).toMatchObject({success:false,error:'FISCAL_SELECTED_RAW_BATCH_JOURNAL_UNKNOWN'});
+      }finally{await client.query('ROLLBACK TO SAVEPOINT journal_identity_changed');await client.query('RELEASE SAVEPOINT journal_identity_changed');}
+
       const postedState=await snapshot();expect(await batch(bk,bn,'cash',[...items].reverse())).toEqual({...posted,replay:true});expect(await batch(bk,bn,'cash',[{...items[0],quantity:4},items[1]])).toMatchObject({success:false,error:'FISCAL_PURCHASE_OPERATION_CONFLICT'});expect(await snapshot()).toEqual(postedState);
       const credit=await batch(randomUUID(),'QA-RAW-BATCH-CREDIT-'+randomUUID(),'credit');
       expect(credit,JSON.stringify(credit)).toMatchObject({success:true,replay:false,committed_revision:3});expect(await payable()).toBe(beforeAP+44);expect(await closing(calendar)).toEqual(batchClosing);expect(await oldDigest()).toBe(originalClose);
@@ -311,7 +310,7 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive sele
       }finally{await client.query('ROLLBACK TO SAVEPOINT mixed_batch_failure');await client.query('RELEASE SAVEPOINT mixed_batch_failure');}
       expect(await mixedState()).toEqual(afterMixedCredit);
     }finally{await client.query('ROLLBACK TO SAVEPOINT raw_batch_receipt_fixture');await client.query('RELEASE SAVEPOINT raw_batch_receipt_fixture');}
-    const mismatch=await stateFor(calendar===(await setStart('00:00')).calendar?'23:59:59.999999':'00:00');
+    const mismatch=await stateFor(await alternateReceiptFixtureStart(client,branchId));
     expect(mismatch).not.toBe(calendar);
     expect(await issue(randomUUID(),'QA-WRONG-DATE-'+randomUUID(),calendar)).toMatchObject({success:false,error:'FISCAL_PURCHASE_DATE_UNVERIFIED'});
     expect(await snapshot()).toEqual(after);expect(await definition(sig)).toBe(original);expect(await definition(corr)).toBe(correction);

@@ -1,3 +1,4 @@
+import {configureReceiptFixtureState,alternateReceiptFixtureStart} from './fiscalReceiptWorkdayFixture';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
@@ -50,7 +51,7 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive fini
   beforeAll(async () => {
     client = openDb(dbUrl!);
     await client.connect();
-    await client.query('BEGIN');
+    await client.query("BEGIN; SET LOCAL timezone='UTC'");
     if (engine === 'approved') await installApprovedRawWriterFixture(client, dbUrl!);
     await client.query(`ALTER TABLE public.users DISABLE TRIGGER trg_users_role_guard`);
     await client.query("INSERT INTO public.organizations(id,name,slug) VALUES($1::uuid,'QA return org',$1::uuid::text),($2::uuid,'QA unrelated org',$2::uuid::text)",[orgId,otherOrgId]);
@@ -118,19 +119,9 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive fini
   });
 
 
-  async function setStart(start:string){
-    await q("INSERT INTO public.branch_settings(branch_id,business_day_mode,business_day_start,business_day_end) VALUES($1,'fixed_time',$2::time,'23:59:59') ON CONFLICT(branch_id) DO UPDATE SET business_day_mode='fixed_time',business_day_start=EXCLUDED.business_day_start,business_day_end=EXCLUDED.business_day_end",[branchId,start]);
-    return (await q<{d:string;calendar:string}>("SELECT private.current_fixed_business_date($1,now())::text d,(now() AT TIME ZONE 'Africa/Cairo')::date::text calendar",[branchId]))[0];
-  }
 
 
-  async function stateFor(start:string){
-    const d=await setStart(start);
-    await q(`INSERT INTO public.business_day_state(branch_id,business_date,started_at)
-     VALUES($1,$2,($2::date::timestamp+$3::time) AT TIME ZONE 'Africa/Cairo')
-     ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at`,[branchId,d.d,start]);
-    return (await q<{d:string|null}>('SELECT private.fiscal_stage_current_fixed_date($1,$2)::text d',[orgId,branchId]))[0].d;
-  }
+  async function stateFor(start:string){return configureReceiptFixtureState(client,orgId,branchId,start);}
 
 
   type R={success:boolean;error?:string;replay?:boolean;purchase_id?:string;journal_id?:string;ledger_ids?:string[];batch_ids?:string[];stock_transaction_ids?:string[];committed_revision?:number;result?:unknown};
@@ -302,7 +293,7 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive fini
       }finally{await client.query('ROLLBACK TO SAVEPOINT batch_failure');await client.query('RELEASE SAVEPOINT batch_failure');}
       expect(await snapshot()).toEqual(afterBatch);
     }finally{await client.query('ROLLBACK TO SAVEPOINT product_batch_receipt_fixture');await client.query('RELEASE SAVEPOINT product_batch_receipt_fixture');}
-    const mismatch=await stateFor(calendar===(await setStart('00:00')).calendar?'23:59:59.999999':'00:00');
+    const mismatch=await stateFor(await alternateReceiptFixtureStart(client,branchId));
     expect(mismatch).not.toBe(calendar);
     expect(await issue(randomUUID(),'QA-WRONG-DATE-'+randomUUID(),calendar)).toMatchObject({success:false,error:'FISCAL_PURCHASE_DATE_UNVERIFIED'});
     expect(await snapshot()).toEqual(after);expect(await oldDigest()).toEqual(originalClose);expect(await definition(sig)).toBe(original);expect(await definition(corr)).toBe(correction);

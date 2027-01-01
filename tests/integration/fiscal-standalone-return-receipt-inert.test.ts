@@ -1,3 +1,4 @@
+import {configureReceiptFixtureState,alternateReceiptFixtureStart} from './fiscalReceiptWorkdayFixture';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
@@ -62,7 +63,7 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive stan
   beforeAll(async () => {
     client = openDb(dbUrl!);
     await client.connect();
-    await client.query('BEGIN');
+    await client.query("BEGIN; SET LOCAL timezone='UTC'");
     if (engine === 'approved') await installApprovedRawWriterFixture(client, dbUrl!);
     await client.query(`ALTER TABLE public.users DISABLE TRIGGER trg_users_role_guard`);
     await client.query("INSERT INTO public.organizations(id,name,slug) VALUES($1::uuid,'QA return org',$1::uuid::text),($2::uuid,'QA unrelated org',$2::uuid::text)",[orgId,otherOrgId]);
@@ -154,10 +155,6 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive stan
       WHERE j.branch_id=$1 AND j.reference_type='purchase_return' AND j.reference_number=$2
       GROUP BY j.id,j.entry_date,j.reference_id ORDER BY j.id`,[branchId,p.number]);
   }
-  async function setStart(start:string){
-    await q("INSERT INTO public.branch_settings(branch_id,business_day_mode,business_day_start,business_day_end) VALUES($1,'fixed_time',$2::time,'23:59:59') ON CONFLICT(branch_id) DO UPDATE SET business_day_mode='fixed_time',business_day_start=EXCLUDED.business_day_start,business_day_end=EXCLUDED.business_day_end",[branchId,start]);
-    return (await q<{d:string;calendar:string}>("SELECT private.current_fixed_business_date($1,now())::text d,(now() AT TIME ZONE 'Africa/Cairo')::date::text calendar",[branchId]))[0];
-  }
 
 
   type Receipt={success:boolean;error?:string;replay?:boolean;operation_id?:string;journal_id?:string;ledger_ids?:string[];committed_revision?:number;result?:ReturnResult};
@@ -167,13 +164,7 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive stan
      [key,p.id,JSON.stringify([{purchase_item_id:p.item,quantity}])]))[0].r;}
     finally{await q('RESET app.user_id').catch(()=>{});}
   }
-  async function stateFor(start:string){
-    const d=await setStart(start);
-    await q(`INSERT INTO public.business_day_state(branch_id,business_date,started_at)
-     VALUES($1,$2,($2::date::timestamp+$3::time) AT TIME ZONE 'Africa/Cairo')
-     ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at`,[branchId,d.d,start]);
-    return (await q<{d:string|null}>('SELECT private.fiscal_stage_current_fixed_date($1,$2)::text d',[orgId,branchId]))[0].d;
-  }
+  async function stateFor(start:string){return configureReceiptFixtureState(client,orgId,branchId,start);}
   async function rev(){return Number((await q<{n:string}>('SELECT evidence_revision::text n FROM private.fiscal_period_registry WHERE branch_id=$1',[branchId]))[0].n);}
   async function receiptCount(){return (await q<{n:number}>('SELECT count(*)::int n FROM private.fiscal_standalone_return_receipt WHERE branch_id=$1',[branchId]))[0].n;}
   it('actual inactive migration keeps legacy leaf unchanged and isolated receipt exact under owned synthetic stage',async()=>{
@@ -239,7 +230,7 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive stan
     }finally{await client.query('ROLLBACK TO SAVEPOINT failed_receipt');await client.query('RELEASE SAVEPOINT failed_receipt');}
     expect(await returned(p)).toEqual(beforeFailure);expect(await returnJournals(p)).toEqual(journalsBeforeFailure);expect(await rawQty(rawAId)).toBe(500);expect(await rev()).toBe(2);expect(await receiptCount()).toBe(2);
     expect(await snapshot()).toEqual(oldSnapshot);
-    const mismatchStart=(await q<{d:string}>("SELECT private.current_fixed_business_date($1,now())::text d",[branchId]))[0].d===calendar?'23:59:59.999999':'00:00';
+    const mismatchStart=await alternateReceiptFixtureStart(client,branchId);
     await client.query('SAVEPOINT direct_config_refused');
     try{await expect(stateFor(mismatchStart)).rejects.toThrow(/FISCAL_BUSINESS_DAY_CONFIG_VERSION_REQUIRED/);}
     finally{await client.query('ROLLBACK TO SAVEPOINT direct_config_refused');await client.query('RELEASE SAVEPOINT direct_config_refused');}
