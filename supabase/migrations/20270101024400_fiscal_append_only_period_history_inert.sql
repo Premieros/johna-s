@@ -184,8 +184,9 @@ REVOKE ALL ON FUNCTION private.fiscal_report_receipt_for_branch(uuid) FROM PUBLI
 -- Current-only staged projections, canonical admission intents and scheduler
 -- never select an arbitrary prior receipt after a second immutable period.
 DO $current$
-DECLARE x record;d text;replacement text;
+DECLARE x record;d text;replacement text;new_def text;old_body text;new_body text;pin_def text;old_def_hash text;old_body_hash text;
 BEGIN
+ IF NOT private.fiscal_standalone_return_route_source_current() THEN RAISE EXCEPTION 'FISCAL_PERIOD_RETURN_PRIOR_SOURCE_DRIFT'; END IF;
  FOR x IN SELECT * FROM (VALUES
  ('private.fiscal_prospective_treasury_projection(uuid,uuid,date)','r','p_org',true),
  ('private.fiscal_purchase_correction_validate(uuid,uuid,text,timestamp with time zone,date,jsonb)','v_receipt','v_org',false),
@@ -201,7 +202,24 @@ BEGIN
   d:=pg_get_functiondef(x.sig::regprocedure);
   replacement:='SELECT * INTO '||x.varname||' FROM private.fiscal_prospective_receipt WHERE organization_id='||x.org_expr||CASE WHEN x.branch_guard THEN ' AND final_boundaries ? p_branch::text;' ELSE ';' END;
   IF cardinality(string_to_array(d,replacement))<>2 THEN RAISE EXCEPTION 'FISCAL_CURRENT_RECEIPT_SELECTION_SOURCE_DRIFT: %',x.sig; END IF;
-  EXECUTE replace(d,replacement,'SELECT * INTO '||x.varname||' FROM private.fiscal_period_current_receipt('||x.org_expr||') WHERE id IS NOT NULL'||CASE WHEN x.branch_guard THEN ' AND final_boundaries ? p_branch::text;' ELSE ';' END);
+  new_def:=replace(d,replacement,'SELECT * INTO '||x.varname||' FROM private.fiscal_period_current_receipt('||x.org_expr||') WHERE id IS NOT NULL'||CASE WHEN x.branch_guard THEN ' AND final_boundaries ? p_branch::text;' ELSE ';' END);
+  IF x.sig='private.fiscal_purchase_correction_validate(uuid,uuid,text,timestamp with time zone,date,jsonb)' THEN
+   SELECT prosrc INTO old_body FROM pg_proc WHERE oid=x.sig::regprocedure;
+   IF cardinality(string_to_array(old_body,replacement))<>2 THEN RAISE EXCEPTION 'FISCAL_PERIOD_RETURN_BODY_SOURCE_DRIFT'; END IF;
+   new_body:=replace(old_body,replacement,'SELECT * INTO '||x.varname||' FROM private.fiscal_period_current_receipt('||x.org_expr||') WHERE id IS NOT NULL;');
+   old_def_hash:=md5(d);old_body_hash:=md5(old_body);
+   pin_def:=pg_get_functiondef('private.fiscal_standalone_return_route_source_current()'::regprocedure);
+   IF cardinality(string_to_array(pin_def,old_def_hash))<>3 OR cardinality(string_to_array(pin_def,old_body_hash))<>3 THEN RAISE EXCEPTION 'FISCAL_PERIOD_RETURN_PIN_SOURCE_DRIFT'; END IF;
+   -- The prior complete source/ACL pin succeeded above. Derive both replacement
+   -- expected hashes from the exact checked transform before executing DDL.
+   EXECUTE new_def;
+   IF md5(pg_get_functiondef(x.sig::regprocedure)) IS DISTINCT FROM md5(new_def)
+     OR (SELECT md5(prosrc) FROM pg_proc WHERE oid=x.sig::regprocedure) IS DISTINCT FROM md5(new_body)
+   THEN RAISE EXCEPTION 'FISCAL_PERIOD_RETURN_TRANSFORM_DRIFT'; END IF;
+   EXECUTE replace(replace(pin_def,old_def_hash,md5(new_def)),old_body_hash,md5(new_body));
+   IF NOT private.fiscal_standalone_return_route_source_current() THEN RAISE EXCEPTION 'FISCAL_PERIOD_RETURN_POST_SOURCE_DRIFT'; END IF;
+  ELSE EXECUTE new_def;
+  END IF;
  END LOOP;
  d:=pg_get_functiondef('private.fiscal_confirm_prospective_boundary(uuid,uuid,uuid,jsonb,jsonb)'::regprocedure);
  replacement:='SELECT * INTO prior FROM private.fiscal_prospective_receipt WHERE organization_id=p_org;';
