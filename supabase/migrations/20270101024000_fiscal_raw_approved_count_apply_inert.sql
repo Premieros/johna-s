@@ -6,14 +6,16 @@ CREATE FUNCTION private.fiscal_raw_count_apply_ready(p_org uuid) RETURNS boolean
  LANGUAGE sql STABLE SET search_path=pg_catalog AS $$SELECT false$$;
 CREATE FUNCTION private.fiscal_raw_count_price_sources_current() RETURNS boolean
  LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
- SELECT NOT EXISTS(WITH expected(sig,fingerprint) AS(VALUES
- ('private.apply_raw_stock_count_last_price(uuid)','4d811facd2b88310c7c981786343ff00'),
- ('private.stock_count_raw_price(uuid,uuid[],timestamp with time zone)','06d17b8cec4353ea28149e7ccde40beb'),
- ('private.raw_issue_approved_v2(uuid,uuid,uuid,numeric,text,text,uuid,text,uuid,timestamp with time zone,timestamp with time zone,jsonb)','216fe5a6f88b28e588a43823c1543241'),
- ('private.raw_receive_approved_v2(uuid,uuid,uuid,numeric,numeric,text,text,uuid,text,uuid,timestamp with time zone,timestamp with time zone,jsonb)','b96e9e096e7f4d0ab3d82384a6c3a9b6')
+ SELECT NOT EXISTS(WITH expected(sig,fingerprint,service_expected,definer_expected) AS(VALUES
+ ('private.apply_raw_stock_count_last_price(uuid)','4d811facd2b88310c7c981786343ff00',false,true),
+ ('private.stock_count_raw_price(uuid,uuid[],timestamp with time zone)','06d17b8cec4353ea28149e7ccde40beb',true,false),
+ ('private.raw_issue_approved_v2(uuid,uuid,uuid,numeric,text,text,uuid,text,uuid,timestamp with time zone,timestamp with time zone,jsonb)','216fe5a6f88b28e588a43823c1543241',true,false),
+ ('private.raw_receive_approved_v2(uuid,uuid,uuid,numeric,numeric,text,text,uuid,text,uuid,timestamp with time zone,timestamp with time zone,jsonb)','b96e9e096e7f4d0ab3d82384a6c3a9b6',true,false)
  ) SELECT 1 FROM expected x LEFT JOIN pg_proc p ON p.oid=to_regprocedure(x.sig)
  WHERE p.oid IS NULL OR md5(pg_get_functiondef(p.oid)) IS DISTINCT FROM x.fingerprint OR pg_get_userbyid(p.proowner)<>'postgres'
- OR has_function_privilege('authenticated',p.oid,'EXECUTE') OR has_function_privilege('anon',p.oid,'EXECUTE') OR has_function_privilege('service_role',p.oid,'EXECUTE'))
+ OR p.prosecdef IS DISTINCT FROM x.definer_expected OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
+ OR (SELECT array_agg(a::text ORDER BY a::text) FROM unnest(p.proacl)a) IS DISTINCT FROM CASE WHEN x.service_expected THEN ARRAY['postgres=X/postgres','service_role=X/postgres'] ELSE ARRAY['postgres=X/postgres'] END
+ OR has_function_privilege('authenticated',p.oid,'EXECUTE') OR has_function_privilege('anon',p.oid,'EXECUTE') OR has_function_privilege('service_role',p.oid,'EXECUTE') IS DISTINCT FROM x.service_expected)
 $$;
 CREATE TABLE private.fiscal_raw_count_apply_source(
  stock_count_id uuid PRIMARY KEY REFERENCES public.stock_counts(id),
@@ -147,7 +149,9 @@ DECLARE d text;marker constant text:='private.fiscal_product_count_apply_ready(v
  raw_validate constant text:='IF v_item.product_id IS NOT NULL AND v_item.raw_material_id IS NULL AND v_item.counted_quantity<v_item.system_quantity THEN';
  raw_dispatch constant text:='RETURN private.apply_raw_stock_count_last_price(p_stock_count_id);';
 BEGIN
- IF NOT private.fiscal_raw_count_price_sources_current() THEN RAISE EXCEPTION 'FISCAL_RAW_COUNT_SOURCE_DRIFT'; END IF;
+ IF NOT private.fiscal_raw_count_price_sources_current() THEN RAISE EXCEPTION 'FISCAL_RAW_COUNT_SOURCE_DRIFT: %',
+ (SELECT jsonb_agg(jsonb_build_object('signature',p.oid::regprocedure::text,'fingerprint',md5(pg_get_functiondef(p.oid)),'acl',p.proacl,'definer',p.prosecdef,'config',p.proconfig) ORDER BY p.proname)
+ FROM pg_proc p WHERE p.oid=ANY(ARRAY[to_regprocedure('private.apply_raw_stock_count_last_price(uuid)'),to_regprocedure('private.stock_count_raw_price(uuid,uuid[],timestamp with time zone)'),to_regprocedure('private.raw_issue_approved_v2(uuid,uuid,uuid,numeric,text,text,uuid,text,uuid,timestamp with time zone,timestamp with time zone,jsonb)'),to_regprocedure('private.raw_receive_approved_v2(uuid,uuid,uuid,numeric,numeric,text,text,uuid,text,uuid,timestamp with time zone,timestamp with time zone,jsonb)')])); END IF;
  d:=pg_get_functiondef('private.fiscal_product_count_apply_enter(uuid)'::regprocedure);
  IF cardinality(string_to_array(d,marker))<>2 THEN RAISE EXCEPTION 'FISCAL_RAW_COUNT_ENTER_SOURCE_DRIFT'; END IF;
  EXECUTE replace(d,marker,'(private.fiscal_product_count_apply_ready(v_org) IS NOT TRUE AND private.fiscal_raw_count_apply_ready(v_org) IS NOT TRUE)');
