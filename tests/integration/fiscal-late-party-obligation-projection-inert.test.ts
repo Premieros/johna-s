@@ -5,7 +5,7 @@ import {getDbUrl,openDb} from './db';
 import {canImpersonate,runAsPersist,seedRlsFixture,type RlsIds} from './rls';
 const url=getDbUrl(),local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname);
 describe.skipIf(!local)('existing recorded party book carry without owner reentry or replay',()=>{
- let db:pg.Client,ids:RlsIds,available=false,org='',sibling='',cashA='',cashSibling='',capital='',revenue='',expenseGl='';
+ let db:pg.Client,ids:RlsIds,available=false,org='',sibling='',cashA='',revenue='',expenseGl='';
  let today='',through='',day='',cutoff:Date,terminal:Date;
  const src:Record<string,string>={};
  async function q(sql:string,p:unknown[]=[]){return (await db.query(sql,p)).rows;}
@@ -29,9 +29,8 @@ describe.skipIf(!local)('existing recorded party book carry without owner reentr
   await q("INSERT INTO public.user_branch_access(user_id,branch_id) VALUES($1,$2) ON CONFLICT DO NOTHING",[ids.users.owner,sibling]);
   await q("SELECT public.seed_account_mappings($1)",[sibling]);await q("SELECT public.seed_treasury_accounts($1)",[sibling]);
   cashA=(await q("SELECT id FROM public.treasury_accounts WHERE branch_id=$1 AND account_type='cash' AND scope='branch' AND is_active ORDER BY is_primary DESC,id LIMIT 1",[ids.branchA]))[0].id;
-  cashSibling=(await q("SELECT id FROM public.treasury_accounts WHERE branch_id=$1 AND account_type='cash' AND scope='branch' AND is_active ORDER BY is_primary DESC,id LIMIT 1",[sibling]))[0].id;
   async function map(key:string){return (await q("SELECT account_id FROM public.account_mappings WHERE branch_id=$1 AND semantic_key=$2",[ids.branchA,key]))[0].account_id as string;}
-  capital=await map('capital');revenue=await map('revenue');expenseGl=await map('expense_default');
+  revenue=await map('revenue');expenseGl=await map('expense_default');
   await q("INSERT INTO public.branch_settings(branch_id,currency,business_day_mode,business_day_start,business_day_end) VALUES($1,'EGP','fixed_time','03:00','03:00'),($2,'EGP','fixed_time','02:30','02:30') ON CONFLICT(branch_id) DO UPDATE SET business_day_mode=excluded.business_day_mode,business_day_start=excluded.business_day_start,business_day_end=excluded.business_day_end,currency='EGP'",[ids.branchA,sibling]);
   await q("INSERT INTO public.business_day_state(branch_id,business_date,started_at,updated_at) VALUES($1,$3,transaction_timestamp(),transaction_timestamp()),($2,$3,transaction_timestamp(),transaction_timestamp()) ON CONFLICT(branch_id) DO UPDATE SET business_date=excluded.business_date,started_at=excluded.started_at,updated_at=excluded.updated_at",[ids.branchA,sibling,today]);
   await closure(ids.branchA,through,await ts(through,'03:00'),cutoff);await closure(ids.branchA,day,cutoff,terminal);
@@ -40,7 +39,7 @@ describe.skipIf(!local)('existing recorded party book carry without owner reentr
   const old=await ts(through,'12:00');
   const oldNumber=randomUUID();
   const ar=await map('ar'),ap=await map('ap');
-  const customer=await row("INSERT INTO public.customers(name,branch_id) VALUES('QA book customer',$1) RETURNING id",[ids.branchA]);
+  const customer=await row("INSERT INTO public.customers(name,branch_id,customer_type) VALUES('QA book employee',$1,'employee') RETURNING id",[ids.branchA]);
   const supplier=await row("INSERT INTO public.suppliers(name,branch_id) VALUES('QA book supplier',$1) RETURNING id",[ids.branchA]);
   src.customer=customer;src.supplier=supplier;
   src.sale=await row("INSERT INTO public.sales(invoice_number,branch_id,warehouse_id,customer_id,subtotal,discount_amount,tax_amount,total,paid_amount,refunded_amount,payment_method,status,created_at) VALUES($1,$2,$3,$4,100,0,0,100,0,0,'credit','completed',$5) RETURNING id",[oldNumber,ids.branchA,ids.whA,customer,old]);
@@ -54,7 +53,7 @@ describe.skipIf(!local)('existing recorded party book carry without owner reentr
   await native('SELECT public.process_treasury_deposit($1,$2,$3,$4) r',[ids.branchA,cashA,200,'QA']);
   src.customerPayment=await native('SELECT public.receive_payment($1,$2,$3,$4,$5,$6) r',[customer,ids.branchA,30,'cash',null,'QA']);
   src.supplierPayment=await native('SELECT public.pay_supplier_from_treasury($1,$2,$3,$4,$5,$6) r',[supplier,ids.branchA,20,cashA,src.purchase,'QA']);
-  src.mismatch=await row("INSERT INTO public.customers(name,branch_id) VALUES('QA missing journal',$1) RETURNING id",[ids.branchA]);
+  src.mismatch=await row("INSERT INTO public.customers(name,branch_id,customer_type) VALUES('QA missing journal employee',$1,'employee') RETURNING id",[ids.branchA]);
   await row("INSERT INTO public.sales(invoice_number,branch_id,warehouse_id,customer_id,subtotal,discount_amount,tax_amount,total,paid_amount,refunded_amount,payment_method,status,created_at) VALUES($1,$2,$3,$4,16,0,0,16,0,0,'credit','completed',$5) RETURNING id",[randomUUID(),ids.branchA,ids.whA,src.mismatch,old]);
  },30000);
  afterAll(async()=>{if(db){await db.query('ROLLBACK').catch(()=>{});await db.end();}});
