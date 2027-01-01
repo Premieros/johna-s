@@ -101,10 +101,10 @@ function Review({branch,ar,onAuthorityLost}:{branch:string;ar:boolean;onAuthorit
    {error&&<p role="alert">{error}</p>}
    {result?.summary&&<>
     <div data-testid="owner-saved-period-summary" className="rounded border p-3 space-y-1">
-     <p>{l('الفروع النشطة','Active branches')}: {result.branches?.length} · {l('الأيام المتوقعة','Expected branch-days')}: {result.summary.expected_dates}</p>
+     <p>{l('الفروع النشطة','Active branches')}: {result.branches?.length} · {l('أيام التقويم في جميع الفروع','Calendar branch-days')}: {result.summary.expected_dates}</p>
      <p>{l('قفلات متسقة زمنيًا','Consistent saved closes')}: {result.summary.recorded_consistent} · {l('أيام بلا قفلة','Missing saved closes')}: {result.summary.missing_saved_close} · {l('أيام غير محسومة','Unresolved saved closes')}: {result.summary.unresolved_saved_dates}</p>
      <p>{l('أيام حالية أو لاحقة بلا قفلة','Current/future dates without a close')}: {result.summary.not_elapsed_or_not_saved} · {l('فروع غير نشطة تحتاج مراجعة منفصلة','Inactive branches require separate review')}: {result.summary.inactive_branch_count}</p>
-     <p>{l('الأرقام اليومية المعروضة ليست رصيد الخزنة أو البنك أو رصيد افتتاح السنة. الشرطة تعني أن الرقم الأصلي غير متاح، وليس صفرًا.','Displayed daily figures are not treasury, bank or verified opening balances. A dash means the original figure is unavailable, not zero.')}</p>
+     <p>{l('أيام التقويم تُحسب لكل فرع على حدة، ولا تعني أنه عمل كل يوم. الأرقام المعروضة ليست رصيد الخزنة أو البنك أو رصيد افتتاح السنة. اليوم بلا قفلة أو الشرطة لا يعني صفرًا.','Calendar dates are counted per branch, not assumed trading days. Displayed daily figures are not treasury, bank or verified opening balances. A missing day or dash means unavailable, not zero.')}</p>
     </div>
     <div className="flex flex-wrap gap-3">
      <label>{l('الفرع','Branch')} <select value={filterBranch} onChange={e=>{setFilterBranch(e.target.value);setPage(0);}}><option value="">{l('كل الفروع','All branches')}</option>{result.branches?.map(b=><option key={b.branch_id} value={b.branch_id}>{b.name}</option>)}</select></label>
