@@ -102,4 +102,40 @@ describe.skipIf(!local)('inactive native owner evidence observation composition'
   expect(await state()).toEqual(original);
   expect((await db.query('SELECT private.fiscal_stage_ready($1) ready',[org])).rows[0].ready).toBe(false);
  });
+ it('materializes exact whole-scope observed coverage with immutable coordinate and missing-source evidence',async ctx=>{
+  if(!available)return ctx.skip();const original=await state();const src=await observe(ids.users.owner),request=randomUUID();
+  const revs={[ids.branchA]:0,[branch2]:0};
+  async function materialize(actor:string,expected=src.observation_digest,req=request){
+   await db.query("SELECT set_config('app.user_id',$1,true)",[actor]);
+   try{return (await db.query('SELECT private.fiscal_materialize_whole_scope_coverage($1,$2,$3,NULL,$4,$5) AS result',[org,end,req,revs,expected])).rows[0].result;}
+   finally{await db.query('RESET app.user_id');}
+  }
+  await db.query('SAVEPOINT whole_scope');
+  try{
+   expect(await materialize(ids.users.super_admin)).toEqual({success:false,error:'FISCAL_OWNER_REQUIRED'});
+   const coverage=await materialize(ids.users.owner);
+   expect(coverage,JSON.stringify(coverage)).toMatchObject({success:true,ready:false,replay:false,coverage_digest:expect.stringMatching(/^[0-9a-f]{32}$/),summary:{
+    branch_count:2,saved_missing_dates:2,saved_duplicate_dates:0,saved_invalid_dates:0,physical_cash_verified:false,bank_settlement_verified:false,card_merchant_verified:false,physical_stock_verified:false,whole_holdings_assessed:false,archive_complete:false,committed_fence_complete:false}});
+   expect(coverage.summary.coordinates_by_kind.warehouse).toBeGreaterThan(0);
+   expect(coverage.summary.coordinates_by_kind.customer).toBeGreaterThan(0);
+   expect(coverage.summary.coordinates_by_kind.product).toBeGreaterThan(0);
+   expect(coverage.summary.party_documents_without_selected_proof).toBeGreaterThan(0);
+   const stored=(await db.query('SELECT coordinate_manifest,summary,observation_digest FROM private.fiscal_whole_scope_coverage WHERE id=$1',[coverage.coverage_id])).rows[0];
+   expect(stored.observation_digest).toBe(src.observation_digest);expect(stored.summary).toEqual(coverage.summary);
+   expect(JSON.stringify(stored.coordinate_manifest)).not.toContain(ids.branchB);
+   expect(await materialize(ids.users.owner)).toMatchObject({success:true,replay:true,coverage_id:coverage.coverage_id,coverage_digest:coverage.coverage_digest});
+   await db.query('SAVEPOINT immutable_coverage');
+   await expect(db.query("UPDATE private.fiscal_whole_scope_coverage SET summary='{}' WHERE id=$1",[coverage.coverage_id])).rejects.toThrow();
+   await db.query('ROLLBACK TO SAVEPOINT immutable_coverage');await db.query('RELEASE SAVEPOINT immutable_coverage');
+   await source(ids.branchA,first,12);
+   expect(await materialize(ids.users.owner)).toEqual({success:false,error:'FISCAL_COVERAGE_SOURCE_CHANGED'});
+   const current=await observe(ids.users.owner);
+   expect(await materialize(ids.users.owner,current.observation_digest)).toEqual({success:false,error:'FISCAL_COVERAGE_REQUEST_CONFLICT'});
+   const updated=await materialize(ids.users.owner,current.observation_digest,randomUUID());
+   expect(updated).toMatchObject({success:true,ready:false,summary:{saved_missing_dates:1}});expect(updated.coverage_digest).not.toBe(coverage.coverage_digest);
+   expect((await db.query("SELECT has_function_privilege('authenticated','private.fiscal_materialize_whole_scope_coverage(uuid,date,uuid,uuid,jsonb,text)','EXECUTE') auth,has_function_privilege('anon','private.fiscal_materialize_whole_scope_coverage(uuid,date,uuid,uuid,jsonb,text)','EXECUTE') anon")).rows[0]).toEqual({auth:false,anon:false});
+  }finally{await db.query('ROLLBACK TO SAVEPOINT whole_scope');await db.query('RELEASE SAVEPOINT whole_scope');}
+  expect(await state()).toEqual(original);
+ });
+
 });
