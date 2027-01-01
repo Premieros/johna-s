@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 import { Plus, Eye, Link2, CheckCircle2, CircleDashed } from 'lucide-react';
 import * as api from '@/api';
 import { useLanguage } from '@/context/LanguageContext';
@@ -36,10 +36,13 @@ export function ReconciliationPage() {
   const { branches } = useBranches();
   const isAr = lang === 'ar';
 
-  const [accounts, setAccounts] = useState<TreasuryAccount[]>([]);
+  const [accountState,setAccountState]=useState<{branchId:string|null;status:'idle'|'loading'|'ready'|'error';rows:TreasuryAccount[]}>({branchId:null,status:'idle',rows:[]});
   const [adminBranchFilter, setAdminBranchFilter] = useState('');
   const effectiveBranchFilter = isAdminRole(user?.role) ? (adminBranchFilter || null) : branchFilter;
   const currency = effectiveSettings(effectiveBranchFilter)?.currency || 'EGP';
+  const accountsCurrent=accountState.branchId===effectiveBranchFilter&&accountState.status==='ready';
+  const bankAccounts=accountsCurrent?accountState.rows.filter(a=>a.branch_id===effectiveBranchFilter&&a.is_active===true&&a.account_type==='bank'&&a.kind==='bank'&&a.scope==='branch'):[];
+  const accountNote=!effectiveBranchFilter?(isAr?'اختر الفرع أولاً.':'Select a branch first.'):accountState.branchId!==effectiveBranchFilter||accountState.status==='loading'?(isAr?'جارٍ التحقق من الحسابات البنكية.':'Checking eligible bank accounts.'):accountState.status==='error'?(isAr?'تعذر تحميل الحسابات البنكية للفرع.':'Could not load branch bank accounts.'):bankAccounts.length===0?(isAr?'لا يوجد حساب بنكي نشط لهذا الفرع. أضف حسابًا بنكيًا أولاً.':'No active bank account for this branch. Add a bank account first.'):'';
   const { rows: items, loading, error, total, hasMore, loadMore, loadingMore, refresh: reloadRecon } = usePaginatedRows<BankReconciliation>({
     table: 'bank_reconciliations',
     select: '*, treasury_account:treasury_accounts(account_name, account_type)',
@@ -60,12 +63,14 @@ export function ReconciliationPage() {
   const [addLineOpen, setAddLineOpen] = useState(false);
   const [matchSelections, setMatchSelections] = useState<Record<string, string>>({});
 
-  const loadAccounts = useCallback(async () => {
-    if (!effectiveBranchFilter) { setAccounts([]); return; }
-    setAccounts(await fetchActiveTreasuryAccounts(effectiveBranchFilter));
-  }, [effectiveBranchFilter]);
-
-  useEffect(() => { loadAccounts(); }, [loadAccounts]);
+  useEffect(()=>{
+    let current=true;
+    if(!effectiveBranchFilter){setAccountState({branchId:null,status:'idle',rows:[]});return;}
+    const branchId=effectiveBranchFilter;
+    setAccountState({branchId,status:'loading',rows:[]});
+    void fetchActiveTreasuryAccounts(branchId).then(rows=>{if(current)setAccountState({branchId,status:'ready',rows});}).catch(()=>{if(current)setAccountState({branchId,status:'error',rows:[]});});
+    return()=>{current=false;};
+  },[effectiveBranchFilter]);
 
   const openDetail = async (id: string) => {
     setDetailLoading(true);
@@ -80,6 +85,7 @@ export function ReconciliationPage() {
 
   const createRecon = async () => {
     if (!canManageReconciliation) return;
+    if (!effectiveBranchFilter||!bankAccounts.some(a=>a.id===createForm.treasury_account_id)) { show(accountNote|| (isAr?'اختر حسابًا بنكيًا نشطًا تابعًا للفرع.':'Select an active bank account in this branch.'),'error'); return; }
     if (!createForm.treasury_account_id || !createForm.statement_balance) { show(t('required'), 'error'); return; }
     setSaving(true);
     const { data, error } = await api.accounting.createBankReconciliation( {
@@ -91,7 +97,7 @@ export function ReconciliationPage() {
     setSaving(false);
     if (error) { show(error.message, 'error'); return; }
     const r = data as { success: boolean; error?: string; detail?: string; reconciliation_id?: string } | null;
-    if (!r?.success) { show(r?.detail || r?.error || t('error'), 'error'); return; }
+    if (!r?.success) { show(r?.error==='BANK_ACCOUNT_REQUIRED'?(isAr?'اختر حسابًا بنكيًا نشطًا تابعًا للفرع.':'Select an active bank account in this branch.'):r?.detail || r?.error || t('error'), 'error'); return; }
     show(t('reconciliation'), 'success');
     await logAudit('create', 'bank_reconciliations', r.reconciliation_id, { statement_balance: Number(createForm.statement_balance) });
     setCreateOpen(false);
@@ -170,7 +176,6 @@ export function ReconciliationPage() {
     { key: 'actions', header: t('actions'), render: (r) => <Button size="sm" variant="outline" onClick={() => openDetail(r.id)}><Eye className="w-4 h-4" /> {t('view')}</Button> },
   ];
 
-  const bankAccounts = accounts.filter((a) => a.account_type === 'bank');
   const availableCandidates = (detail?.book_candidates || []).filter((c) => !(detail?.statement_lines || []).some((l) => l.matched_journal_entry_id === c.id));
 
   return (
@@ -179,7 +184,7 @@ export function ReconciliationPage() {
         title={t('bankReconciliation')}
         subtitle={t('reconciliation')}
         actions={canManageReconciliation && (
-          <Button size="sm" onClick={() => { setCreateForm({ treasury_account_id: '', statement_date: todayISO(), statement_balance: '' }); setCreateOpen(true); }}><Plus className="w-4 h-4" /> {t('reconciliation')}</Button>
+          <Button data-testid="create-bank-reconciliation" size="sm" disabled={bankAccounts.length===0} title={accountNote||undefined} onClick={() => { setCreateForm({ treasury_account_id: '', statement_date: todayISO(), statement_balance: '' }); setCreateOpen(true); }}><Plus className="w-4 h-4" /> {t('reconciliation')}</Button>
         )}
       />
 
@@ -196,6 +201,7 @@ export function ReconciliationPage() {
         </DesignPanel>
       )}
 
+      {canManageReconciliation&&accountNote&&<p role="status" data-testid="bank-reconciliation-account-status" className="text-sm text-ui-muted">{accountNote}</p>}
       <DesignPanel testId="reconciliation-table-panel">
         <DataTable columns={columns} data={items} loading={loading} error={error} emptyMessage={t('noData')} />
         <DesignPagination loaded={items.length} total={total} hasMore={hasMore} loadingMore={loadingMore} onLoadMore={loadMore} />
@@ -203,15 +209,15 @@ export function ReconciliationPage() {
 
       <Modal open={createOpen && canManageReconciliation} onClose={() => setCreateOpen(false)} title={t('reconciliation')}>
         <div className="space-y-4">
-          <Select label={t('accountName')} value={createForm.treasury_account_id} onChange={(e) => setCreateForm({ ...createForm, treasury_account_id: e.target.value })}>
+          <Select label={t('accountName')} value={bankAccounts.some(a=>a.id===createForm.treasury_account_id)?createForm.treasury_account_id:''} disabled={bankAccounts.length===0||saving} onChange={(e) => setCreateForm({ ...createForm, treasury_account_id: e.target.value })}>
             <option value="">{t('selectAccount')}</option>
-            {bankAccounts.length > 0 ? bankAccounts.map((a) => <option key={a.id} value={a.id}>{a.account_name}</option>) : accounts.map((a) => <option key={a.id} value={a.id}>{a.account_name}</option>)}
+            {bankAccounts.map((a) => <option key={a.id} value={a.id}>{a.account_name}</option>)}
           </Select>
           <Input label={t('statementDate')} type="date" value={createForm.statement_date} onChange={(e) => setCreateForm({ ...createForm, statement_date: e.target.value })} />
           <Input label={t('statementBalance')} type="number" value={createForm.statement_balance} onChange={(e) => setCreateForm({ ...createForm, statement_balance: e.target.value })} required />
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setCreateOpen(false)}>{t('cancel')}</Button>
-            <Button onClick={createRecon} disabled={saving}><Plus className="w-4 h-4" /> {saving ? t('loading') : t('reconciliation')}</Button>
+            <Button onClick={createRecon} disabled={saving||!bankAccounts.some(a=>a.id===createForm.treasury_account_id)}><Plus className="w-4 h-4" /> {saving ? t('loading') : t('reconciliation')}</Button>
           </div>
         </div>
       </Modal>
