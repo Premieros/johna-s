@@ -1,3 +1,4 @@
+import {peelOnlineFixture,replayOnlineFixture} from './fiscalOnlineRollbackFixture';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
 import type pg from 'pg';
 import {readFileSync,readdirSync} from 'node:fs';
@@ -90,7 +91,8 @@ describe.skipIf(!dbUrl)('permission-based saved discount handoff',()=>{
   const read=()=>client.query("SELECT p.proname,p.pronargs,pg_get_functiondef(p.oid) definition,p.prosecdef,p.proowner,p.proacl,p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname IN ('process_sale','process_sale_idempotent','process_sale_split','process_sale_split_idempotent','enforce_pos_permission_mutation','guard_sale_discount') ORDER BY p.proname,p.pronargs");
   const before=(await read()).rows;expect(before).toHaveLength(6);await client.query('SAVEPOINT handoff_rollback');
   try {
-   // Remove exact newer offline, linked, split and cash bindings before historical inverse.
+   // Remove exact newer online, offline, linked, split and cash bindings before historical inverse.
+   await peelOnlineFixture(client);
    await client.query(readFileSync('scripts/rollback/fiscal_offline_checkout_admission_inert.sql','utf8').replace(/^BEGIN;$/m,'').replace(/^COMMIT;$/m,''));
    await client.query(readFileSync('scripts/rollback/fiscal_linked_sale_binding_20261231.sql','utf8').replace(/^BEGIN;$/m,'').replace(/^COMMIT;$/m,''));
    await client.query(readFileSync('scripts/rollback/fiscal_split_checkout_binding_20261231.sql','utf8').replace(/^BEGIN;$/m,'').replace(/^COMMIT;$/m,''));
@@ -110,6 +112,7 @@ describe.skipIf(!dbUrl)('permission-based saved discount handoff',()=>{
    const offlineStage=readFileSync('supabase/migrations/20270101022700_fiscal_backoffice_canonical_admission_inert.sql','utf8').match(/DO \$offline\$[\s\S]*?END \$offline\$;/)?.[0];
    if(!offlineStage)throw new Error('Exact dated offline admission forward binding not found');
    await client.query(offlineStage);
+   await replayOnlineFixture(client);
    expect((await read()).rows).toEqual(before);
   } finally {await client.query('ROLLBACK TO SAVEPOINT handoff_rollback');}
  });

@@ -1,3 +1,4 @@
+import {peelOnlineFixture,replayOnlineFixture} from './fiscalOnlineRollbackFixture';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type pg from 'pg';
@@ -40,6 +41,7 @@ describe.skipIf(!local)('production-specific order-type rollback rehearsal — o
     const currentPolicies = (await policyDigests()).rows;
     const saleBindings=()=>db.query("SELECT p.proname,pg_get_functiondef(p.oid) definition,p.prosecdef,p.proowner,p.proacl,p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname IN ('process_sale','process_sale_idempotent','process_sale_split','process_sale_split_idempotent','send_to_kitchen','update_order') OR (n.nspname='private' AND p.proname IN ('fiscal_order_send_enter','fiscal_linked_sale_enter','fiscal_linked_sale_touch')) ORDER BY p.proname");
     const currentSaleBindings=(await saleBindings()).rows;expect(currentSaleBindings).toHaveLength(9);
+    await peelOnlineFixture(db);
     await db.query(inTransaction(offlineStageInverse));
     await db.query(inTransaction(editStageInverse));
     await db.query(inTransaction(linkedStageInverse));
@@ -95,6 +97,7 @@ describe.skipIf(!local)('production-specific order-type rollback rehearsal — o
     await db.query(editStageForward);
     if(!offlineStageForward)throw new Error('Exact dated offline admission forward binding not found');
     await db.query(offlineStageForward);
+    await replayOnlineFixture(db);
     expect((await saleBindings()).rows).toEqual(currentSaleBindings);
     expect((await policyDigests()).rows).toEqual(currentPolicies);
   });

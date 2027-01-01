@@ -12,7 +12,7 @@ import {attachRawComponentToUnit} from './componentTestFixtures';
 const originalUrl=getDbUrl();
 let enabled=false;
 try{enabled=process.env.GITHUB_ACTIONS==='true'&&process.env.CI==='true'&&['localhost','127.0.0.1','[::1]'].includes(new URL(originalUrl).hostname);}catch{/* hosted native only */}
-type Result={success?:boolean;error?:string;detail?:string;capture_id?:string;receipt_id?:string;replay?:boolean;shift_id?:string;sale_id?:string;daily_close_id?:string;historically_certified?:boolean};
+type Result={number?:string;success?:boolean;error?:string;detail?:string;capture_id?:string;receipt_id?:string;replay?:boolean;shift_id?:string;sale_id?:string;daily_close_id?:string;historically_certified?:boolean};
 describe.skipIf(!enabled)('prospective receipt shared writer date guard, isolated actual committed race',()=>{
  let control:pg.Client,a:pg.Client,b:pg.Client,observer:pg.Client,ids:RlsIds;
  const database='qa_prospective_writer_'+randomUUID().replace(/-/g,'');
@@ -42,6 +42,15 @@ describe.skipIf(!enabled)('prospective receipt shared writer date guard, isolate
    p_subtotal := 20,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 20,p_paid_amount := 20,
    p_payment_method := 'cash',p_status := 'completed',p_items := $4::jsonb,p_shift_id := $5,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) r`,
    ['QA-PROSPECTIVE-'+randomUUID(),ids.branchA,ids.whA,items,shift]);
+ }
+ async function currentSale(db:pg.Client,shift:string){
+  const ticket=await operation(db,ids.users.cashier,'SELECT public.next_fiscal_pos_sale_number($1,$2,NULL) r',[ids.branchA,shift]);
+  expect(ticket,JSON.stringify(ticket)).toMatchObject({success:true,original_workday_bound:true});
+  return operation(db,ids.users.cashier,`SELECT public.process_sale_idempotent(
+   p_client_operation_key := $6,p_invoice_number := $1,p_branch_id := $2,p_warehouse_id := $3,p_customer_id := NULL,p_salesperson_id := NULL,
+   p_subtotal := 20,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 20,p_paid_amount := 20,
+   p_payment_method := 'cash',p_status := 'completed',p_items := $4::jsonb,p_shift_id := $5,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) r`,
+   [ticket.number,ids.branchA,ids.whA,items,shift,randomUUID()]);
  }
  async function open(db:pg.Client){return operation(db,ids.users.cashier,"SELECT public.open_shift($1,0,'QA prospective actual opening') r",[ids.branchA]);}
  async function guardReject(db:pg.Client,pOrg:string,pBranch:string,day:string,pattern:RegExp){
@@ -155,7 +164,7 @@ describe.skipIf(!enabled)('prospective receipt shared writer date guard, isolate
   await guardReject(observer,org,ids.branchB,day,/FISCAL_BRANCH_SCOPE_UNKNOWN/);
   await observer.query('SELECT private.fiscal_assert_open_date($1,$2,$3)',[otherOrg,ids.branchB,day]);
   await a.query('BEGIN');const newOpened=await open(a);expect(newOpened,JSON.stringify(newOpened)).toMatchObject({success:true});await a.query('COMMIT');
-  await a.query('BEGIN');const newSale=await sale(a,newOpened.shift_id!);expect(newSale,JSON.stringify(newSale)).toMatchObject({success:true});await a.query('COMMIT');
+  await a.query('BEGIN');const newSale=await currentSale(a,newOpened.shift_id!);expect(newSale,JSON.stringify(newSale)).toMatchObject({success:true});await a.query('COMMIT');
   expect(await qty()).toBe(8);expect(await rev()).toBe(7);
   expect((await observer.query('SELECT effective_date::text d FROM private.fiscal_sale_source WHERE sale_id=$1',[newSale.sale_id])).rows).toEqual([{d:next}]);
   expect((await observer.query('SELECT reporting_openings->($2::text) opening FROM private.fiscal_prospective_receipt WHERE organization_id=$1',[org,ids.branchA])).rows[0].opening).toMatchObject({cash:{historical_amount:22,new_reporting_opening:22,operational_balance_changed:false},card:{historical_amount:null,new_reporting_opening:0,mode:'default_zero_unverified'},bank:{historical_amount:null,new_reporting_opening:0}});

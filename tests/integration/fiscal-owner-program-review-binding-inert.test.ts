@@ -26,6 +26,8 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   const owner=ids.users.owner;
   async function write(sql:string,args:unknown[],actor=owner){const r=await runAsPersist(db,actor,sql,args);expect(r.error).toBeUndefined();return r.rows[0]?.r as Record<string,unknown>;}
   async function read(sql:string,args:unknown[],actor=owner){const r=await runAs(db,actor,sql,args);expect(r.error).toBeUndefined();return r.rows[0]?.r as Record<string,unknown>;}
+  const recorded=await write('SELECT public.process_treasury_deposit($1,$2,$3,$4) r',[ids.branchA,cashId,9,'QA recorded before review']);
+  expect(recorded,JSON.stringify(recorded)).toMatchObject({success:true});
   const original=(await db.query("SELECT md5(to_jsonb(t)::text) digest FROM public.treasury_accounts t WHERE id=$1",[cashId])).rows;
   const old=(await db.query("SELECT id,md5(to_jsonb(d)::text) digest FROM public.daily_closes d WHERE branch_id=$1",[ids.branchA])).rows;
   const scope=await read('SELECT public.get_owner_period_opening_candidates($1,$2,$3) r',[ids.branchA,start,end]);
@@ -89,10 +91,15 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   expect(matrix.filter(x=>!x.covered).length).toBe(final.coverage_unresolved_count);
   expect(matrix).toEqual(expect.arrayContaining([expect.objectContaining({kind:'treasury',covered:true,status:'OWNER_EXTERNAL_DOCUMENT_BOUND'}),expect.objectContaining({kind:'open_work',covered:false,status:'OLD_PERIOD_OPEN_WORK_REQUIRES_RESOLUTION',proof:expect.objectContaining({success:true,historical_status_verified:false,offline_queue_verified:false,writer_fence_proven:false})})]));
   const openProof=(await db.query("SELECT x->'proof' proof FROM private.fiscal_owner_final_review_binding r CROSS JOIN LATERAL jsonb_array_elements(r.coverage_manifest)x WHERE r.id=$1 AND x->>'kind'='open_work'",[binding.binding_reference])).rows[0].proof;
+  const expectedEvents=(await db.query("SELECT count(*)::int n FROM private.fiscal_late_existing_event e JOIN private.fiscal_owner_program_balance_bundle b ON b.observation_id=e.observation_id WHERE b.id=$1 AND e.branch_id=$2",[program.bundle_reference,ids.branchA])).rows[0].n;
+  expect(openProof.event_coverage).toMatchObject({success:true,event_count:expectedEvents,financial_complete:false,event_coverage_digest:expect.stringMatching(/^[0-9a-f]{32}$/)});
+  expect(openProof.event_coverage.event_count).toBe(openProof.event_coverage.recorded_effect_count+openProof.event_coverage.event_unresolved_count);
+  expect(openProof.event_coverage.event_unresolved_count).toBeGreaterThan(0);
+  expect(openProof.event_coverage.recorded_effect_count).toBeGreaterThan(0);
   expect(openProof.old_origin_count).toBeGreaterThan(0);
   expect(openProof.new_origin_count).toBeGreaterThan(0);
   expect(openProof.current_source_count).toBe(openProof.old_origin_count+openProof.new_origin_count+openProof.unresolved_count);
-  expect(final.open_work_boundaries).toEqual([expect.objectContaining({branch_id:ids.branchA,available:true,old_origin_count:openProof.old_origin_count,new_origin_count:openProof.new_origin_count,unresolved_count:openProof.unresolved_count,offline_queue_verified:false})]);
+  expect(final.open_work_boundaries).toEqual([expect.objectContaining({branch_id:ids.branchA,available:true,old_origin_count:openProof.old_origin_count,new_origin_count:openProof.new_origin_count,unresolved_count:openProof.unresolved_count,offline_queue_verified:false,event_count:expectedEvents,recorded_effect_count:openProof.event_coverage.recorded_effect_count,event_unresolved_count:openProof.event_coverage.event_unresolved_count})]);
 
   expect(await write(bind,[...finalArgs,final.preview_digest,bindReq,true])).toMatchObject({success:true,binding_reference:binding.binding_reference});
   // A legitimate new operational posting after review invalidates the recorded program bundle.
