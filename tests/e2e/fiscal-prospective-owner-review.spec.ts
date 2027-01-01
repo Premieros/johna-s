@@ -12,8 +12,12 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const branchRow={id:branch,name:'QA owner branch',name_en:'QA owner branch',organization_id:org,is_active:true};
  const config={branch_id:branch,business_day_mode:'fixed_time',business_day_start:'08:00:00',business_day_end:'03:00:00',auto_close_shift_at_day_end:false,currency:'EGP'};
  const consulted:unknown[]=[],planReads:unknown[]=[],periodReads:unknown[]=[],mutations:string[]=[];
- let receiptMode=false;
+ let receiptMode=false;const frozenEnrichment:string[]=[];
  await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
+ await page.addInitScript(()=>{
+  const w=window as unknown as {__frozenPrinted?:string;open:typeof window.open};
+  w.open=(()=>({document:{write:(html:string)=>{w.__frozenPrinted=html;},close:()=>{}}})) as unknown as typeof window.open;
+ });
  await page.setViewportSize({width:390,height:844});
  await mockSupabaseRealtime(page);
  await page.route(`${origin}/auth/v1/**`,route=>route.fulfill({json:route.request().url().includes('/user')?session.user:route.request().url().includes('/token')?session:{}}));
@@ -40,6 +44,15 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
    }}}});
   }
   if(path.endsWith('/rpc/get_accessible_treasury_accounts'))return route.fulfill({json:[]});
+  if(receiptMode&&(path.endsWith('/sale_items')||path.endsWith('/rpc/get_raw_consumption_cost_breakdown')))frozenEnrichment.push(path);
+  if(path.endsWith('/rpc/get_branch_treasury_final_close_report'))return route.fulfill({json:{
+   success:true,branch_id:branch,branch_name:'QA owner branch',business_date:'2026-12-31',daily_close_status:'closed',snapshot:true,
+   fiscal_period_side:'old',fiscal_source:'immutable_receipt_pin',window_start:'2026-12-31T08:00:00Z',window_end:'2027-01-01T01:00:00Z',
+   gross_sales:30005,discounts:0,taxes:0,returns:0,net_sales:30005,expenses:3,cash_purchases:2,net_after_expenses:30002,
+   net_after_expenses_and_cash_purchases:30000,cash_sales:10005,cash_expenses:3,cash_after_outflows:10000,invoice_count:2,shift_count:2,
+   payment_methods:[{method:'cash',invoice_count:1,sales_total:10005},{method:'card',invoice_count:1,sales_total:20000}],
+   sales_details:[{sale_id:'qa-sale',status:'completed'}]
+  }});
   if(path.endsWith('/rpc/get_fiscal_period_treasury_report')){
    const p=route.request().postDataJSON();periodReads.push(p);const older=p.p_to==='2026-12-31';
    return route.fulfill({json:{success:true,branch_id:branch,through_date:'2026-12-31',next_start:'2027-01-01',period_side:older?'old':'new',period_start:p.p_from,period_end:p.p_to,
@@ -103,6 +116,10 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await expect(period).toContainText('Original saved closings');
  await expect(period).toContainText('10,000.00');
  await expect(period.getByTestId('fiscal-reporting-ending')).toHaveCount(0);
+ await period.getByRole('button',{name:'Report',exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>(window as unknown as {__frozenPrinted?:string}).__frozenPrinted??'')).toContain('Product detail is not recorded in the original close');
+ await expect.poll(()=>page.evaluate(()=>(window as unknown as {__frozenPrinted?:string}).__frozenPrinted??'')).toContain('Raw-material cost detail is not recorded in the original close');
+ expect(frozenEnrichment).toEqual([]);
  await period.getByRole('button',{name:'First new day'}).click();
  await period.getByRole('button',{name:'Read period statement'}).click();
  await expect(period).toContainText('New-period movements only');

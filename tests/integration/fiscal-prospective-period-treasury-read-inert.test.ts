@@ -22,7 +22,7 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
  }
  async function close(day:string,branch:string,ws:Date,we:Date,cash:number,card:number){
   return (await db.query<{id:string}>(`INSERT INTO public.daily_closes(branch_id,business_date,status,created_at,closed_at,report_snapshot)
-   VALUES($1,$2,'closed',$3,$3,jsonb_build_object('success',true,'business_day_mode','fixed_time','window_start',$4::timestamptz,'window_end',$3::timestamptz,'cash_after_outflows',$5::numeric,'cash_sales',$5::numeric+3,'cash_expenses',2,'cash_purchases',1,'payment_methods',jsonb_build_array(jsonb_build_object('method','card','sales_total',$6::numeric)))) RETURNING id`,
+   VALUES($1,$2,'closed',$3,$3,jsonb_build_object('success',true,'business_day_mode','fixed_time','window_start',$4::timestamptz,'window_end',$3::timestamptz,'cash_after_outflows',$5::numeric,'cash_sales',$5::numeric+3,'cash_expenses',2,'cash_purchases',1,'gross_sales',$5::numeric+3,'discounts',0,'taxes',0,'returns',0,'net_sales',$5::numeric+3,'expenses',2,'invoice_count',1,'shift_count',1,'payment_methods',jsonb_build_array(jsonb_build_object('method','card','sales_total',$6::numeric)))) RETURNING id`,
    [branch,day,we,ws,cash,card])).rows[0].id;
  }
  async function original(){
@@ -96,12 +96,24 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
   expect(await reader(earlierMissing,earlierMissing)).toMatchObject({success:false,error:'FISCAL_OLD_DAILY_CLOSE_UNPINNED'});
   expect(await reader(earlier,through,ids.users.super_admin)).toEqual({success:false,error:'FISCAL_TREASURY_ACCESS_REQUIRED'});
   expect(await reader(earlier,through,ids.users.owner,ids.branchB)).toEqual({success:false,error:'FISCAL_TREASURY_ACCESS_REQUIRED'});
+  const range=(from:string,to:string)=>as<Record<string,unknown>>(ids.users.owner,'SELECT public.get_day_closing_range_report($1,$2,$3) r',[ids.branchA,from,to]);
+  expect(await range(earlier,through)).toMatchObject({rows:[
+   {business_date:earlier,cash_after_outflows:0,snapshot:true},
+   {business_date:through,cash_after_outflows:10000,snapshot:true}]});
+  for(const [a,b,error] of [[through,first,'FISCAL_PERIOD_CROSS_CUTOFF'],[earlierMissing,earlierMissing,'FISCAL_DAY_RANGE_SOURCE_UNVERIFIED']] as const){
+   await db.query('SAVEPOINT range_refusal');
+   try{
+    await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
+    await expect(db.query('SELECT public.get_day_closing_range_report($1,$2,$3)',[ids.branchA,a,b])).rejects.toThrow(error);
+   }finally{await db.query('ROLLBACK TO SAVEPOINT range_refusal');await db.query('RELEASE SAVEPOINT range_refusal');}
+  }
   const beforeDay=(await db.query('SELECT to_jsonb(s) r FROM public.business_day_state s WHERE branch_id=$1',[ids.branchA])).rows;
   expect(await as<Record<string,unknown>>(ids.users.owner,'SELECT public.get_day_closing_report($1,$2) r',[ids.branchA,through])).toMatchObject({success:true,fiscal_period_side:'old',snapshot:true,cash_after_outflows:10000});
   expect(await as<Record<string,unknown>>(ids.users.owner,'SELECT public.get_branch_treasury_final_close_report($1,$2) r',[ids.branchA,oldClose])).toMatchObject({success:true,fiscal_period_side:'old',snapshot:true,cash_after_outflows:10000});
   expect(await as<Record<string,unknown>>(ids.users.owner,'SELECT public.get_day_closing_report($1,$2) r',[ids.branchA,earlierMissing])).toEqual({success:false,error:'FISCAL_OLD_DAILY_CLOSE_UNPINNED'});
   expect((await db.query('SELECT to_jsonb(s) r FROM public.business_day_state s WHERE branch_id=$1',[ids.branchA])).rows).toEqual(beforeDay);
   expect(await reader(first,first)).toMatchObject({success:true,period_side:'new',reporting_ending:{cash:125,card:4,bank:60},rows:[{kind:'close',cash:25,card:4,bank:0}]});
+  expect(await range(first,first)).toMatchObject({rows:[{business_date:first,cash_after_outflows:25,snapshot:true}]});
   const newFirst=await period(first,first);
   expect(newFirst).toEqual({...await projection(),period_side:'new',source_kind:'receipt_opening_and_current_period_posted_sources',operational_listing:false});
   expect(newFirst).toMatchObject({success:true,receipt_id:receipt,period_side:'new',
