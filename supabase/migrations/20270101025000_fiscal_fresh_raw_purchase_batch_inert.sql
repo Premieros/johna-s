@@ -119,7 +119,7 @@ BEGIN
    WHERE b.raw_material_id=p_raw AND (b.branch_id IS DISTINCT FROM p_branch OR w.id IS NULL OR b.quantity<0))
   THEN RETURN jsonb_build_object('success',false,'error','FISCAL_RAW_PURCHASE_SCOPE_OR_DEBT_UNVERIFIED'); END IF;
   PERFORM 1 FROM public.raw_material_inventory WHERE raw_material_id=p_raw AND branch_id=p_branch FOR UPDATE;
-  PERFORM 1 FROM public.raw_material_warehouse_inventory WHERE raw_material_id=p_raw AND branch_id=p_branch ORDER BY warehouse_id FOR UPDATE;
+  -- Warehouse quantities are a grouped view of raw_material_batches; lock the canonical base rows below, never the aggregate view.
   PERFORM 1 FROM public.raw_material_batches WHERE raw_material_id=p_raw AND branch_id=p_branch ORDER BY id FOR UPDATE;
   SELECT COALESCE(sum(quantity),0) INTO prior_qty FROM public.raw_material_warehouse_inventory WHERE raw_material_id=p_raw AND warehouse_id=p_warehouse AND branch_id=p_branch;
   SELECT COALESCE(sum(quantity),0) INTO branch_prior FROM public.raw_material_inventory WHERE raw_material_id=p_raw AND branch_id=p_branch;

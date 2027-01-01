@@ -2,15 +2,15 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 
-const { fetchPurchaseMeta, show, reloadPurchases, processPurchase, getFiscalPurchaseAdmissionState, processFiscalPurchase, nextDocumentNumber } = vi.hoisted(() => ({
+const { fetchPurchaseMeta, show, reloadPurchases, processPurchase, getFiscalPurchaseAdmissionState, getFiscalRawPurchaseBatchAdmission, processFiscalPurchase, nextDocumentNumber } = vi.hoisted(() => ({
   fetchPurchaseMeta: vi.fn(),
   show: vi.fn(),
   reloadPurchases: vi.fn(),
   processPurchase: vi.fn(),
-  getFiscalPurchaseAdmissionState: vi.fn(),processFiscalPurchase:vi.fn(),nextDocumentNumber:vi.fn(),
+  getFiscalPurchaseAdmissionState: vi.fn(),getFiscalRawPurchaseBatchAdmission:vi.fn(),processFiscalPurchase:vi.fn(),nextDocumentNumber:vi.fn(),
 }));
 vi.mock('@/api', () => ({
-  trade: { processPurchase,getFiscalPurchaseAdmissionState,processFiscalPurchase,nextDocumentNumber },
+  trade: { processPurchase,getFiscalPurchaseAdmissionState,getFiscalRawPurchaseBatchAdmission,processFiscalPurchase,nextDocumentNumber },
 }));
 vi.mock('@/features/trade/services/purchasePageData', () => ({ fetchPurchaseMeta }));
 vi.mock('@/features/costing/services/rawCurrentPriceData', () => ({
@@ -40,6 +40,7 @@ import { PurchasesPage } from '@/features/trade/pages/PurchasesPage';
 async function openInvoice() {
   vi.clearAllMocks();sessionStorage.clear();
   getFiscalPurchaseAdmissionState.mockResolvedValue({data:{success:true,mode:'legacy'},error:null});
+  getFiscalRawPurchaseBatchAdmission.mockResolvedValue({data:{success:true,mode:'legacy'},error:null});
   nextDocumentNumber.mockResolvedValue({data:{success:true,number:'PUR-TEST'},error:null});
   processFiscalPurchase.mockResolvedValue({data:{success:true,purchase_id:'fiscal-purchase'},error:null});
   processPurchase.mockResolvedValue({ data: { success: true, purchase_id: 'new-purchase' }, error: null });
@@ -96,6 +97,7 @@ describe('purchase invoice quick raw-material entry', () => {
     fireEvent.change(invoice.getByLabelText('quantity 1'), { target: { value: '2' } });
     fireEvent.change(invoice.getByLabelText('quantity 2'), { target: { value: '3' } });
     fireEvent.click(invoice.getByRole('button', { name: /^save$/ }));
+    await waitFor(() => expect(getFiscalRawPurchaseBatchAdmission).toHaveBeenCalledWith(expect.objectContaining({p_branch_id:'branch-a',p_raw_material_ids:['raw-a','raw-b']})));
     await waitFor(() => expect(processPurchase).toHaveBeenCalledWith(expect.objectContaining({
       p_branch_id: 'branch-a',
       p_supplier_id: 'vendor',
