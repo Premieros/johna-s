@@ -276,7 +276,7 @@ BEGIN
   total:=total+qty*cost;
  END LOOP;
  full_received:=NOT EXISTS(SELECT 1 FROM public.purchase_items WHERE purchase_id=p.id AND quantity<>received_quantity);
- IF full_received IS DISTINCT FROM (p_result->>'fully_received')::boolean OR p.status IS DISTINCT FROM CASE WHEN full_received THEN 'completed' ELSE 'partial' END
+ IF full_received IS DISTINCT FROM (p_result->>'fully_received')::boolean OR p.status IS DISTINCT FROM (CASE WHEN full_received THEN 'completed' ELSE 'partial' END)
  OR EXISTS(SELECT 1 FROM public.purchase_items item WHERE item.purchase_id=p.id AND item.received_quantity IS DISTINCT FROM
  (SELECT COALESCE(sum(gi.quantity_received),0) FROM public.purchase_receipt_items gi JOIN public.purchase_receipts gr ON gr.id=gi.receipt_id WHERE gr.purchase_id=p.id AND gi.purchase_item_id=item.id))
  OR EXISTS(SELECT 1 FROM public.treasury_transactions WHERE reference_type='purchase' AND reference_id=p.id)

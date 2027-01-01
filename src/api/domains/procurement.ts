@@ -5,6 +5,8 @@ import { rpc } from '../rpc';
 type FiscalProcurementState = RpcResult & {mode?:'legacy'|'fiscal';ready?:boolean;business_date?:string;source_digest?:string|null};
 type PendingProcurement = {operation_id:string;business_date:string;source_digest:string|null};
 const pendingProcurement=new Map<string,PendingProcurement>();
+function getFiscalProcurementState(p:{p_action:string;p_branch_id:string|null;p_document_id:string|null}):ApiResult<FiscalProcurementState>{return rpc('get_fiscal_procurement_rfq_state',p);}
+function processFiscalProcurementAction(p:{p_operation_id:string;p_action:string;p_branch_id:string|null;p_document_id:string|null;p_business_date:string;p_expected_digest:string|null;p_payload:Record<string,unknown>}):ApiResult<RpcResult>{return rpc('process_fiscal_procurement_rfq_action',p);}
 async function intentKey(action:string,branch:string|null,doc:string|null,payload:Record<string,unknown>) {
  const bytes=new TextEncoder().encode(JSON.stringify([action,branch,doc,payload]));
  const digest=await crypto.subtle.digest('SHA-256',bytes);
@@ -17,7 +19,7 @@ function readPending(key:string):PendingProcurement|null {
 function savePending(key:string,p:PendingProcurement){try{sessionStorage.setItem(key,JSON.stringify(p));pendingProcurement.set(key,p);return true;}catch{return false;}}
 function clearPending(key:string){pendingProcurement.delete(key);try{sessionStorage.removeItem(key);}catch{/* memory fallback */}}
 async function fiscalOrLegacy<T extends RpcResult>(action:string,branch:string|null,doc:string|null,payload:Record<string,unknown>,legacy:()=>ApiResult<T>):ApiResult<T>{
- const state=await rpc<FiscalProcurementState>('get_fiscal_procurement_rfq_state',{p_action:action,p_branch_id:branch,p_document_id:doc});
+ const state=await getFiscalProcurementState({p_action:action,p_branch_id:branch,p_document_id:doc});
  if(state.error)return {data:null,error:state.error};
  if(state.data?.success!==true)return {data:({success:false,error:state.data?.error||'FISCAL_PROCUREMENT_RFQ_NOT_READY'} as T),error:null};
  if(state.data.mode==='legacy')return legacy();
@@ -29,9 +31,9 @@ async function fiscalOrLegacy<T extends RpcResult>(action:string,branch:string|n
   if(state.data.ready!==true||!state.data.business_date)return {data:({success:false,error:state.data.error||'FISCAL_PROCUREMENT_RFQ_NOT_READY'} as T),error:null};
   pending={operation_id:crypto.randomUUID(),business_date:state.data.business_date,source_digest:state.data.source_digest??null};if(!savePending(key,pending))return {data:({success:false,error:'FISCAL_PROCUREMENT_RFQ_OPERATION_ID_REQUIRED'} as T),error:null};
  }
- const result=await rpc<T>('process_fiscal_procurement_rfq_action',{p_operation_id:pending.operation_id,p_action:action,p_branch_id:branch,p_document_id:doc,p_business_date:pending.business_date,p_expected_digest:pending.source_digest,p_payload:payload});
+ const result=await processFiscalProcurementAction({p_operation_id:pending.operation_id,p_action:action,p_branch_id:branch,p_document_id:doc,p_business_date:pending.business_date,p_expected_digest:pending.source_digest,p_payload:payload});
  if(!result.error&&result.data)clearPending(key);
- return result;
+ return {data:result.data as T|null,error:result.error};
 }
 
 export const procurement = {
