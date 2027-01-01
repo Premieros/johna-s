@@ -1150,6 +1150,15 @@
       ]
     },
     {
+      "name": "preview_fiscal_owner_opening",
+      "params": [
+        "branch_id",
+        "choices",
+        "expected_digest",
+        "through_date"
+      ]
+    },
+    {
       "name": "process_purchase",
       "params": [
         "branch_id",
