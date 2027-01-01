@@ -44,7 +44,7 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   expect(actualSale,JSON.stringify(actualSale)).toMatchObject({success:true,sale_id:expect.any(String)});
   const purchased=randomUUID(),supplier=randomUUID();
   const oldAt=(await db.query("SELECT ($1::date+time '12:00') AT TIME ZONE 'Africa/Cairo' at",[end])).rows[0].at;
-  await db.query("INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active,created_at) VALUES($1,'QA recorded purchase product',$2,7,15,true,$3)",[purchased,ids.branchA,oldAt]);
+  await db.query("INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active,created_at,product_type) VALUES($1,'QA recorded purchase product',$2,7,15,true,$3,'ready')",[purchased,ids.branchA,oldAt]);
   await db.query("INSERT INTO public.suppliers(id,name,branch_id) VALUES($1,'QA independently recorded supplier',$2)",[supplier,ids.branchA]);
   await db.query('INSERT INTO public.inventory(product_id,warehouse_id,branch_id,quantity) VALUES($1,$2,$3,5)',[purchased,ids.whA,ids.branchA]);
   await db.query("INSERT INTO public.inventory_batches(product_id,warehouse_id,branch_id,batch_number,quantity,unit_cost,created_at) VALUES($1,$2,$3,'QA OWN LOT',5,7,$4)",[purchased,ids.whA,ids.branchA,oldAt]);
@@ -76,6 +76,39 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   expect(grn1,JSON.stringify(grn1)).toMatchObject({success:true,fully_received:false,receipt_id:expect.any(String)});
   const grn2=await write('SELECT public.receive_purchase_order($1,$2::jsonb) r',[po.purchase_id,JSON.stringify([{purchase_item_id:poItem,quantity_received:2}])],ids.users.super_admin);
   expect(grn2,JSON.stringify(grn2)).toMatchObject({success:true,fully_received:true,receipt_id:expect.any(String)});
+  const pendingPo=await write("SELECT public.create_purchase_order($1,$2,$3,'credit','QA remain partial',$4::jsonb,NULL) r",[ids.branchA,supplier,ids.whA,JSON.stringify([{product_id:purchased,unit_name:baseUnit,quantity:2,unit_cost:7}])],ids.users.super_admin);
+  expect(pendingPo).toMatchObject({success:true,purchase_id:expect.any(String)});
+  for(const state of ['submitted','approved'])expect(await write('SELECT public.update_purchase_order_status($1,$2) r',[pendingPo.purchase_id,state],ids.users.super_admin)).toMatchObject({success:true});
+  const pendingItem=(await db.query('SELECT id FROM public.purchase_items WHERE purchase_id=$1',[pendingPo.purchase_id])).rows[0].id;
+  const pendingGrn=await write('SELECT public.receive_purchase_order($1,$2::jsonb) r',[pendingPo.purchase_id,JSON.stringify([{purchase_item_id:pendingItem,quantity_received:1}])],ids.users.super_admin);
+  expect(pendingGrn,JSON.stringify(pendingGrn)).toMatchObject({success:true,fully_received:false,receipt_id:expect.any(String)});
+  const secondWarehouse=randomUUID();await db.query("INSERT INTO public.warehouses(id,name,branch_id,is_active) VALUES($1,'QA other same branch warehouse',$2,true)",[secondWarehouse,ids.branchA]);
+  await db.query('INSERT INTO public.inventory(product_id,warehouse_id,branch_id,quantity) VALUES($1,$2,$3,2)',[purchased,secondWarehouse,ids.branchA]);
+  await db.query("INSERT INTO public.inventory_batches(product_id,warehouse_id,branch_id,batch_number,quantity,unit_cost,created_at) VALUES($1,$2,$3,'QA already present destination',2,7,$4)",[purchased,secondWarehouse,ids.branchA,oldAt]);
+  await db.query("INSERT INTO public.inventory_ledger(product_id,branch_id,warehouse_id,quantity,unit_cost,total_cost,before_qty,after_qty,entry_type,reference_type,created_at) VALUES($1,$2,$3,2,7,14,0,2,'adjustment','opening',$4)",[purchased,ids.branchA,secondWarehouse,oldAt]);
+  const transfer=await write("SELECT public.create_warehouse_transfer($1,$2,$3,$4::jsonb,'QA recorded same branch transfer',NULL) r",[ids.whA,secondWarehouse,ids.branchA,JSON.stringify([{item_type:'product',item_id:purchased,destination_item_id:purchased,quantity:1,unit_cost:7}])],ids.users.super_admin);
+  expect(transfer,JSON.stringify(transfer)).toMatchObject({success:true,transfer_id:expect.any(String)});
+  expect(await write('SELECT public.approve_warehouse_transfer($1) r',[transfer.transfer_id],ids.users.super_admin)).toMatchObject({success:true});
+  await db.query("INSERT INTO public.raw_material_batches(raw_material_id,branch_id,warehouse_id,batch_number,quantity,unit_cost,source_type,created_at) VALUES($1,$2,$3,'QA RAW DEST OLD',2,5,'opening',$4)",[rawId,ids.branchA,secondWarehouse,oldAt]);
+  await db.query("INSERT INTO public.inventory_ledger(raw_material_id,branch_id,warehouse_id,quantity,unit_cost,total_cost,before_qty,after_qty,entry_type,reference_type,created_at) VALUES($1,$2,$3,2,5,10,0,2,'adjustment','opening',$4)",[rawId,ids.branchA,secondWarehouse,oldAt]);
+  await db.query('UPDATE public.raw_material_inventory SET quantity=quantity+2 WHERE raw_material_id=$1 AND branch_id=$2',[rawId,ids.branchA]);
+  const rawTransfer=await write("SELECT public.create_warehouse_transfer($1,$2,$3,$4::jsonb,'QA raw same branch transfer',NULL) r",[ids.whA,secondWarehouse,ids.branchA,JSON.stringify([{item_type:'raw_material',item_id:rawId,destination_item_id:rawId,quantity:1,unit_cost:5}])],ids.users.super_admin);
+  expect(rawTransfer,JSON.stringify(rawTransfer)).toMatchObject({success:true,transfer_id:expect.any(String)});
+  expect(await write('SELECT public.approve_warehouse_transfer($1) r',[rawTransfer.transfer_id],ids.users.super_admin)).toMatchObject({success:true});
+  const productBalance=Number((await db.query('SELECT quantity FROM public.inventory WHERE product_id=$1 AND warehouse_id=$2 AND branch_id=$3',[purchased,ids.whA,ids.branchA])).rows[0].quantity);
+  const rawBalance=Number((await db.query('SELECT quantity FROM public.raw_material_warehouse_inventory WHERE raw_material_id=$1 AND warehouse_id=$2 AND branch_id=$3',[rawId,ids.whA,ids.branchA])).rows[0].quantity);
+  const nativeCount=async(item:Record<string,unknown>)=>{
+   const count=await write("SELECT public.create_stock_count($1,$2,'cycle','QA recorded original count',$3::jsonb) r",[ids.branchA,ids.whA,JSON.stringify([item])],ids.users.super_admin);
+   expect(count,JSON.stringify(count)).toMatchObject({success:true,stock_count_id:expect.any(String)});
+   for(const fn of ['submit_stock_count','approve_stock_count','apply_stock_count'])expect(await write(`SELECT public.${fn}($1) r`,[count.stock_count_id],ids.users.super_admin)).toMatchObject({success:true});return count.stock_count_id;
+  };
+  const productCount=await nativeCount({product_id:purchased,counted_quantity:productBalance+1,reason:'QA recorded surplus'});
+  expect(await write('SELECT public.set_raw_material_price($1,$2,6,$3) r',[rawId,ids.branchA,'QA explicit latest approved price'],ids.users.super_admin)).toMatchObject({success:true});
+  const rawCount=await nativeCount({raw_material_id:rawId,counted_quantity:rawBalance-1,reason:'QA recorded raw shortage'});
+  const wasteCategory=randomUUID();await db.query("INSERT INTO public.waste_categories(id,name,name_en,is_active) VALUES($1,'QA observed waste','QA observed waste',true)",[wasteCategory]);
+  const wasteId=await write("SELECT public.create_waste_entry($1,$2,'damaged',1,99,NULL,NULL,NULL,$3,$4,NULL) r",[ids.branchA,wasteCategory,purchased,ids.whA],ids.users.super_admin);
+  expect(typeof wasteId).toBe('string');
+  expect((await runAsPersist(db,ids.users.super_admin,'SELECT public.approve_waste($1,true,NULL)',[wasteId])).error).toBeUndefined();
   const original=(await db.query("SELECT md5(to_jsonb(t)::text) digest FROM public.treasury_accounts t WHERE id=$1",[cashId])).rows;
   const old=(await db.query("SELECT id,md5(to_jsonb(d)::text) digest FROM public.daily_closes d WHERE branch_id=$1",[ids.branchA])).rows;
   const scope=await read('SELECT public.get_owner_period_opening_candidates($1,$2,$3) r',[ids.branchA,start,end]);
@@ -161,6 +194,38 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   expect(grnEffects.rows.find(x=>x.source_id===grn2.receipt_id)).toMatchObject({effect:{stock_effects_only:true,receipt_recorded_value:14}});
   expect(openProof.event_coverage.family_summary.purchase_receipt.recorded_effect_count).toBeGreaterThanOrEqual(2);
   expect(openProof.event_coverage.family_summary.purchase_receipt_item.recorded_effect_count).toBeGreaterThanOrEqual(2);
+  const poEffects=await db.query("SELECT e.source_id,private.fiscal_late_complete_product_po_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='purchase' AND e.source_id=ANY($2::text[])",[program.bundle_reference,[po.purchase_id,pendingPo.purchase_id]]);
+  expect(poEffects.rows.find(x=>x.source_id===po.purchase_id)).toMatchObject({effect:{recorded_effects_only:true,ap_effect_workdate:expect.any(String),receipts:expect.arrayContaining([expect.objectContaining({receipt_id:grn1.receipt_id}),expect.objectContaining({receipt_id:grn2.receipt_id})])}});
+  expect(poEffects.rows.find(x=>x.source_id===pendingPo.purchase_id)).toMatchObject({effect:null});
+  const pendingStock=await db.query("SELECT private.fiscal_late_product_grn_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='purchase_receipt' AND e.source_id=$2",[program.bundle_reference,pendingGrn.receipt_id]);
+  expect(pendingStock.rows[0].effect).toMatchObject({stock_effects_only:true,receipt_recorded_value:7});
+  const transferEffects=await db.query("SELECT e.source_role,private.fiscal_late_internal_transfer_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='warehouse_transfer' AND e.source_id=$2",[program.bundle_reference,transfer.transfer_id]);
+  expect(transferEffects.rows).toHaveLength(2);
+  expect(transferEffects.rows.every(x=>x.effect?.both_warehouse_effects_bound===true)).toBe(true);
+  expect(transferEffects.rows[0].effect).toEqual(transferEffects.rows[1].effect);
+  const rawTransferEffects=await db.query("SELECT e.source_role,private.fiscal_late_internal_transfer_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='warehouse_transfer' AND e.source_id=$2",[program.bundle_reference,rawTransfer.transfer_id]);
+  expect(rawTransferEffects.rows).toHaveLength(2);
+  expect(rawTransferEffects.rows.every(x=>x.effect?.both_warehouse_effects_bound===true)).toBe(true);
+  expect(openProof.event_coverage.family_summary.warehouse_transfer.recorded_effect_count).toBeGreaterThanOrEqual(4);
+  const countEffects=await db.query("SELECT e.source_id,private.fiscal_late_applied_count_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='stock_count' AND e.source_id=ANY($2::text[])",[program.bundle_reference,[productCount,rawCount]]);
+  expect(countEffects.rows.find(x=>x.source_id===productCount)).toMatchObject({effect:{recorded_effects_only:true,recorded_signed_value:7}});
+  expect(countEffects.rows.find(x=>x.source_id===rawCount)).toMatchObject({effect:{recorded_effects_only:true,recorded_signed_value:-6}});
+  const priceIdentity=await db.query("SELECT p.id FROM public.raw_material_price_events p JOIN public.inventory_ledger l ON l.raw_material_id=p.raw_material_id AND l.approved_price_ref=p.reference_number AND l.approved_price_at=p.priced_at WHERE l.reference_type='stock_count' AND l.reference_id=$1 AND p.branch_id=$2",[rawCount,ids.branchA]);
+  expect(priceIdentity.rows).toHaveLength(1);
+  await db.query('SAVEPOINT raw_count_price_changed');try{
+   await db.query("UPDATE public.raw_material_price_events SET priced_at=priced_at+interval '1 day' WHERE id=$1",[priceIdentity.rows[0].id]);
+   expect((await db.query("SELECT private.fiscal_late_applied_count_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='stock_count' AND e.source_id=$2",[program.bundle_reference,rawCount])).rows[0].effect).toBeNull();
+  }finally{await db.query('ROLLBACK TO SAVEPOINT raw_count_price_changed');await db.query('RELEASE SAVEPOINT raw_count_price_changed');}
+
+  const wasteEffects=await db.query("SELECT private.fiscal_late_approved_product_waste_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='waste' AND e.source_id=$2",[program.bundle_reference,wasteId]);
+  expect(wasteEffects.rows[0].effect).toMatchObject({recorded_stock_effect_only:true,recorded_signed_quantity:-1,recorded_signed_value:-7,historical_fifo_lots_proven:false,journal_present:false});
+  await db.query('SAVEPOINT waste_source_changed');try{
+   await db.query("UPDATE public.inventory_movements SET quantity=quantity-1 WHERE reference_id=$1 AND movement_type='waste'",[wasteId]);
+   expect((await db.query("SELECT private.fiscal_late_approved_product_waste_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='waste' AND e.source_id=$2",[program.bundle_reference,wasteId])).rows[0].effect).toBeNull();
+  }finally{await db.query('ROLLBACK TO SAVEPOINT waste_source_changed');await db.query('RELEASE SAVEPOINT waste_source_changed');}
+  expect(openProof.event_coverage.family_summary.waste.recorded_effect_count).toBeGreaterThanOrEqual(1);
+  expect(openProof.event_coverage.family_summary.waste_movement.recorded_effect_count).toBeGreaterThanOrEqual(1);
+  expect(openProof.event_coverage.family_summary.stock_count.recorded_effect_count).toBeGreaterThanOrEqual(2);
   // Inventory-unit/component ledger entries are distinct from proven physical stock.
   // Their existence cannot certify the complete inventory movement or final close.
   expect(openProof.event_coverage.financial_complete).toBe(false);
