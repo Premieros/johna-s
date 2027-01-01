@@ -556,9 +556,11 @@ export function usePosOrder(input: UsePosOrderInput) {
   }, [base, buildSettlementReceipt, clearSettlementPreview, input.activeShift?.id, input.branchId, input.effSettings, isAr, isCurrentSettlementPreview, lang, loadPaymentPreview, offlineCompleting, show, t, receiptWorkspace, saleMutationLockRef]);
 
   const printPaidReceiptBusy = useRef(false);
-  const printPaidReceipt = useCallback(async () => {
+  const printPaidReceipt = useCallback(async (fromSettlementHistory = false) => {
     if (!perms.canPrint || !input.effSettings || printPaidReceiptBusy.current) return;
-    const receipt = settlementReceiptSaleId ? settlementReceipt : base.receiptSaleId ? base.lastReceipt : null;
+    const receipt = fromSettlementHistory
+      ? settlementReceipt
+      : settlementReceiptSaleId ? settlementReceipt : base.receiptSaleId ? base.lastReceipt : null;
     if (!receipt?.saleId) return;
     printPaidReceiptBusy.current = true;
     try {
@@ -586,9 +588,10 @@ export function usePosOrder(input: UsePosOrderInput) {
     }
 
     if (!base.activeOrderId) {
-      if (settlementReceipt) {
-        const html = await buildReceiptHtml(settlementReceipt, input.effSettings, lang, isAr);
-        openPrintWindow(html, APPROVED_FIXED_THERMAL_WIDTH_MM);
+      if (settlementReceipt && base.cart.length === 0) {
+        // The keyboard/header history route shares the explicit paid receipt's
+        // authorization, pending approval handling and in-flight mutex.
+        await printPaidReceipt(true);
         return;
       }
       await base.printReceipt();
@@ -626,7 +629,7 @@ export function usePosOrder(input: UsePosOrderInput) {
     }
     setOpenCheckPrintLockedOrderId(base.activeOrderId);
     show(isAr ? 'تم إرسال الحساب إلى محطة طباعة الكاشير.' : 'Open check queued to the cashier print station.', 'success');
-  }, [base, buildSettlementReceipt, input.effSettings, isAr, lang, loadSettlementPreview, openCheckPrintLockedOrderId, perms.canReprint, settlementReceipt, isCurrentSettlementPreview, receiptWorkspace, input.branchId, show]);
+  }, [base, buildSettlementReceipt, input.effSettings, isAr, lang, loadSettlementPreview, openCheckPrintLockedOrderId, perms.canReprint, settlementReceipt, printPaidReceipt, isCurrentSettlementPreview, receiptWorkspace, input.branchId, show]);
 
   const settlementTotals = base.checkoutOpen && base.activeOrderId && settlementPreview
     ? {
