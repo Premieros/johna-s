@@ -209,7 +209,7 @@ BEGIN
   ), payment_rows AS MATERIALIZED (
    SELECT 'customer' kind,p.customer_id party,p.id,'payment' ref,(p.sale_id IS NULL AND EXISTS(SELECT 1 FROM public.customers cu WHERE cu.id=p.customer_id AND cu.branch_id=b AND cu.customer_type='employee')) employee_receivable_ref,p.reference_number,p.created_at,p.amount,false invalid_allocation,md5(to_jsonb(p)::text) digest FROM public.customer_payments p WHERE p.branch_id=b
    UNION ALL SELECT 'supplier',p.supplier_id,p.id,'supplier_payment',false,p.reference_number,p.created_at,p.amount,
-    (p.allocation_mode NOT IN('managed','legacy') OR (SELECT coalesce(sum(CASE a.event_type WHEN 'apply' THEN a.amount ELSE -a.amount END),0) FROM public.supplier_payment_allocations a WHERE a.supplier_payment_id=p.id) NOT BETWEEN 0 AND p.amount),md5(to_jsonb(p)::text) FROM public.supplier_payments p WHERE p.branch_id=b
+    (p.allocation_mode NOT IN('managed','legacy') OR (SELECT coalesce(sum(CASE alloc.event_type WHEN 'apply' THEN alloc.amount ELSE -alloc.amount END),0) FROM public.supplier_payment_allocations alloc WHERE alloc.supplier_payment_id=p.id) NOT BETWEEN 0 AND p.amount),md5(to_jsonb(p)::text) FROM public.supplier_payments p WHERE p.branch_id=b
   ), payment_facts AS MATERIALIZED (
    SELECT p.kind,p.party,p.id,p.digest,p.amount,p.invalid_allocation,
     (SELECT count(*) FROM facts f JOIN public.journal_entries j ON j.id=f.id
