@@ -132,7 +132,11 @@ describe.skipIf(!local)('inactive prospective selected AP invoice projection',()
   await db.query('SAVEPOINT unbound_payment');
   try{
    await db.query("CREATE OR REPLACE FUNCTION private.fiscal_supplier_full_settlement_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT false $qa$");
-   expect(await pay(100,cash,oldCash)).toMatchObject({success:true});
+   expect(await pay(100,cash,oldCash)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_UNBOUND_WRITER_AFTER_RECEIPT'});
+   expect(await proj()).toEqual(opening);expect(await state()).toEqual(before);
+   // Disposable malformed source (not a canonical post) proves the reader
+   // still refuses an unbound linked payment if imported/corrupted.
+   await db.query("INSERT INTO public.supplier_payments(supplier_id,branch_id,purchase_id,amount,payment_method,reference_number) VALUES($1,$2,$3,100,'cash',$4)",[supplier,ids.branchA,oldCash,'QA-UNBOUND-'+randomUUID()]);
    expect(await proj()).toMatchObject({success:false,error:'FISCAL_AP_PAYMENT_SOURCE_UNVERIFIED'});
   }finally{await db.query('ROLLBACK TO SAVEPOINT unbound_payment');await db.query('RELEASE SAVEPOINT unbound_payment');}
   expect(await proj()).toEqual(opening);

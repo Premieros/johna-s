@@ -143,7 +143,9 @@ describe.skipIf(!local)('inactive selected employee AR invoice projection',()=>{
   await db.query('SAVEPOINT unbound_payment');
   try{
    await db.query("CREATE OR REPLACE FUNCTION private.fiscal_customer_full_receipt_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT false $qa$");
-   expect(await receive(100,oldCash)).toMatchObject({success:true});
+   expect(await receive(100,oldCash)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_UNBOUND_WRITER_AFTER_RECEIPT'});
+   expect(await proj()).toEqual(opening);expect(await state()).toEqual(before);
+   await db.query("INSERT INTO public.customer_payments(customer_id,branch_id,sale_id,amount,payment_method,reference_number) VALUES($1,$2,$3,100,'cash',$4)",[employeeCustomer,ids.branchA,oldCash,'QA-UNBOUND-'+randomUUID()]);
    expect(await proj()).toMatchObject({success:false,error:'FISCAL_AR_RECEIPT_SOURCE_UNVERIFIED'});
   }finally{await db.query('ROLLBACK TO SAVEPOINT unbound_payment');await db.query('RELEASE SAVEPOINT unbound_payment');}
   expect(await proj()).toEqual(opening);
