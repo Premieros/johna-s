@@ -22,11 +22,13 @@ CREATE TABLE private.fiscal_raw_count_apply_source(
  organization_id uuid NOT NULL REFERENCES public.organizations(id),branch_id uuid NOT NULL REFERENCES public.branches(id),warehouse_id uuid NOT NULL REFERENCES public.warehouses(id),
  raw_material_id uuid NOT NULL REFERENCES public.raw_materials(id),stock_count_item_id uuid NOT NULL UNIQUE REFERENCES public.stock_count_items(id),
  unit_id uuid NOT NULL REFERENCES public.measurement_units(id),source_batch_id uuid NOT NULL REFERENCES public.raw_material_batches(id),
- effective_date date NOT NULL,counted_at timestamptz NOT NULL,applied_at timestamptz NOT NULL,
+ effective_date date NOT NULL,window_start timestamptz NOT NULL,window_end timestamptz NOT NULL,counted_at timestamptz NOT NULL,applied_at timestamptz NOT NULL,
+ CHECK(window_start<window_end AND counted_at>=window_start AND counted_at<window_end AND applied_at>=counted_at AND applied_at<window_end),
  before_quantity numeric NOT NULL,counted_quantity numeric NOT NULL,approved_unit_cost numeric NOT NULL CHECK(approved_unit_cost>0),
  approved_price_source text NOT NULL CHECK(approved_price_source IN('purchase','pricing','stock_count')),
  approved_price_at timestamptz NOT NULL,approved_price_ref text NOT NULL,
  ledger_id bigint NOT NULL UNIQUE REFERENCES public.inventory_ledger(id),journal_id uuid NOT NULL UNIQUE REFERENCES public.journal_entries(id),
+ rm_account_id uuid NOT NULL REFERENCES public.chart_of_accounts(id),variance_account_id uuid NOT NULL REFERENCES public.chart_of_accounts(id),CHECK(rm_account_id<>variance_account_id),
  CHECK(before_quantity>=0 AND counted_quantity>=0 AND before_quantity<>counted_quantity)
 );
 ALTER TABLE private.fiscal_raw_count_apply_source ENABLE ROW LEVEL SECURITY;
@@ -94,7 +96,7 @@ RETURNS jsonb LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE v_result jsonb;h public.stock_counts%ROWTYPE;i public.stock_count_items%ROWTYPE;l public.inventory_ledger%ROWTYPE;
  v_org uuid;v_branch uuid;v_wh uuid;v_raw uuid;v_day date;v_start timestamptz;v_end timestamptz;
  v_before numeric;v_counted numeric;v_delta numeric;v_price numeric;v_value numeric;v_journal uuid;v_in numeric;v_out numeric;v_rm numeric;v_variance numeric;
- v_mirror numeric;v_branch_qty numeric;
+ v_mirror numeric;v_branch_qty numeric;v_rm_account uuid;v_variance_account uuid;
 BEGIN
  IF p_context->>'raw' IS DISTINCT FROM 'true' OR NOT private.fiscal_raw_count_price_sources_current() THEN RAISE EXCEPTION 'FISCAL_RAW_COUNT_APPROVED_SOURCE_NOT_READY'; END IF;
  v_org:=(p_context->>'organization')::uuid;v_branch:=(p_context->>'branch')::uuid;v_wh:=(p_context->>'warehouse')::uuid;v_raw:=(p_context->>'material')::uuid;
@@ -132,13 +134,16 @@ BEGIN
  OR NOT EXISTS(SELECT 1 FROM public.raw_material_warehouse_inventory WHERE raw_material_id=v_raw AND branch_id=v_branch AND warehouse_id=v_wh AND quantity=v_counted)
  THEN RAISE EXCEPTION 'FISCAL_RAW_COUNT_SOURCE_QUANTITY_UNVERIFIED'; END IF;
  SELECT id INTO STRICT v_journal FROM public.journal_entries WHERE branch_id=v_branch AND reference_type='stock_count' AND reference_id=p_count AND entry_date=v_day;
- SELECT sum(j.debit),sum(j.credit),sum(j.debit-j.credit) FILTER(WHERE m.semantic_key='inventory_rm'),sum(j.credit-j.debit) FILTER(WHERE m.semantic_key='stock_variance')
- INTO v_in,v_out,v_rm,v_variance FROM public.journal_entry_lines j LEFT JOIN public.account_mappings m ON m.branch_id=v_branch AND m.account_id=j.account_id AND m.semantic_key IN('inventory_rm','stock_variance') WHERE j.journal_entry_id=v_journal;
+ SELECT account_id INTO v_rm_account FROM public.account_mappings WHERE branch_id=v_branch AND semantic_key='inventory_rm';
+ SELECT account_id INTO v_variance_account FROM public.account_mappings WHERE branch_id=v_branch AND semantic_key='stock_variance';
+ IF v_rm_account IS NULL OR v_variance_account IS NULL OR v_rm_account=v_variance_account THEN RAISE EXCEPTION 'FISCAL_RAW_COUNT_JOURNAL_UNVERIFIED'; END IF;
+ SELECT sum(j.debit),sum(j.credit),sum(j.debit-j.credit) FILTER(WHERE j.account_id=v_rm_account),sum(j.credit-j.debit) FILTER(WHERE j.account_id=v_variance_account)
+ INTO v_in,v_out,v_rm,v_variance FROM public.journal_entry_lines j WHERE j.journal_entry_id=v_journal;
  IF v_in IS DISTINCT FROM v_value OR v_out IS DISTINCT FROM v_value OR v_rm IS DISTINCT FROM sign(v_delta)*v_value OR v_variance IS DISTINCT FROM sign(v_delta)*v_value
  THEN RAISE EXCEPTION 'FISCAL_RAW_COUNT_JOURNAL_UNVERIFIED'; END IF;
  PERFORM private.fiscal_assert_open_date(v_org,v_branch,v_day);
- INSERT INTO private.fiscal_raw_count_apply_source(stock_count_id,organization_id,branch_id,warehouse_id,raw_material_id,stock_count_item_id,unit_id,source_batch_id,effective_date,counted_at,applied_at,before_quantity,counted_quantity,approved_unit_cost,approved_price_source,approved_price_at,approved_price_ref,ledger_id,journal_id)
- VALUES(p_count,v_org,v_branch,v_wh,v_raw,i.id,(p_context->>'unit')::uuid,(p_context->>'source_batch')::uuid,v_day,h.created_at,h.applied_at,v_before,v_counted,v_price,p_context->>'price_source',(p_context->>'price_at')::timestamptz,p_context->>'price_ref',l.id,v_journal);
+ INSERT INTO private.fiscal_raw_count_apply_source(stock_count_id,organization_id,branch_id,warehouse_id,raw_material_id,stock_count_item_id,unit_id,source_batch_id,effective_date,window_start,window_end,counted_at,applied_at,before_quantity,counted_quantity,approved_unit_cost,approved_price_source,approved_price_at,approved_price_ref,ledger_id,journal_id,rm_account_id,variance_account_id)
+ VALUES(p_count,v_org,v_branch,v_wh,v_raw,i.id,(p_context->>'unit')::uuid,(p_context->>'source_batch')::uuid,v_day,v_start,v_end,h.created_at,h.applied_at,v_before,v_counted,v_price,p_context->>'price_source',(p_context->>'price_at')::timestamptz,p_context->>'price_ref',l.id,v_journal,v_rm_account,v_variance_account);
  UPDATE private.fiscal_period_registry SET evidence_revision=evidence_revision+1 WHERE organization_id=v_org AND branch_id=v_branch;
  IF NOT FOUND THEN RAISE EXCEPTION 'FISCAL_SCOPE_UNKNOWN'; END IF;
  RETURN v_result;

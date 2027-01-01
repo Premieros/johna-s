@@ -2,7 +2,7 @@ import {expect,test} from '@playwright/test';
 import {ALL_PERMISSIONS} from '../../src/lib/permissionDefs';
 import {mockSupabaseRealtime} from './mock-supabase-realtime';
 const origin=process.env.VITE_SUPABASE_URL||'https://azzdesuowpdcoflmyezn.supabase.co';
-const actor='00000000-0000-0000-0000-000000000091',branch='00000000-0000-0000-0000-000000000092',org='00000000-0000-0000-0000-000000000093';
+const actor='00000000-0000-0000-0000-000000000091',branch='00000000-0000-0000-0000-000000000092',org='00000000-0000-0000-0000-000000000093',rawId='00000000-0000-0000-0000-000000000094',warehouseId='00000000-0000-0000-0000-000000000095';
 const base64=(x:unknown)=>Buffer.from(JSON.stringify(x)).toString('base64url');
 test('owner prospective cutoff review mobile WebKit scroll layout never confirms a close',async({page})=>{
  const profile={id:actor,email:'owner@example.test',full_name:'QA Owner',role:'owner',is_active:true,branch_id:branch,username:'qa-owner',created_at:'2026-12-01T00:00:00Z'};
@@ -28,6 +28,8 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   if(/\/rpc\/(?:.*prospective.*|.*confirm.*fiscal.*|.*fiscal.*confirm.*|day_close|close_shift|seed_opening_balances)$/.test(path))mutations.push(path);
   if(path.endsWith('/users'))return one(profile);
   if(path.endsWith('/branches'))return one(branchRow);
+  if(path.endsWith('/raw_materials'))return route.fulfill({json:[{id:rawId,name:'QA recorded raw',branch_id:branch,is_active:true}]});
+  if(path.endsWith('/warehouses'))return route.fulfill({json:[{id:warehouseId,name:'QA source warehouse',branch_id:branch,is_active:true}]});
   if(path.endsWith('/branch_settings'))return one(config);
   if(path.endsWith('/organizations'))return one({id:org,name:'QA Organization',is_active:true});
   if(path.endsWith('/organization_settings'))return one({organization_id:org,currency:'EGP'});
@@ -74,8 +76,10 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   }});
   if(path.endsWith('/chart_of_accounts'))return one({id:'00000000-0000-0000-0000-000000000094',code:'1000',name:'Cash',name_en:'Cash',account_type:'asset',branch_id:branch,is_active:true});
   if(path.endsWith('/rpc/get_general_ledger'))return route.fulfill({json:{success:false,error:'FISCAL_PERIOD_FINANCIAL_ARCHIVE_REQUIRED'}});
+  if(path.endsWith('/rpc/get_inventory_item_statement'))return route.fulfill({status:400,json:{message:'FISCAL_PERIOD_FINANCIAL_ARCHIVE_REQUIRED'}});
   if(path.endsWith('/rpc/get_fiscal_recorded_financial_archive')){
    const p=route.request().postDataJSON();archiveReads.push(p);
+   if(p.p_mode==='inventory')return route.fulfill({json:{success:true,branch_id:branch,period_side:'new',mode:'inventory',period_start:p.p_from,period_end:p.p_to,archive_available:false,complete:false,known_old_quantity:null,known_old_value:null,known_new_quantity:null,known_new_value:null,recorded_raw_count_movement:{success:true,recorded_count_available:true,recorded_count_documents:1,recorded_quantity_delta:-2,recorded_approved_movement_value:-14,approved_price_basis:true,opening_assessed:false,full_balance:false}}});
    return route.fulfill({json:{success:true,branch_id:branch,period_side:'old',mode:'ledger',period_start:p.p_from,period_end:p.p_to,
     archive_available:true,complete:false,posting_dates_only:true,date_conflicts:0,rows:[{entry_date:'2026-12-31',entry_number:'QA-ARCHIVED',account_code:'1000',account_name:'Cash',debit:20,credit:0}]}});
   }
@@ -208,6 +212,16 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await expect(ledger).toContainText('20.00');
  await expect(ledger).toContainText('not certified');
  expect(archiveReads).toHaveLength(1);
+ await page.evaluate(()=>{window.location.hash='/reports?section=financial&view=inventory_movement&from=2027-01-01&to=2027-01-01';});
+ await page.getByLabel('Item type',{exact:true}).selectOption('raw_material');
+ await expect(page.getByLabel('Item',{exact:true})).toHaveValue(rawId);
+ await page.getByLabel('Warehouse',{exact:true}).selectOption(warehouseId);
+ await page.getByTestId('financial-run-report').click();
+ const rawCount=page.getByTestId('fiscal-recorded-raw-count-movement');
+ await expect(rawCount).toContainText('Recorded raw count movements at last approved price');
+ await expect(rawCount).toContainText('14.00');
+ await expect(rawCount).toContainText('movement value is not the full stock quantity or ending valuation');
+ expect(archiveReads[1]).toMatchObject({p_branch_id:branch,p_mode:'inventory',p_item_type:'raw_material',p_item_id:rawId,p_warehouse_id:warehouseId,p_from:'2027-01-01',p_to:'2027-01-01'});
  await page.evaluate(()=>{window.location.hash='/reports?type=sales&from=2026-12-31&to=2026-12-31';});
  await page.getByTestId('run-report-button').click();
  const sales=page.getByTestId('fiscal-saved-sales-report');

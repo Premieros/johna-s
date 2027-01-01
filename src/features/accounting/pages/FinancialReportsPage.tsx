@@ -16,7 +16,7 @@ import { DesignSurface, DesignPageHeader, DesignPanel } from '@/components/desig
 import { Card } from '@/components/PageHeader';
 import { Button } from '@/components/Button';
 import { Input, Select } from '@/components/Input';
-import { formatCurrency, formatFinancialCurrency, todayISO, formatDate } from '@/lib/format';
+import { formatCurrency, formatFinancialCurrency, formatQuantity, todayISO, formatDate } from '@/lib/format';
 import { exportToExcelAdvanced } from '@/lib/excel';
 import { useBranchFilter } from '@/lib/useBranchFilter';
 import { useSettings } from '@/context/SettingsContext';
@@ -679,6 +679,13 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
             <dl className="grid grid-cols-2 gap-2"><dt>{isAr?'تشغيلات مرشحة':'Candidate lots'}</dt><dd>{fiscalArchive.candidate_lots??'—'}</dd><dt>{isAr?'غير مغطاة':'Not covered'}</dt><dd>{fiscalArchive.candidate_lots_without_selected_proof??'—'}</dd>
               <dt>{isAr?'كمية سابقة مثبتة جزئيًا':'Known selected old quantity'}</dt><dd>{fiscalArchive.known_old_quantity??'—'}</dd><dt>{isAr?'قيمة سابقة مثبتة جزئيًا':'Known selected old value'}</dt><dd>{fiscalArchive.known_old_value==null?'—':formatFinancialCurrency(fiscalArchive.known_old_value,currency,lang)}</dd>
               <dt>{isAr?'كمية جديدة مثبتة جزئيًا':'Known selected new quantity'}</dt><dd>{fiscalArchive.known_new_quantity??'—'}</dd><dt>{isAr?'قيمة جديدة مثبتة جزئيًا':'Known selected new value'}</dt><dd>{fiscalArchive.known_new_value==null?'—':formatFinancialCurrency(fiscalArchive.known_new_value,currency,lang)}</dd></dl>
+            {fiscalArchive.recorded_raw_count_movement&&<section data-testid="fiscal-recorded-raw-count-movement" className="mt-3 rounded border border-ui-border p-2">
+              <p>{isAr?'حركات جرد الخام المسجلة بسعر آخر اعتماد':'Recorded raw count movements at last approved price'}</p>
+              {fiscalArchive.recorded_raw_count_movement.success===true&&fiscalArchive.recorded_raw_count_movement.recorded_count_available===true&&fiscalArchive.recorded_raw_count_movement.opening_assessed===false&&fiscalArchive.recorded_raw_count_movement.full_balance===false&&fiscalArchive.recorded_raw_count_movement.approved_price_basis===true?<>
+               <p>{isAr?'عدد الجرد':'Count documents'}: {fiscalArchive.recorded_raw_count_movement.recorded_count_documents??'—'} · {isAr?'فرق الكمية المسجل':'Recorded quantity change'}: {fiscalArchive.recorded_raw_count_movement.recorded_quantity_delta==null?'—':fiscalArchive.recorded_raw_count_movement.recorded_quantity_delta===0?'0':formatQuantity(fiscalArchive.recorded_raw_count_movement.recorded_quantity_delta)} · {isAr?'قيمة حركة الجرد بسعر الاعتماد':'Approved-price movement value'}: {fiscalArchive.recorded_raw_count_movement.recorded_approved_movement_value==null?'—':formatFinancialCurrency(fiscalArchive.recorded_raw_count_movement.recorded_approved_movement_value,currency,lang)}</p>
+               <p>{isAr?'قيمة الحركة ليست رصيد المخزون أو قيمته النهائية.':'The movement value is not the full stock quantity or ending valuation.'}</p></>:<p>{isAr?'لا توجد حركة جرد مثبتة بالكامل في النطاق المحدد. لم يُفترض صفر أو رصيد نهائي.':'No fully proved count movement in this scope. No zero or ending stock balance was inferred.'}</p>}
+            </section>}
+
           </>}
         </DesignPanel>
       ) : fiscalReview ? (
