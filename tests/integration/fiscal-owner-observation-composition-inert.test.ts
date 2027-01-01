@@ -123,6 +123,12 @@ describe.skipIf(!local)('inactive native owner evidence observation composition'
    const stored=(await db.query('SELECT coordinate_manifest,summary,observation_digest FROM private.fiscal_whole_scope_coverage WHERE id=$1',[coverage.coverage_id])).rows[0];
    expect(stored.observation_digest).toBe(src.observation_digest);expect(stored.summary).toEqual(coverage.summary);
    expect(JSON.stringify(stored.coordinate_manifest)).not.toContain(ids.branchB);
+   await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
+   try{
+    const gate=(await db.query("SELECT private.fiscal_check_bound_confirmation_candidate($1,NULL,$2,$3,'{}') r",[org,coverage.coverage_id,coverage.coverage_digest])).rows[0].r;
+    expect(gate).toEqual({success:false,error:'FISCAL_CONFIRMATION_COVERAGE_REQUIRED'});
+   }finally{await db.query('RESET app.user_id');}
+   expect((await db.query("SELECT has_function_privilege('authenticated','private.fiscal_check_bound_confirmation_candidate(uuid,uuid,uuid,text,jsonb)','EXECUTE') auth")).rows[0].auth).toBe(false);
    expect(await materialize(ids.users.owner)).toMatchObject({success:true,replay:true,coverage_id:coverage.coverage_id,coverage_digest:coverage.coverage_digest});
    await db.query('SAVEPOINT immutable_coverage');
    await expect(db.query("UPDATE private.fiscal_whole_scope_coverage SET summary='{}' WHERE id=$1",[coverage.coverage_id])).rejects.toThrow();
