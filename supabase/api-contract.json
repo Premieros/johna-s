@@ -693,6 +693,15 @@
       ]
     },
     {
+      "name": "get_fiscal_mixed_purchase_batch_admission",
+      "params": [
+        "p_branch_id",
+        "p_payment_method",
+        "p_product_ids",
+        "p_raw_material_ids"
+      ]
+    },
+    {
       "name": "get_fiscal_obligation_report",
       "params": [
         "as_of",
@@ -1362,6 +1371,20 @@
         "operation_id",
         "reason",
         "warehouse_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_mixed_purchase_batch",
+      "params": [
+        "p_branch_id",
+        "p_business_date",
+        "p_invoice_number",
+        "p_items",
+        "p_operation_id",
+        "p_payment_method",
+        "p_supplier_id",
+        "p_treasury_id",
+        "p_warehouse_id"
       ]
     },
     {

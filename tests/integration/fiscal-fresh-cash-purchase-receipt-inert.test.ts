@@ -227,6 +227,10 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive sele
        VALUES($1,$2,'closed','2026-09-02T01:00:00Z','2026-09-02T01:00:00Z',$3) RETURNING id`,[branchId,oldDate,{success:true,business_day_mode:'fixed_time',window_start:'2026-09-01T06:00:00Z',window_end:'2026-09-02T01:00:00Z',cash_after_outflows:0,payment_methods:[]}]))[0].id;
       const oldDigest=async()=>(await q<{digest:string}>("SELECT md5(to_jsonb(c)::text) digest FROM public.daily_closes c WHERE id=$1",[oldClose]))[0].digest;
       const originalClose=await oldDigest();
+      const mixedProduct=randomUUID();
+      await q("INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active,product_type) VALUES($1,'QA mixed ready product',$2,0,12,true,'ready')",[mixedProduct,branchId]);
+      await q("INSERT INTO public.product_units(product_id,unit_name,conversion_factor,sale_price,cost_price,is_base) SELECT $1,'piece',1,12,7,true WHERE NOT EXISTS(SELECT 1 FROM public.product_units WHERE product_id=$1 AND is_base)",[mixedProduct]);
+      const mixedUnit=(await q<{id:string}>("SELECT id FROM public.product_units WHERE product_id=$1 AND is_base",[mixedProduct]))[0].id;
       const items=[{raw_material_id:rawAId,unit_id:gramUnitId,quantity:2,unit_cost:10},{raw_material_id:rawBId,unit_id:gramUnitId,quantity:3,unit_cost:8}];
       async function authenticated<T>(who:string,fn:()=>Promise<T>){
         await q("SELECT set_config('app.user_id',$1,true)",[who]);await q('SET LOCAL ROLE authenticated');
@@ -235,6 +239,7 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive sele
       const admission=async(who=manageUserId,rawIds=[rawAId,rawBId],method='cash')=>(await authenticated(who,()=>q<{r:R}>("SELECT public.get_fiscal_raw_purchase_batch_admission($1,$2,$3) r",[branchId,rawIds,method])))[0].r;
       const batch=async(key:string,invoice:string,method='cash',lines=items,who=manageUserId,account:string|null=method==='cash'?treasuryId:null)=>(await authenticated(who,()=>q<{r:R}>("SELECT public.process_fiscal_raw_purchase_batch($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9) r",[key,branchId,calendar,supplierId,warehouseId,account,invoice,JSON.stringify(lines),method])))[0].r;
       expect(await admission()).toMatchObject({success:true,mode:'legacy'});
+      expect((await authenticated(manageUserId,()=>q<{r:R}>("SELECT public.get_fiscal_mixed_purchase_batch_admission($1,$2,$3,$4) r",[branchId,[mixedProduct],[rawAId],'cash'])))[0].r).toMatchObject({success:true,mode:'legacy'});
       const cap=(await q<{id:string}>("INSERT INTO private.fiscal_prospective_capture(organization_id,request_id,owner_id,through_date,branch_revisions,boundaries) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",[orgId,randomUUID(),userId,oldDate,{[branchId]:1},{[branchId]:{cutoff_at:'2026-09-02T01:00:00Z'}}]))[0].id;
       await q("INSERT INTO private.fiscal_prospective_receipt(organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings) VALUES($1,$2,$3,$4,$5,$6,$7,'{}','{}')",[orgId,cap,randomUUID(),userId,oldDate,{[branchId]:1},{[branchId]:{daily_close_id:oldClose,digest:originalClose,window_end:'2026-09-02T01:00:00Z',confirmed_new_start:'2026-09-02'}}]);
       const unchanged=await snapshot(),bk=randomUUID(),bn='QA-RAW-BATCH-'+randomUUID();
@@ -270,6 +275,35 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive sele
        await expect(batch(randomUUID(),'QA-RAW-BATCH-FAIL-'+randomUUID())).rejects.toThrow(/QA_RAW_BATCH_RECEIPT_FAILURE/);
       }finally{await client.query('ROLLBACK TO SAVEPOINT raw_batch_failure');await client.query('RELEASE SAVEPOINT raw_batch_failure');}
       expect(await snapshot()).toEqual(afterBatch);
+      const mixed=[{product_id:mixedProduct,unit_id:mixedUnit,quantity:2,unit_cost:6},{raw_material_id:rawAId,unit_id:gramUnitId,quantity:3,unit_cost:10}];
+      const mixedAdmission=async(who=manageUserId,products=[mixedProduct],raws=[rawAId],method='cash')=>(await authenticated(who,()=>q<{r:R}>("SELECT public.get_fiscal_mixed_purchase_batch_admission($1,$2,$3,$4) r",[branchId,products,raws,method])))[0].r;
+      const mixedPost=async(key:string,invoice:string,method='cash',lines=mixed,who=manageUserId,account:string|null=method==='cash'?treasuryId:null)=>(await authenticated(who,()=>q<{r:R}>("SELECT public.process_fiscal_mixed_purchase_batch($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9) r",[key,branchId,calendar,supplierId,warehouseId,account,invoice,JSON.stringify(lines),method])))[0].r;
+      const productQty=async()=>Number((await q<{n:string}>("SELECT COALESCE(sum(quantity),0)::text n FROM public.inventory WHERE branch_id=$1 AND warehouse_id=$2 AND product_id=$3",[branchId,warehouseId,mixedProduct]))[0].n);
+      const mixedState=async()=>({base:await snapshot(),product:await productQty(),productLots:(await q<{n:string}>("SELECT md5(COALESCE(jsonb_agg(to_jsonb(b) ORDER BY b.id)::text,'[]')) n FROM public.inventory_batches b WHERE product_id=$1",[mixedProduct]))[0].n});
+      const initialMixed=await mixedState(),mk=randomUUID(),mn='QA-MIXED-'+randomUUID();
+      expect(await mixedAdmission()).toMatchObject({success:true,mode:'fiscal',ready:false,error:'FISCAL_FRESH_MIXED_BATCH_NOT_READY'});
+      expect(await mixedPost(mk,mn)).toMatchObject({success:false,error:'FISCAL_FRESH_MIXED_BATCH_NOT_READY'});
+      await q("CREATE OR REPLACE FUNCTION private.fiscal_fresh_mixed_batch_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$ SELECT true $$");
+      expect(await mixedAdmission()).toMatchObject({success:true,mode:'fiscal',ready:true,business_date:calendar,eligible_cash_account_id:treasuryId,items:expect.arrayContaining([expect.objectContaining({product_id:mixedProduct,unit_id:mixedUnit}),expect.objectContaining({raw_material_id:rawAId,unit_id:gramUnitId})])});
+      expect(await mixedAdmission(viewUserId)).toMatchObject({success:false,error:'NOT_ALLOWED'});expect(await mixedAdmission(otherBranchManageUserId)).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
+      expect(await mixedPost(mk,mn,'cash',[mixed[0],mixed[0]])).toMatchObject({success:false,error:'FISCAL_PURCHASE_INPUT_UNSUPPORTED'});
+      expect(await mixedPost(mk,mn,'cash',[{...mixed[0],unit_id:randomUUID()},mixed[1]])).toMatchObject({success:false,error:'FISCAL_PRODUCT_BASE_UNIT_UNVERIFIED'});
+      expect(await mixedPost(mk,mn,'cash',mixed,manageUserId,bankId)).toMatchObject({success:false,error:'FISCAL_CASH_FUNDING_SOURCE_UNVERIFIED'});
+      expect(await mixedState()).toEqual(initialMixed);
+      const beforeMixedRaw=await rawQty(rawAId),beforeMixedProduct=await productQty(),beforeMixedAP=await payable(),beforeMixedClose=await closing(calendar);
+      const mixedCash=await mixedPost(mk,mn);expect(mixedCash,JSON.stringify(mixedCash)).toMatchObject({success:true,replay:false,committed_revision:4,raw_batch_ids:[expect.any(String)],product_batch_ids:[expect.any(String)],stock_transaction_ids:[expect.any(String)]});expect(mixedCash.ledger_ids).toHaveLength(2);
+      expect(await rawQty(rawAId)).toBe(beforeMixedRaw+3);expect(await productQty()).toBe(beforeMixedProduct+2);
+      const mixedClose=await closing(calendar);expect(mixedClose.cash_purchases-beforeMixedClose.cash_purchases).toBe(42);expect(mixedClose.cash_after_outflows-beforeMixedClose.cash_after_outflows).toBe(-42);
+      expect(mixedClose.cash_purchase_details.filter(x=>x.purchase_id===mixedCash.purchase_id)).toMatchObject([{purchase_id:mixedCash.purchase_id,cash_outflow:42}]);expect(await payable()).toBe(beforeMixedAP);
+      const journal=(await q("SELECT a.code,l.debit::text debit,l.credit::text credit FROM public.journal_entry_lines l JOIN public.chart_of_accounts a ON a.id=l.account_id WHERE l.journal_entry_id=$1 ORDER BY a.code",[mixedCash.journal_id]));
+      expect(journal.map(x=>({code:x.code,debit:Number(x.debit),credit:Number(x.credit)}))).toEqual([{code:'1000',debit:0,credit:42},{code:'1200',debit:12,credit:0},{code:'1210',debit:30,credit:0}]);
+      const afterMixedCash=await mixedState();expect(await mixedPost(mk,mn,'cash',[...mixed].reverse())).toEqual({...mixedCash,replay:true});expect(await mixedPost(mk,mn,'cash',[{...mixed[0],quantity:4},mixed[1]])).toMatchObject({success:false,error:'FISCAL_PURCHASE_OPERATION_CONFLICT'});expect(await mixedState()).toEqual(afterMixedCash);
+      const mixedCredit=await mixedPost(randomUUID(),'QA-MIXED-CREDIT-'+randomUUID(),'credit');expect(mixedCredit,JSON.stringify(mixedCredit)).toMatchObject({success:true,replay:false,committed_revision:5});expect(await payable()).toBe(beforeMixedAP+42);expect(await closing(calendar)).toEqual(mixedClose);expect(await oldDigest()).toBe(originalClose);
+      const afterMixedCredit=await mixedState();await client.query('SAVEPOINT mixed_batch_failure');try{
+       await q("CREATE FUNCTION private.qa_mixed_failure() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'QA_MIXED_RECEIPT_FAILURE'; END $f$; CREATE TRIGGER qa_mixed_failure BEFORE INSERT ON private.fiscal_fresh_purchase_receipt FOR EACH ROW EXECUTE FUNCTION private.qa_mixed_failure();");
+       await expect(mixedPost(randomUUID(),'QA-MIXED-FAIL-'+randomUUID())).rejects.toThrow(/QA_MIXED_RECEIPT_FAILURE/);
+      }finally{await client.query('ROLLBACK TO SAVEPOINT mixed_batch_failure');await client.query('RELEASE SAVEPOINT mixed_batch_failure');}
+      expect(await mixedState()).toEqual(afterMixedCredit);
     }finally{await client.query('ROLLBACK TO SAVEPOINT raw_batch_receipt_fixture');await client.query('RELEASE SAVEPOINT raw_batch_receipt_fixture');}
     const mismatch=await stateFor(calendar===(await setStart('00:00')).calendar?'23:59:59.999999':'00:00');
     expect(mismatch).not.toBe(calendar);

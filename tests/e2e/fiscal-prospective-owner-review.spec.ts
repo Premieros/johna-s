@@ -15,7 +15,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const captureRequests:unknown[]=[];
  const batchProducts=['00000000-0000-0000-0000-000000000201','00000000-0000-0000-0000-000000000202'],batchUnits=['00000000-0000-0000-0000-000000000203','00000000-0000-0000-0000-000000000204'],batchSupplier='00000000-0000-0000-0000-000000000205';
  let batchMode=false,batchReady=false;const batchAdmissions:unknown[]=[],batchWrites:unknown[]=[],batchSerials:unknown[]=[],legacyBatchWrites:unknown[]=[];
- const batchRawSecond='00000000-0000-0000-0000-000000000207',batchRawUnit='00000000-0000-0000-0000-000000000208';const rawBatchAdmissions:unknown[]=[],rawBatchWrites:unknown[]=[];
+ const batchRawSecond='00000000-0000-0000-0000-000000000207',batchRawUnit='00000000-0000-0000-0000-000000000208';const rawBatchAdmissions:unknown[]=[],rawBatchWrites:unknown[]=[],mixedAdmissions:unknown[]=[],mixedWrites:unknown[]=[];let mixedReady=false;
  const selectedReviewReads:unknown[]=[],selectedReviewSaves:unknown[]=[];let storedReviewChoices:unknown=null;
  const reviewResult={success:true,available:true,review_reference:'qa-selected-review',saved_at:'2027-01-01T05:30:00Z',period_start:'2026-01-01',through_date:'2026-12-31',source_digest:'qa-bound-digest',proposal_digest:'qa-checked-proposal',choice_count:2,category_count:3,coverage_rechecked:true,current_review_bound:true,ready:false,historically_certified:false,whole_holdings_assessed:false,committed_fence_complete:false,archive_complete:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false};
  const evidencePrepares:unknown[]=[],evidenceSaves:unknown[]=[];
@@ -47,6 +47,11 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
    const payload=route.request().postDataJSON();batchAdmissions.push(payload);
    return route.fulfill({json:batchReady?{success:true,mode:'fiscal',ready:true,business_date:'2027-02-01',items:batchProducts.map((id,i)=>({product_id:id,unit_id:batchUnits[i],unit_name:'piece'})),eligible_cash_account_id:null,eligible_cash_account_name:null}:{success:true,mode:'fiscal',ready:false,error:'FISCAL_FRESH_PRODUCT_BATCH_NOT_READY'}});
   }
+  if(path.endsWith('/rpc/get_fiscal_mixed_purchase_batch_admission')){
+   mixedAdmissions.push(route.request().postDataJSON());
+   return route.fulfill({json:mixedReady?{success:true,mode:'fiscal',ready:true,business_date:'2027-02-01',items:[{product_id:batchProducts[0],unit_id:batchUnits[0],unit_name:'piece'},{raw_material_id:rawId,unit_id:batchRawUnit,unit_name:'g'}],eligible_cash_account_id:null,eligible_cash_account_name:null}:{success:true,mode:'fiscal',ready:false,error:'FISCAL_FRESH_MIXED_BATCH_NOT_READY'}});
+  }
+  if(path.endsWith('/rpc/process_fiscal_mixed_purchase_batch')){mixedWrites.push(route.request().postDataJSON());return route.fulfill({json:{success:true,purchase_id:'00000000-0000-0000-0000-000000000210'}});}
   if(path.endsWith('/rpc/get_fiscal_raw_purchase_batch_admission')){
    const payload=route.request().postDataJSON();rawBatchAdmissions.push(payload);
    return route.fulfill({json:{success:true,mode:'fiscal',ready:true,business_date:'2027-02-01',items:[rawId,batchRawSecond].map(id=>({raw_material_id:id,unit_id:batchRawUnit,unit_name:'g'})),eligible_cash_account_id:null,eligible_cash_account_name:null}});
@@ -446,5 +451,27 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  expect(rawBatchAdmissions).toHaveLength(1);expect(batchSerials).toHaveLength(2);
  expect(rawBatchWrites[0]).toMatchObject({p_branch_id:branch,p_business_date:'2027-02-01',p_supplier_id:batchSupplier,p_warehouse_id:warehouseId,p_treasury_id:null,p_invoice_number:'QA-BATCH-102',p_payment_method:'credit',
  p_items:[{raw_material_id:rawId,unit_id:batchRawUnit,quantity:2,unit_cost:10},{raw_material_id:batchRawSecond,unit_id:batchRawUnit,quantity:3,unit_cost:8}]});
+ expect(legacyBatchWrites).toEqual([]);
+ await expect(page.getByRole('dialog')).toHaveCount(0);
+ await page.getByRole('button',{name:'Add',exact:true}).click();
+ await page.getByLabel('Product 1',{exact:true}).selectOption(batchProducts[0]);
+ await page.getByLabel('Quantity 1',{exact:true}).fill('2');
+ await page.getByLabel('Cost 1',{exact:true}).fill('6');
+ await page.getByRole('dialog').getByRole('button',{name:'Add',exact:true}).click();
+ await page.getByLabel('Line type 2',{exact:true}).selectOption('raw');
+ await page.getByLabel('Raw material 2',{exact:true}).selectOption(rawId);
+ await page.getByLabel('Quantity 2',{exact:true}).fill('3');
+ await page.getByLabel('Cost 2',{exact:true}).fill('10');
+ await page.getByLabel(/Payment Method/i).selectOption('credit');
+ await page.getByRole('button',{name:'Save',exact:true}).click();
+ await expect.poll(()=>mixedAdmissions.length).toBe(1);
+ await expect(page.getByText('The new period requires a purchase with supported source and units. This operation is not available without verification.')).toBeVisible();
+ expect(batchSerials).toHaveLength(2);expect(mixedWrites).toEqual([]);
+ mixedReady=true;
+ await page.getByRole('button',{name:'Save',exact:true}).click();
+ await expect.poll(()=>mixedWrites.length).toBe(1);
+ expect(mixedAdmissions).toHaveLength(2);expect(batchSerials).toHaveLength(3);
+ expect(mixedWrites[0]).toMatchObject({p_branch_id:branch,p_business_date:'2027-02-01',p_supplier_id:batchSupplier,p_warehouse_id:warehouseId,p_treasury_id:null,p_invoice_number:'QA-BATCH-103',p_payment_method:'credit',
+ p_items:[{product_id:batchProducts[0],unit_id:batchUnits[0],quantity:2,unit_cost:6},{raw_material_id:rawId,unit_id:batchRawUnit,quantity:3,unit_cost:10}]});
  expect(legacyBatchWrites).toEqual([]);
 });

@@ -426,9 +426,12 @@ export function PurchasesPage() {
       &&new Set(validItems.map(l=>l.product_id)).size===validItems.length;
     const rawBatchCandidate=validItems.length>1&&validItems.length<=50&&validItems.every(l=>l.line_type==='raw')
       &&new Set(validItems.map(l=>l.raw_material_id)).size===validItems.length;
+    const mixedProducts=validItems.filter(l=>l.line_type==='product').map(l=>l.product_id),mixedRaw=validItems.filter(l=>l.line_type==='raw').map(l=>l.raw_material_id);
+    const mixedBatchCandidate=validItems.length<=50&&mixedProducts.length>0&&mixedRaw.length>0&&mixedProducts.length+mixedRaw.length===validItems.length&&new Set(mixedProducts).size===mixedProducts.length&&new Set(mixedRaw).size===mixedRaw.length;
     const {data:admission,error:admissionError}=batchCandidate
       ? await api.trade.getFiscalProductPurchaseBatchAdmission({p_branch_id:form.branch_id,p_product_ids:validItems.map(l=>l.product_id),p_payment_method:form.payment_method})
       : rawBatchCandidate ? await api.trade.getFiscalRawPurchaseBatchAdmission({p_branch_id:form.branch_id,p_raw_material_ids:validItems.map(l=>l.raw_material_id),p_payment_method:form.payment_method})
+      : mixedBatchCandidate ? await api.trade.getFiscalMixedPurchaseBatchAdmission({p_branch_id:form.branch_id,p_product_ids:mixedProducts,p_raw_material_ids:mixedRaw,p_payment_method:form.payment_method})
       : await api.trade.getFiscalPurchaseAdmissionState({p_branch_id:form.branch_id,p_item_type:itemType,p_item_id:itemId,p_payment_method:form.payment_method});
     if(admissionError||!admission?.success||!admission.mode){
       show(lang==='ar'?'تعذر التأكد من الفترة المالية قبل حفظ المشتريات':'Could not verify the financial period before saving the purchase','error');return;
@@ -436,6 +439,7 @@ export function PurchasesPage() {
     let fiscalPayload:Omit<Parameters<typeof api.trade.processFiscalPurchase>[0],'p_operation_id'|'p_invoice_number'>|null=null;
     let fiscalBatchPayload:Omit<Parameters<typeof api.trade.processFiscalProductPurchaseBatch>[0],'p_operation_id'|'p_invoice_number'>|null=null;
     let fiscalRawBatchPayload:Omit<Parameters<typeof api.trade.processFiscalRawPurchaseBatch>[0],'p_operation_id'|'p_invoice_number'>|null=null;
+    let fiscalMixedBatchPayload:Omit<Parameters<typeof api.trade.processFiscalMixedPurchaseBatch>[0],'p_operation_id'|'p_invoice_number'>|null=null;
     let storageKey='',payloadKey='';
     let pending:{key:string;operationId:string;invoiceNumber:string}|null=null;
     if(admission.mode==='fiscal'){
@@ -483,9 +487,24 @@ export function PurchasesPage() {
         items.sort((a,b)=>a.raw_material_id.localeCompare(b.raw_material_id));
         fiscalRawBatchPayload={p_branch_id:form.branch_id,p_business_date:admission.business_date,p_supplier_id:form.supplier_id,p_warehouse_id:form.warehouse_id,
           p_treasury_id:treasuryId,p_items:items,p_payment_method:payment};
+      }else if(mixedBatchCandidate){
+        const approvedItems='items' in admission&&Array.isArray(admission.items)?admission.items:[];
+        if(approvedItems.length!==validItems.length){show(lang==='ar'?'تعذر التأكد من وحدات كل بنود الفاتورة':'Could not verify every invoice line unit','error');return;}
+        const items:Parameters<typeof api.trade.processFiscalMixedPurchaseBatch>[0]['p_items']=[];
+        for(const line of validItems){
+          const matching=approvedItems.filter(row=>line.line_type==='product'?'product_id' in row&&row.product_id===line.product_id:'raw_material_id' in row&&row.raw_material_id===line.raw_material_id);
+          const approved=matching.length===1?matching[0]:null;
+          const basis=approved?.unit_id&&approved.unit_name?fiscalPurchaseBasis(line,approved.unit_name):null;
+          if(!approved||!basis){show(lang==='ar'?'وحدة أو مبلغ بند لا يطابق الوحدة المعتمدة دون تقريب.':'An invoice line unit or amount cannot match its approved unit without rounding.','error');return;}
+          const values={unit_id:approved.unit_id,quantity:basis.quantity,unit_cost:basis.unit_cost};
+          items.push(line.line_type==='product'?{product_id:line.product_id,...values}:{raw_material_id:line.raw_material_id,...values});
+        }
+        const key=(row:typeof items[number])=>'product_id' in row?'product:'+row.product_id:'raw:'+row.raw_material_id;
+        items.sort((a,b)=>key(a).localeCompare(key(b)));
+        fiscalMixedBatchPayload={p_branch_id:form.branch_id,p_business_date:admission.business_date,p_supplier_id:form.supplier_id,p_warehouse_id:form.warehouse_id,p_treasury_id:treasuryId,p_items:items,p_payment_method:payment};
       }else{
         if(!single||!itemId||!itemType||!('item_id' in admission)||admission.item_id!==itemId||admission.item_type!==itemType||!admission.unit_name){
-          show(lang==='ar'?'الفترة الجديدة تحتاج مسار مشتريات مثبت. الفاتورة المختلطة أو المكررة غير متاحة حاليًا.':'The new period requires a verified purchase path. Mixed or duplicate product lines are not available yet.','error');return;
+          show(lang==='ar'?'الفترة الجديدة تحتاج مسار مشتريات مثبت. الفاتورة ذات البنود غير المعتمدة أو المكررة غير متاحة حاليًا.':'The new period requires a verified purchase path. Unverified or duplicate invoice lines are not available yet.','error');return;
         }
         const basis=fiscalPurchaseBasis(single,admission.unit_name);
         if(!basis||(itemType==='product'&&!admission.unit_id)){
@@ -496,7 +515,7 @@ export function PurchasesPage() {
           p_unit_id:itemType==='product'?admission.unit_id!:null,p_quantity:basis.quantity,p_unit_cost:basis.unit_cost,p_payment_method:payment};
       }
       storageKey='fiscal-purchase-pending:'+user?.id+':'+form.branch_id;
-      payloadKey=JSON.stringify(fiscalPayload??fiscalBatchPayload??fiscalRawBatchPayload);
+      payloadKey=JSON.stringify(fiscalPayload??fiscalBatchPayload??fiscalRawBatchPayload??fiscalMixedBatchPayload);
       try{
         const stored=sessionStorage.getItem(storageKey);
         if(stored){pending=JSON.parse(stored) as {key:string;operationId:string;invoiceNumber:string};
@@ -517,15 +536,17 @@ export function PurchasesPage() {
         return;
       }
       invoiceNumber=(serialRes as {number?:string}).number||'';
-      if(!invoiceNumber&&(fiscalPayload||fiscalBatchPayload||fiscalRawBatchPayload)){show(lang==='ar'?'رقم الفاتورة غير متاح':'Invoice number unavailable','error');return;}
+      if(!invoiceNumber&&(fiscalPayload||fiscalBatchPayload||fiscalRawBatchPayload||fiscalMixedBatchPayload)){show(lang==='ar'?'رقم الفاتورة غير متاح':'Invoice number unavailable','error');return;}
       if(!invoiceNumber)invoiceNumber=generateInvoiceNumber('PUR');
     }
-    if((fiscalPayload||fiscalBatchPayload||fiscalRawBatchPayload)&&!pending){
+    if((fiscalPayload||fiscalBatchPayload||fiscalRawBatchPayload||fiscalMixedBatchPayload)&&!pending){
       pending={key:payloadKey,operationId:crypto.randomUUID(),invoiceNumber};
       try{sessionStorage.setItem(storageKey,JSON.stringify(pending));}
       catch{show(lang==='ar'?'لا يمكن حفظ معرّف العملية بأمان':'Could not preserve the purchase operation safely','error');return;}
     }
-    const { data, error } = fiscalRawBatchPayload&&pending
+    const { data, error } = fiscalMixedBatchPayload&&pending
+     ? await api.trade.processFiscalMixedPurchaseBatch({...fiscalMixedBatchPayload,p_operation_id:pending.operationId,p_invoice_number:pending.invoiceNumber})
+     : fiscalRawBatchPayload&&pending
      ? await api.trade.processFiscalRawPurchaseBatch({...fiscalRawBatchPayload,p_operation_id:pending.operationId,p_invoice_number:pending.invoiceNumber})
      : fiscalBatchPayload&&pending
      ? await api.trade.processFiscalProductPurchaseBatch({...fiscalBatchPayload,p_operation_id:pending.operationId,p_invoice_number:pending.invoiceNumber})
@@ -555,7 +576,7 @@ export function PurchasesPage() {
     }
     const result = data as RpcResult | null;
     if (!result?.success) {
-      if((fiscalPayload||fiscalBatchPayload||fiscalRawBatchPayload)&&result?.success===false&&typeof result.error==='string'&&result.error!=='FISCAL_PURCHASE_OPERATION_CONFLICT'){try{sessionStorage.removeItem(storageKey);}catch{/* retain exact retry if storage fails */}}
+      if((fiscalPayload||fiscalBatchPayload||fiscalRawBatchPayload||fiscalMixedBatchPayload)&&result?.success===false&&typeof result.error==='string'&&result.error!=='FISCAL_PURCHASE_OPERATION_CONFLICT'){try{sessionStorage.removeItem(storageKey);}catch{/* retain exact retry if storage fails */}}
       const handled = interceptDbError(result?.detail || result?.error, 'purchase_create', 'تسجيل مشتريات', 'Create Purchase Invoice', { form, lineItems });
       if (!handled) {
         show(result?.detail || result?.error || t('error'), 'error');
@@ -563,8 +584,8 @@ export function PurchasesPage() {
       return;
     }
 
-    if((fiscalPayload||fiscalBatchPayload||fiscalRawBatchPayload)&&!result.purchase_id){show(lang==='ar'?'لم تتأكد نتيجة الحفظ. أعد نفس المحاولة.':'The purchase result was not verified. Retry the same intent.','error');return;}
-    if(fiscalPayload||fiscalBatchPayload||fiscalRawBatchPayload){try{sessionStorage.removeItem(storageKey);}catch{/* committed operation remains replay-safe */}setFiscalFunding(null);}
+    if((fiscalPayload||fiscalBatchPayload||fiscalRawBatchPayload||fiscalMixedBatchPayload)&&!result.purchase_id){show(lang==='ar'?'لم تتأكد نتيجة الحفظ. أعد نفس المحاولة.':'The purchase result was not verified. Retry the same intent.','error');return;}
+    if(fiscalPayload||fiscalBatchPayload||fiscalRawBatchPayload||fiscalMixedBatchPayload){try{sessionStorage.removeItem(storageKey);}catch{/* committed operation remains replay-safe */}setFiscalFunding(null);}
     await refreshRawPrices();
     await logAudit('create', 'purchases', result.purchase_id || '', { invoice: invoiceNumber, total: totalValue });
     show(t('saveSuccess'), 'success');
