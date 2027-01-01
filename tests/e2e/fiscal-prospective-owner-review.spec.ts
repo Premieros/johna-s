@@ -68,6 +68,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await expect(scope).toContainText('100.55');
  await expect(scope.getByRole('button',{name:/Confirm close \(unavailable\)|اعتماد الإغلاق \(غير متاح\)/})).toBeDisabled();
  const bound=scope.getByTestId('bound-owner-opening-review');
+ await expect(bound).toHaveCount(1);
  await bound.getByRole('button',{name:'Review opening plan'}).click();
  await expect(bound).toContainText('Selected sources bound; complete holdings not verified.');
  await expect(scope.getByTestId('prospective-opening-draft')).toHaveCount(0);
