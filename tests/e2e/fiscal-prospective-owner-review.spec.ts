@@ -213,6 +213,9 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await expect(ledger).toContainText('not certified');
  expect(archiveReads).toHaveLength(1);
  await page.evaluate(()=>{window.location.hash='/reports?section=financial&view=inventory_movement&from=2027-01-01&to=2027-01-01';});
+ const reportFilters=page.getByRole('button',{name:'Filters',exact:true});
+ await expect(reportFilters).toBeVisible();
+ if(await reportFilters.getAttribute('aria-expanded')!=='true') await reportFilters.click();
  await page.getByLabel('Item type',{exact:true}).selectOption('raw_material');
  await expect(page.getByLabel('Item',{exact:true})).toHaveValue(rawId);
  await page.getByLabel('Warehouse',{exact:true}).selectOption(warehouseId);
