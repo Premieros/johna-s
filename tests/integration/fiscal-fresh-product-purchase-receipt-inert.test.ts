@@ -275,20 +275,26 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive fini
       expect(await batch(bk,bn,'cash',[{...items[0],unit_id:otherUnitId},items[1]])).toMatchObject({success:false,error:'FISCAL_PRODUCT_BASE_UNIT_UNVERIFIED'});
       expect(await batch(bk,bn,'cash',items,manageUserId,bankId)).toMatchObject({success:false,error:'FISCAL_CASH_FUNDING_SOURCE_UNVERIFIED'});
       expect(await snapshot()).toEqual(unchanged);
-      const firstBefore=await productQty(),beforeAP=await payable();
+      const firstBefore=await productQty(),beforeAP=await payable(),beforeBatchClosing=await closing(calendar);
       const posted=await batch(bk,bn);
       expect(posted,JSON.stringify(posted)).toMatchObject({success:true,replay:false,committed_revision:3});
       expect(posted.batch_ids).toHaveLength(2);expect(posted.ledger_ids).toHaveLength(2);expect(posted.stock_transaction_ids).toHaveLength(2);
       expect(await productQty()).toBe(firstBefore+2);
       expect(Number((await q<{n:string}>("SELECT COALESCE(sum(quantity),0)::text n FROM public.inventory WHERE product_id=$1 AND branch_id=$2 AND warehouse_id=$3",[secondProduct,branchId,warehouseId]))[0].n)).toBe(3);
       expect(await payable()).toBe(beforeAP);
+      const afterBatchClosing=await closing(calendar);expect(afterBatchClosing.cash_purchases-beforeBatchClosing.cash_purchases).toBe(41);
+      expect(afterBatchClosing.cash_after_outflows-beforeBatchClosing.cash_after_outflows).toBe(-41);
+      expect(afterBatchClosing.cash_purchase_details.filter(x=>x.purchase_id===posted.purchase_id)).toMatchObject([{purchase_id:posted.purchase_id,cash_outflow:41}]);
+      const selectedCashLot=(await q<{id:string}>("SELECT id FROM public.inventory_batches WHERE source_type='purchase' AND source_id=$1 AND product_id=$2",[posted.purchase_id,secondProduct]))[0].id;
+      const cashProof=(await q<{r:R}>("SELECT private.fiscal_selected_product_batch_source($1,$2,$3,clock_timestamp(),$4) r",[branchId,posted.purchase_id,selectedCashLot,calendar]))[0].r;
+      expect(cashProof,JSON.stringify(cashProof)).toMatchObject({success:true,operation_id:bk,invoice_total:41,item_count:2,payment_method:'cash',funding_account:cashAccountId,physical_count_verified:false});
       const document=(await q<{n:number;total:string}>("SELECT count(*)::int n,sum(total)::numeric total FROM public.purchase_items WHERE purchase_id=$1",[posted.purchase_id]))[0];expect(document.n).toBe(2);expect(Number(document.total)).toBe(41);
       const postedState=await snapshot();expect(await batch(bk,bn,'cash',[...items].reverse())).toEqual({...posted,replay:true});
       expect(await batch(bk,bn,'cash',[{...items[0],quantity:4},items[1]])).toMatchObject({success:false,error:'FISCAL_PURCHASE_OPERATION_CONFLICT'});
       expect(await snapshot()).toEqual(postedState);
       const creditBatch=await batch(randomUUID(),'QA-BATCH-CREDIT-'+randomUUID(),'credit');
       expect(creditBatch,JSON.stringify(creditBatch)).toMatchObject({success:true,replay:false,committed_revision:4});
-      expect(await payable()).toBe(beforeAP+41);expect(await oldDigest()).toEqual(originalClose);
+      expect(await payable()).toBe(beforeAP+41);expect(await closing(calendar)).toEqual(afterBatchClosing);expect(await oldDigest()).toEqual(originalClose);
       const afterBatch=await snapshot();
       await client.query('SAVEPOINT batch_failure');try{
         await q("CREATE FUNCTION private.qa_batch_receipt_failure() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'QA_BATCH_RECEIPT_FAILURE'; END $f$; CREATE TRIGGER qa_batch_receipt_failure BEFORE INSERT ON private.fiscal_fresh_purchase_receipt FOR EACH ROW EXECUTE FUNCTION private.qa_batch_receipt_failure();");

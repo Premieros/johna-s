@@ -19,6 +19,7 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
  const database='qa_selected_inventory_manifest_'+randomUUID().replace(/-/g,'');
  let created=false,org='',otherOrg='';
  const product=randomUUID(),unit=randomUUID(),stockProduct=randomUUID(),rawStock=randomUUID(),rawMeasure=randomUUID(),supplierCustomer=randomUUID();
+ const batchProductA=randomUUID(),batchProductB=randomUUID();let batchUnitA='',batchUnitB='',batchLotA='',batchLotB='',batchPurchase='',batchOperation='';
  let productPurchase='',rawPurchase='',productLot='',rawLot='';
  const items=JSON.stringify([{product_id:product,unit_name:'piece',quantity:1,unit_price:20,discount_amount:0,bonus_quantity:0,total:20}]);
  async function actor(db:pg.Client,id:string,sql:string,args:unknown[]=[]):Promise<Result>{
@@ -73,6 +74,12 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   await observer.query("INSERT INTO public.suppliers(id,name,branch_id) VALUES($1,'QA inventory supplier',$2)",[supplierCustomer,ids.branchA]);
   await observer.query("INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active) VALUES($1,'QA directly purchased product',$2,7,12,true)",[stockProduct,ids.branchA]);
   await observer.query("INSERT INTO public.product_units(product_id,unit_name,conversion_factor,sale_price,cost_price,is_base) SELECT $1,'piece',1,12,7,true WHERE NOT EXISTS(SELECT 1 FROM public.product_units WHERE product_id=$1 AND is_base)",[stockProduct]);
+  for(const id of [batchProductA,batchProductB]){
+   await observer.query("INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active,product_type) VALUES($1,'QA batch selected product',$2,0,12,true,'ready')",[id,ids.branchA]);
+   await observer.query("INSERT INTO public.product_units(product_id,unit_name,conversion_factor,sale_price,cost_price,is_base) SELECT $1,'piece',1,12,7,true WHERE NOT EXISTS(SELECT 1 FROM public.product_units WHERE product_id=$1 AND is_base)",[id]);
+  }
+  batchUnitA=(await observer.query<{id:string}>("SELECT id FROM public.product_units WHERE product_id=$1 AND is_base",[batchProductA])).rows[0].id;
+  batchUnitB=(await observer.query<{id:string}>("SELECT id FROM public.product_units WHERE product_id=$1 AND is_base",[batchProductB])).rows[0].id;
   await observer.query("INSERT INTO public.units(id,code,name,symbol,is_active) VALUES($1,$2,'Gram','جم',true)",[rawMeasure,'QA-G-'+rawMeasure]);
   await observer.query("INSERT INTO public.raw_materials(id,code,name,unit_id,min_stock,default_cost,is_active,branch_id) VALUES($1,$2,'QA directly purchased raw',$3,0,0,true,$4)",[rawStock,'QA-RAW-'+rawStock,rawMeasure,ids.branchA]);
   if(engine==='approved')await activateApprovedRawFixture(observer,ids.branchA,ids.whA,rawStock);
@@ -98,6 +105,21 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   if(control){if(created)await control.query('DROP DATABASE "'+database+'" WITH (FORCE)');await control.end();}
  },30000);
  it('materializes selected original native product/raw purchase lots after actual final cutoff, no physical count',async()=>{
+  // Actual bounded batch executor creates the immutable purchase evidence
+  // before the later configured nominal cutoff. The isolated stage is enabled
+  // only in this disposable DB; no receipt or historical seal is created.
+  await observer.query("UPDATE public.branch_settings SET business_day_mode='fixed_time',business_day_start='00:00',business_day_end='23:59:59' WHERE branch_id=$1",[ids.branchA]);
+  const batchDay=(await observer.query<{d:string}>("SELECT private.current_fixed_business_date($1,statement_timestamp())::text d",[ids.branchA])).rows[0].d;
+  await observer.query("INSERT INTO public.business_day_state(branch_id,business_date,started_at) VALUES($1,$2,$2::date::timestamp AT TIME ZONE 'Africa/Cairo') ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at",[ids.branchA,batchDay]);
+  await observer.query('INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start,evidence_revision) VALUES($1,$2,$3,0),($4,$5,$3,0)',[ids.branchA,org,batchDay,ids.branchB,otherOrg]);
+  for(const fn of ['fiscal_stage_ready','fiscal_fresh_product_batch_ready'])await observer.query('CREATE OR REPLACE FUNCTION private.'+fn+'(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$');
+  batchOperation=randomUUID();
+  await a.query('BEGIN');const batchPosted=await actor(a,ids.users.super_admin,"SELECT private.fiscal_execute_fresh_product_batch($1,$2,$3,$4,$5,NULL,$6,$7::jsonb,'credit') r",
+   [batchOperation,ids.branchA,batchDay,supplierCustomer,ids.whA,'QA-SELECTED-BATCH-'+randomUUID(),JSON.stringify([{product_id:batchProductA,unit_id:batchUnitA,quantity:2,unit_cost:6},{product_id:batchProductB,unit_id:batchUnitB,quantity:3,unit_cost:8}])]);
+  expect(batchPosted,JSON.stringify(batchPosted)).toMatchObject({success:true,replay:false,committed_revision:1});batchPurchase=batchPosted.purchase_id!;await a.query('COMMIT');
+  batchLotA=(await observer.query<{id:string}>("SELECT id FROM public.inventory_batches WHERE source_type='purchase' AND source_id=$1 AND product_id=$2",[batchPurchase,batchProductA])).rows[0].id;
+  batchLotB=(await observer.query<{id:string}>("SELECT id FROM public.inventory_batches WHERE source_type='purchase' AND source_id=$1 AND product_id=$2",[batchPurchase,batchProductB])).rows[0].id;
+  expect(await rev()).toBe(1);
   // Configured actual nominal start after seed records, then a real cutoff.
   const times=(await observer.query<{start:Date;cutoff:Date}>("SELECT date_trunc('second',statement_timestamp()+interval '2 seconds') start,date_trunc('second',statement_timestamp()+interval '18 seconds') cutoff")).rows[0];
   await observer.query("UPDATE public.branch_settings SET business_day_mode='fixed_time',business_day_start=($2::timestamptz AT TIME ZONE 'Africa/Cairo')::time,business_day_end=($3::timestamptz AT TIME ZONE 'Africa/Cairo')::time WHERE branch_id=$1",[ids.branchA,times.start,times.cutoff]);
@@ -105,7 +127,7 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   const day=(await observer.query<{d:string}>('SELECT private.current_fixed_business_date($1,now())::text d',[ids.branchA])).rows[0].d;
   const next=(await observer.query<{d:string}>('SELECT ($1::date+1)::text d',[day])).rows[0].d;
   await observer.query('INSERT INTO public.business_day_state(branch_id,business_date,started_at) VALUES($1,$2,$3) ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at',[ids.branchA,day,times.start]);
-  await observer.query('INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start,evidence_revision) VALUES($1,$2,$3,0),($4,$5,$3,0)',[ids.branchA,org,day,ids.branchB,otherOrg]);
+  expect(day).toBe(batchDay);expect(await rev()).toBe(1);
   expect((await observer.query<{d:string|null}>('SELECT private.fiscal_stage_current_fixed_date($1,$2)::text d',[org,ids.branchA])).rows[0].d).toBe(day);
   for(const fn of ['fiscal_stage_ready','fiscal_shift_open_stage_ready','fiscal_sale_stage_ready','fiscal_shift_close_stage_ready','fiscal_manual_day_close_ready','fiscal_refund_stage_ready']){
    await observer.query('CREATE OR REPLACE FUNCTION private.'+fn+'(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$');
@@ -121,12 +143,12 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   await a.query('BEGIN');const sold=await sale(a,shift);expect(sold,JSON.stringify(sold)).toMatchObject({success:true});await a.query('COMMIT');
   const oldSale=sold.sale_id!;
   await a.query('BEGIN');expect(await operation(a,ids.users.cashier,"SELECT public.close_shift($1,22,'QA prospective counted close') r",[shift])).toMatchObject({success:true,expected:20,actual:22,difference:2});await a.query('COMMIT');
-  expect(await rev()).toBe(3);expect(await qty()).toBe(9);
-  const pin=async(db:pg.Client)=>actor(db,ids.users.owner,'SELECT private.fiscal_materialize_prospective_final_day_pin($1,$2,$3) r',[org,cap,{[ids.branchA]:4}]);
+  expect(await rev()).toBe(4);expect(await qty()).toBe(9);
+  const pin=async(db:pg.Client)=>actor(db,ids.users.owner,'SELECT private.fiscal_materialize_prospective_final_day_pin($1,$2,$3) r',[org,cap,{[ids.branchA]:5}]);
   await observer.query('SELECT pg_sleep(GREATEST(0,extract(epoch FROM ($1::timestamptz-clock_timestamp()))+0.15)::float8)',[times.cutoff]);
   await a.query('BEGIN');const close=await operation(a,ids.users.super_admin,'SELECT public.day_close($1,$2::date) r',[ids.branchA,day]);expect(close,JSON.stringify(close)).toMatchObject({success:true,already_closed:false});await a.query('COMMIT');
-  expect(await rev()).toBe(4);expect((await observer.query('SELECT business_date::text d FROM public.business_day_state WHERE branch_id=$1',[ids.branchA])).rows[0].d).toBe(next);
-  const materialize=async(db:pg.Client,productLots=[productLot],rawLots=[rawLot],who=ids.users.owner,revision=4)=>
+  expect(await rev()).toBe(5);expect((await observer.query('SELECT business_date::text d FROM public.business_day_state WHERE branch_id=$1',[ids.branchA])).rows[0].d).toBe(next);
+  const materialize=async(db:pg.Client,productLots=[productLot],rawLots=[rawLot],who=ids.users.owner,revision=5)=>
    actor(db,who,'SELECT private.fiscal_materialize_selected_inventory_holding_manifest($1,$2,$3,$4,$5,$6) r',[org,cap,ids.branchA,{[ids.branchA]:revision},productLots,rawLots]);
   const count=async()=> (await observer.query<{n:number}>('SELECT count(*)::int n FROM private.fiscal_selected_inventory_holding_manifest WHERE capture_id=$1',[cap])).rows[0].n;
   await a.query('BEGIN');expect(await materialize(a)).toMatchObject({success:false,error:'FISCAL_SELECTED_INVENTORY_FINAL_PIN_REQUIRED'});await a.query('ROLLBACK');
@@ -143,7 +165,7 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
    (SELECT md5(jsonb_agg(to_jsonb(b) ORDER BY source_kind,source_id)::text) FROM private.raw_approved_price_read_model b WHERE branch_id=$3) approved_prices`,[close.daily_close_id,oldSale,ids.branchA])).rows;
   const originals=await state();
   const preview=async(digest:string|null=null,choices:unknown={},who=ids.users.owner)=>actor(a,who,
-   'SELECT private.fiscal_preview_bound_opening_plan($1,$2,$3,$4,$5) r',[org,cap,{[ids.branchA]:4},digest,choices]);
+   'SELECT private.fiscal_preview_bound_opening_plan($1,$2,$3,$4,$5) r',[org,cap,{[ids.branchA]:5},digest,choices]);
   await a.query('BEGIN');const beforeReview=await preview();expect(beforeReview).toMatchObject({success:true,ready:false,owner_confirmation_available:false,whole_holdings_assessed:false});await a.query('ROLLBACK');
   expect(beforeReview.source_digest).toBeTruthy();
   const proof=async(purchase:string,lot:string,kind:'product'|'raw')=>
@@ -157,7 +179,7 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   const price=(await observer.query('SELECT source_kind,source_id,md5(to_jsonb(p)::text) source_digest FROM private.raw_approved_price_read_model p WHERE source_kind=\'inventory_ledger\' AND source_id=$1',[String(rawProof.ledger_id)])).rows[0];
   expect(price).toBeTruthy();
   await a.query('BEGIN');expect(await materialize(a,[productLot],[rawLot],ids.users.super_admin)).toMatchObject({success:false,error:'FISCAL_SELECTED_INVENTORY_OWNER_REQUIRED'});await a.query('ROLLBACK');
-  await a.query('BEGIN');expect(await materialize(a,[productLot],[rawLot],ids.users.owner,3)).toMatchObject({success:false,error:'FISCAL_SELECTED_INVENTORY_STALE'});await a.query('ROLLBACK');
+  await a.query('BEGIN');expect(await materialize(a,[productLot],[rawLot],ids.users.owner,4)).toMatchObject({success:false,error:'FISCAL_SELECTED_INVENTORY_STALE'});await a.query('ROLLBACK');
   await a.query('BEGIN');expect(await materialize(a,[productLot],[randomUUID()])).toMatchObject({success:false,error:'FISCAL_SELECTED_RAW_LOT_SOURCE_UNKNOWN'});await a.query('ROLLBACK');
   await a.query('BEGIN');await a.query('UPDATE public.inventory_batches SET quantity=quantity-1 WHERE id=$1',[productLot]);expect(await materialize(a)).toMatchObject({success:false,error:'FISCAL_SELECTED_INVENTORY_QUANTITY_OR_COST_UNKNOWN'});await a.query('ROLLBACK');
   await a.query('BEGIN');await a.query("UPDATE private.raw_approved_price_read_model SET unit_cost=11 WHERE source_kind='inventory_ledger' AND source_id=$1",[String(rawProof.ledger_id)]);
@@ -175,9 +197,17 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   await a.query('BEGIN');expect(await materialize(a)).toEqual(tentative);await a.query('COMMIT');expect(await count()).toBe(2);
   await a.query('BEGIN');expect(await materialize(a)).toMatchObject({success:true,new_sources:0});await a.query('COMMIT');expect(await count()).toBe(2);
   await a.query('BEGIN');await expect(a.query("UPDATE private.fiscal_selected_inventory_holding_manifest SET source_manifest='{}' WHERE capture_id=$1",[cap])).rejects.toThrow();await a.query('ROLLBACK');
+  await a.query('BEGIN');await a.query("UPDATE public.inventory_ledger SET unit_cost=unit_cost+1 WHERE reference_type='purchase' AND reference_id=$1 AND product_id=$2",[batchPurchase,batchProductB]);
+  expect(await materialize(a,[batchLotA],[])).toMatchObject({success:false,error:'FISCAL_SELECTED_BATCH_STOCK_UNKNOWN'});await a.query('ROLLBACK');
+  expect(await state()).toEqual(originals);
+  await a.query('BEGIN');const batchManifest=await materialize(a,[batchLotA,batchLotB],[]);
+  expect(batchManifest,JSON.stringify(batchManifest)).toMatchObject({success:true,ready:false,selected_only:true,new_sources:2,whole_holdings_assessed:false,receipt_created:false,sources:expect.arrayContaining([
+   expect.objectContaining({kind:'product',lot_id:batchLotA,item_id:batchProductA,recorded_selected_quantity:2,recorded_selected_value:12,physical_count_verified:false,batch_purchase_receipt:expect.objectContaining({success:true,operation_id:batchOperation,invoice_total:36,item_count:2,payment_method:'credit',recorded_purchase_proof_only:true,physical_count_verified:false})}),
+   expect.objectContaining({kind:'product',lot_id:batchLotB,item_id:batchProductB,recorded_selected_quantity:3,recorded_selected_value:24,physical_count_verified:false,batch_purchase_receipt:expect.objectContaining({operation_id:batchOperation,invoice_total:36})})
+  ])});await a.query('COMMIT');expect(await count()).toBe(4);expect(await state()).toEqual(originals);
   await a.query('BEGIN');
   const obligation=await actor(a,ids.users.owner,'SELECT private.fiscal_materialize_selected_obligation_manifest($1,$2,$3,$4,$5,$6) r',
-    [org,cap,ids.branchA,{[ids.branchA]:4},[],[productPurchase,rawPurchase]]);
+    [org,cap,ids.branchA,{[ids.branchA]:5},[],[productPurchase,rawPurchase]]);
   expect(obligation,JSON.stringify(obligation)).toMatchObject({success:true,new_sources:2,selected_only:true});
   await a.query('COMMIT');
   await a.query('BEGIN');
@@ -185,7 +215,7 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   const review=await preview();expect(review,JSON.stringify(review)).toMatchObject({success:true,ready:false,owner_confirmation_available:false,
    whole_holdings_assessed:false,physical_cash_verified:false,bank_settlement_verified:false,card_merchant_verified:false,all_obligations_assessed:false,
    source_packet:{[ids.branchA]:{daily_close_id:close.daily_close_id,daily_close_digest:originals[0].closed,
-    selected_inventory:[{kind:'product',lot_id:productLot},{kind:'raw',lot_id:rawLot}],selected_obligations:expect.arrayContaining([
+    selected_inventory:expect.arrayContaining([expect.objectContaining({kind:'product',lot_id:productLot}),expect.objectContaining({kind:'raw',lot_id:rawLot}),expect.objectContaining({kind:'product',lot_id:batchLotA}),expect.objectContaining({kind:'product',lot_id:batchLotB})]),selected_obligations:expect.arrayContaining([
      {kind:'supplier_credit',source_id:productPurchase,digest:expect.any(String),evidence:expect.objectContaining({known_selected_due:21})},
      {kind:'supplier_credit',source_id:rawPurchase,digest:expect.any(String),evidence:expect.objectContaining({known_selected_due:20})}])}},
    proposals:{[ids.branchA]:{stock:{historical_amount:null,known_evidence_protected:true,whole_category_assessed:false,applied:false},supplier_payable:{known_evidence_protected:true},bank:{historical_amount:null,known_evidence_protected:false}}}});
@@ -243,7 +273,7 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   expect(await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_opening($1,$2,$3,$4) r',[ids.branchA,day,review.source_digest,choices])).toEqual({success:false,error:'FISCAL_OWNER_REQUIRED'});
   await a.query('ROLLBACK');
   expect((await observer.query("SELECT has_function_privilege('anon','public.preview_fiscal_owner_opening(uuid,date,text,jsonb)','EXECUTE') AS anon,has_function_privilege('authenticated','public.preview_fiscal_owner_opening(uuid,date,text,jsonb)','EXECUTE') AS authenticated")).rows[0]).toEqual({anon:false,authenticated:true});
-  expect(await state()).toEqual(originals);expect(await qty()).toBe(9);expect(await rev()).toBe(4);expect(await receipts()).toBe(0);
+  expect(await state()).toEqual(originals);expect(await qty()).toBe(9);expect(await rev()).toBe(5);expect(await receipts()).toBe(0);
   expect((await observer.query('SELECT count(*)::int n FROM private.fiscal_prospective_opening_evidence WHERE capture_id=$1',[cap])).rows[0].n).toBe(0);
   expect((await observer.query('SELECT sealed_through FROM private.fiscal_period_registry WHERE branch_id=$1',[ids.branchA])).rows[0].sealed_through).toBeNull();
   expect((await observer.query('SELECT private.fiscal_prospective_ready($1) ready',[org])).rows[0].ready).toBe(false);
@@ -307,17 +337,19 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
     await expect(a.query("UPDATE private.fiscal_selected_period_owner_review SET choices='{}' WHERE id=$1",[savedReview.review_reference])).rejects.toThrow();
    }finally{await a.query('ROLLBACK TO SAVEPOINT owner_review_immutable');await a.query('RELEASE SAVEPOINT owner_review_immutable');}
   }finally{await a.query('ROLLBACK');}
-  expect(await state()).toEqual(originals);expect(await rev()).toBe(4);expect(await receipts()).toBe(0);
+  expect(await state()).toEqual(originals);expect(await rev()).toBe(5);expect(await receipts()).toBe(0);
   await a.query('BEGIN');
-  const coverage=await actor(a,ids.users.owner,'SELECT private.fiscal_materialize_whole_scope_coverage($1,$2,$3,$4,$5,NULL) r',[org,day,randomUUID(),cap,{[ids.branchA]:4}]) as Result&{coverage_id?:string;coverage_digest?:string};
+  const coverage=await actor(a,ids.users.owner,'SELECT private.fiscal_materialize_whole_scope_coverage($1,$2,$3,$4,$5,NULL) r',[org,day,randomUUID(),cap,{[ids.branchA]:5}]) as Result&{coverage_id?:string;coverage_digest?:string};
   expect(coverage,JSON.stringify(coverage)).toMatchObject({success:true,coverage_id:expect.any(String),coverage_digest:expect.any(String)});
   const terminal=(await a.query<{report_snapshot:{window_start:string;window_end:string}}>('SELECT report_snapshot FROM public.daily_closes WHERE id=$1',[close.daily_close_id])).rows[0].report_snapshot;
   await a.query(`INSERT INTO private.fiscal_prospective_receipt(organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings,coverage_id,coverage_digest)
-   VALUES($1,$2,$3,$4,$5,$6,$7,'{}','{}',$8,$9)`,[org,cap,randomUUID(),ids.users.owner,day,{[ids.branchA]:4},
+   VALUES($1,$2,$3,$4,$5,$6,$7,'{}','{}',$8,$9)`,[org,cap,randomUUID(),ids.users.owner,day,{[ids.branchA]:5},
    {[ids.branchA]:{daily_close_id:close.daily_close_id,digest:originals[0].closed,window_start:terminal.window_start,window_end:terminal.window_end,confirmed_new_start:next}},coverage.coverage_id,coverage.coverage_digest]);
   const inv=(date:string,type:string,item:string)=>actor(a,ids.users.owner,"SELECT public.get_fiscal_recorded_financial_archive($1,$2,$2,'inventory',NULL,$3,$4,$5) r",[ids.branchA,date,type,item,ids.whA]);
   expect(await inv(day,'product',stockProduct)).toMatchObject({success:true,mode:'inventory',period_side:'old',complete:false,physical_count_verified:false,
    candidate_lots:1,known_selected_lots:1,known_old_quantity:3,known_old_value:21,full_quantity:null,full_value:null});
+  expect(await inv(day,'product',batchProductA)).toMatchObject({success:true,period_side:'old',known_selected_lots:1,known_old_quantity:2,known_old_value:12,physical_count_verified:false,complete:false,full_quantity:null});
+  expect(await inv(day,'product',batchProductB)).toMatchObject({success:true,period_side:'old',known_selected_lots:1,known_old_quantity:3,known_old_value:24,physical_count_verified:false,complete:false,full_quantity:null});
   expect(await inv(day,'raw_material',rawStock)).toMatchObject({success:true,period_side:'old',known_selected_lots:1,known_old_quantity:2,known_old_value:20,physical_count_verified:false});
   expect(await inv(next,'product',stockProduct)).toMatchObject({success:true,period_side:'new',known_old_quantity:3,known_new_quantity:null,full_quantity:null});
   await a.query('SAVEPOINT inventory_refusal');
