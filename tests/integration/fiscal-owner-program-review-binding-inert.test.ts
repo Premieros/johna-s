@@ -57,6 +57,8 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   expect(actualCashPurchase,JSON.stringify(actualCashPurchase)).toMatchObject({success:true,purchase_id:expect.any(String)});
   const taxPurchase=await write("SELECT public.process_purchase($1,$2,$3,$4,7,0,1,8,0,'credit','completed',NULL,$5::jsonb) r",['QA OWNER TAX '+randomUUID(),supplier,ids.branchA,ids.whA,JSON.stringify([{product_id:purchased,unit_name:baseUnit,quantity:1,unit_cost:7}])],ids.users.super_admin);
   expect(taxPurchase,JSON.stringify(taxPurchase)).toMatchObject({success:true,purchase_id:expect.any(String)});
+  const discountPurchase=await write("SELECT public.process_purchase($1,$2,$3,$4,7,2,1,6,0,'credit','completed',NULL,$5::jsonb) r",['QA OWNER TAX DISCOUNT '+randomUUID(),supplier,ids.branchA,ids.whA,JSON.stringify([{product_id:purchased,unit_name:baseUnit,quantity:1,unit_cost:7}])],ids.users.super_admin);
+  expect(discountPurchase,JSON.stringify(discountPurchase)).toMatchObject({success:true,purchase_id:expect.any(String)});
   const rawId=randomUUID(),rawUnit=randomUUID();
   await db.query("INSERT INTO public.units(id,code,name,symbol,is_active) VALUES($1,$2,'QA mass unit','qa-kg',true)",[rawUnit,randomUUID()]);
   await db.query("INSERT INTO public.raw_materials(id,code,name,branch_id,unit_id,default_cost,is_active,created_at) VALUES($1,$2,'QA recorded raw purchase',$3,$4,5,true,$5)",[rawId,randomUUID(),ids.branchA,rawUnit,oldAt]);
@@ -224,10 +226,17 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   expect(openProof.event_coverage.family_summary.purchase_item.recorded_effect_count).toBeGreaterThanOrEqual(2);
   expect(openProof.event_coverage.family_summary.purchase.unresolved_count).toBeGreaterThan(0);
   await db.query("SELECT set_config('app.user_id',$1,true)",[owner]);
-  const purchaseEffects=await db.query("SELECT e.source_id,private.fiscal_late_direct_purchase_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='purchase' AND e.source_id=ANY($2::text[])",[program.bundle_reference,[actualPurchase.purchase_id,actualCashPurchase.purchase_id,taxPurchase.purchase_id,rawPurchase.purchase_id,mixedPurchase.purchase_id]]);
+  const purchaseEffects=await db.query("SELECT e.source_id,private.fiscal_late_direct_purchase_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='purchase' AND e.source_id=ANY($2::text[])",[program.bundle_reference,[actualPurchase.purchase_id,actualCashPurchase.purchase_id,taxPurchase.purchase_id,discountPurchase.purchase_id,rawPurchase.purchase_id,mixedPurchase.purchase_id]]);
   expect(purchaseEffects.rows.find(x=>x.source_id===actualPurchase.purchase_id)).toMatchObject({effect:{recorded_effects_only:true,payment_method:'credit'}});
   expect(purchaseEffects.rows.find(x=>x.source_id===actualCashPurchase.purchase_id)).toMatchObject({effect:{recorded_effects_only:true,payment_method:'cash'}});
-  expect(purchaseEffects.rows.find(x=>x.source_id===taxPurchase.purchase_id)).toMatchObject({effect:null});
+  expect(purchaseEffects.rows.find(x=>x.source_id===taxPurchase.purchase_id)).toMatchObject({effect:{recorded_effects_only:true,goods_subtotal:7,recorded_tax:1,recorded_discount:0,recorded_funding_total:8}});
+  expect(purchaseEffects.rows.find(x=>x.source_id===discountPurchase.purchase_id)).toMatchObject({effect:{recorded_effects_only:true,goods_subtotal:7,recorded_tax:1,recorded_discount:2,recorded_funding_total:6}});
+  const taxProofSql="SELECT private.fiscal_late_direct_purchase_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='purchase' AND e.source_id=$2";
+  await db.query('SAVEPOINT changed_original_tax_purchase');try{
+   await db.query('UPDATE public.purchases SET tax_amount=2 WHERE id=$1',[taxPurchase.purchase_id]);
+   expect((await db.query(taxProofSql,[program.bundle_reference,taxPurchase.purchase_id])).rows[0].effect).toBeNull();
+  }finally{await db.query('ROLLBACK TO SAVEPOINT changed_original_tax_purchase');await db.query('RELEASE SAVEPOINT changed_original_tax_purchase');}
+  expect((await db.query(taxProofSql,[program.bundle_reference,taxPurchase.purchase_id])).rows[0].effect).toMatchObject({recorded_tax:1,recorded_funding_total:8});
   expect(purchaseEffects.rows.find(x=>x.source_id===rawPurchase.purchase_id)).toMatchObject({effect:{recorded_effects_only:true,payment_method:'credit'}});
   expect(purchaseEffects.rows.find(x=>x.source_id===mixedPurchase.purchase_id)).toMatchObject({effect:{recorded_effects_only:true,payment_method:'credit',items:expect.arrayContaining([expect.any(Object),expect.any(Object)])}});
   const grnEffects=await db.query("SELECT e.source_id,private.fiscal_late_product_grn_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='purchase_receipt' AND e.source_id=ANY($2::text[])",[program.bundle_reference,[grn1.receipt_id,grn2.receipt_id]]);
