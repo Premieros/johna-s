@@ -30,7 +30,7 @@ BEGIN
  IF ready IS NOT TRUE THEN RETURN jsonb_build_object('success',true,'mode','fiscal','ready',false,'error','FISCAL_FRESH_PURCHASE_NOT_READY','business_date',v_day); END IF;
  IF NULLIF(btrim(v_unit_name),'') IS NULL THEN RETURN jsonb_build_object('success',true,'mode','fiscal','ready',false,'error','FISCAL_PURCHASE_SOURCE_UNSUPPORTED'); END IF;
  IF p_payment_method='cash' THEN
-  SELECT t.id,t.name INTO cash,cash_name FROM public.treasury_accounts t JOIN public.chart_of_accounts a ON a.id=t.account_id
+  SELECT t.id,t.account_name INTO cash,cash_name FROM public.treasury_accounts t JOIN public.chart_of_accounts a ON a.id=t.account_id
    WHERE t.branch_id=p_branch_id AND t.organization_id=r.organization_id AND t.scope='branch' AND t.kind='branch_cash'
    AND t.account_type='cash' AND t.is_primary AND t.is_active AND a.branch_id=p_branch_id AND a.code='1000' AND a.is_active AND a.account_type='asset'
    AND t.account_id=public.resolve_account_key(p_branch_id,'cash');

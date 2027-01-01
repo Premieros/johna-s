@@ -88,8 +88,8 @@ BEGIN
      ORDER BY k.account_id,k.observed_at,k.id) a),'[]'::jsonb)
    FROM unnest(v_scope) b(id)
   ), bounded AS (SELECT * FROM candidate LIMIT 20001)
-  SELECT count(*)::int,CASE WHEN count(*)<=20000 THEN COALESCE(jsonb_agg(jsonb_build_object('kind',kind,'id',id,'branch_id',branch_id,'digest',digest,'anchors',anchors) ORDER BY branch_id,kind,id),'[]'::jsonb) END
-  INTO total,coords FROM bounded;
+  SELECT count(*)::int,CASE WHEN count(*)<=20000 THEN COALESCE(jsonb_agg(jsonb_build_object('kind',b.kind,'id',b.id,'branch_id',b.branch_id,'digest',b.digest,'anchors',b.anchors) ORDER BY b.branch_id,b.kind,b.id),'[]'::jsonb) END
+  INTO total,coords FROM bounded b;
   IF total>20000 THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SOURCE_PLAN_LIMIT_REQUIRED'); END IF;
   v_stage:='store_plan';
   INSERT INTO private.fiscal_scope_proof_plan(organization_id,owner_id,capture_id,through_date,request_id,revisions,observation_digest,candidates)
