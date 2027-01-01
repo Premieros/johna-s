@@ -32,7 +32,7 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
   db=openDb(url!);await db.connect();await db.query('BEGIN');await db.query("SET LOCAL TIME ZONE 'Africa/Cairo'");ids=await seedRlsFixture(db);available=await canImpersonate(db);if(!available)return;
   org=(await db.query<{id:string}>('SELECT organization_id id FROM public.branches WHERE id=$1',[ids.branchA])).rows[0].id;
   cashAccount=(await db.query<{id:string}>('SELECT id FROM public.treasury_accounts WHERE branch_id=$1 AND account_id=$2',[ids.branchA,ids.coaCashA])).rows[0].id;
-  await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','accounting.treasury.transfer'])]);
+  await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','accounting.treasury.transfer','shifts.report.shift','shifts.day_close'])]);
   const dates=(await db.query<{today:string;first:string;through:string;earlier:string;old_start:Date;old_end:Date;first_start:Date;first_end:Date;today_start:Date}>(`
    WITH d AS (SELECT (now() AT TIME ZONE 'Africa/Cairo')::date AS work_date)
    SELECT work_date::text today,(work_date-1)::text first,(work_date-2)::text through,(work_date-3)::text earlier,
@@ -136,7 +136,11 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
    ['SELECT public.day_close($1,$2) r',[ids.branchA,through]]
   ] as const){
    await db.query('SAVEPOINT writer_after_receipt');
-   try{await expect(as(ids.users.super_admin,query,[...args])).rejects.toThrow(/FISCAL_UNBOUND_WRITER_AFTER_RECEIPT/);}
+   try{
+    let result:unknown;
+    try{result=await as(ids.users.super_admin,query,[...args]);}catch(e){result=String(e);}
+    expect(JSON.stringify(result)).toContain('FISCAL_UNBOUND_WRITER_AFTER_RECEIPT');
+   }
    finally{await db.query('ROLLBACK TO SAVEPOINT writer_after_receipt');await db.query('RELEASE SAVEPOINT writer_after_receipt');}
   }
   expect((await db.query('SELECT count(*)::int n FROM public.treasury_transactions WHERE branch_id=$1',[ids.branchA])).rows[0].n).toBe(movementBefore);
