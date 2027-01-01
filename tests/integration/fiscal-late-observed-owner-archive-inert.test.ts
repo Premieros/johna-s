@@ -4,6 +4,8 @@ import type pg from 'pg';
 import {getDbUrl,openDb} from './db';
 import {canImpersonate,runAs,runAsPersist,seedRlsFixture,type RlsIds} from './rls';
 const url=getDbUrl();
+type CoordAccount={key:string;type:string;scope_valid:boolean;reporting_zero_candidate_available:boolean};
+type CoordReview={review_reference:string;manifest_digest:string;accounts:CoordAccount[];branch_summary:Record<string,{treasury_accounts:number;party_records:number;stock_records:number}>};
 const local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname);
 describe.skipIf(!local)('actual authenticated late-observed original close archive',()=>{
  let db:pg.Client,ids:RlsIds,available=false,org='';
@@ -53,7 +55,7 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
   const saveCall='SELECT public.save_fiscal_late_opening_proposal($1,$2,$3,$4,$5::jsonb) r',proposalRequest=randomUUID();
   const choices={[ids.branchA]:{cash:{mode:'owner_document_candidate',amount:0,opening_date:'2021-01-01',reference:'QA original counted opening document'},bank:{mode:'carry_known'},card:{mode:'defer_unverified'}}};
   const saveArgs=[...basisArgs,proposalRequest,JSON.stringify(choices)];
-  const proposal=(await runAsPersist(db,ids.users.owner,saveCall,saveArgs)).rows[0]?.r;
+  const proposal=(await runAsPersist(db,ids.users.owner,saveCall,saveArgs)).rows[0]?.r as {proposal_digest:string};
   expect(proposal,JSON.stringify(proposal)).toMatchObject({success:true,document_candidates:1,deferred_unknown:1,preserve_known:1,explicit_reporting_zero_candidates:0,operational_obligations_protected:true,
    owner_document_candidates_verified:false,ready:false,historically_certified:false,whole_holdings_assessed:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false});
   expect((await runAs(db,ids.users.owner,saveCall,saveArgs)).rows[0]?.r).toEqual(proposal);
@@ -67,7 +69,7 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
   expect((await runAs(db,ids.users.super_admin,captureCoords,[...basisArgs,randomUUID()])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_LATE_COORDINATE_ACCESS_REQUIRED'});
   const coordReq=randomUUID();
   const coordinateResult=await runAsPersist(db,ids.users.owner,captureCoords,[...basisArgs,coordReq]);
-  expect(coordinateResult.error).toBeUndefined();const review=coordinateResult.rows[0]?.r;
+  expect(coordinateResult.error).toBeUndefined();const review=coordinateResult.rows[0]?.r as CoordReview;
   expect(review,JSON.stringify(review)).toMatchObject({success:true,available:true,archive_reference:archive.archive_reference,archive_digest:archive.source_digest,
    base_proposal_digest:proposal.proposal_digest,opening_date:'2021-01-01',observation_class:'current_recorded_sources_after_cutoff',record_counts_not_balances:true,
    historically_certified:false,physical_holdings_assessed:false,whole_holdings_assessed:false,owner_confirmation_available:false,ready:false,receipt_created:false,replay:false});
@@ -85,7 +87,7 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
   expect(scopeRow.manifest).toEqual(expect.arrayContaining([expect.objectContaining({group:'parties',kind:'customer',branch_id:ids.branchA,id:ids.custA})]));
   expect(JSON.stringify(scopeRow.manifest)).not.toContain(ids.custB);
   const cash=review.accounts.find((a:{type:string;scope_valid:boolean})=>a.type==='cash'&&a.scope_valid);
-  expect(cash).toBeTruthy();expect(cash.reporting_zero_candidate_available).toBe(false);
+  expect(cash).toBeTruthy();if(!cash)throw new Error('fixture cash account missing');expect(cash.reporting_zero_candidate_available).toBe(false);
   const preserve={gl:'preserve_known',settlements:'preserve_known',parties:'preserve_known',stock:'preserve_known',open_work:'preserve_known'};
   const accountChoices:Record<string,Record<string,unknown>>=Object.fromEntries(review.accounts.map((a:{key:string;scope_valid:boolean})=>[a.key,{mode:a.scope_valid?'carry_recorded':'defer_unverified'}]));
   accountChoices[cash.key]={mode:'owner_document_candidate',amount:0,opening_date:'2021-01-01',reference:'QA explicit account opening documentary candidate'};
@@ -118,10 +120,10 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
   const missingProposal=(await runAsPersist(db,ids.users.owner,saveCall,[ids.branchA,missingArchive.archive_reference,missingArchive.source_digest,randomUUID(),JSON.stringify(zeroChoices)])).rows[0]?.r;
   expect(missingProposal).toMatchObject({success:true,explicit_reporting_zero_candidates:1,historically_certified:false,operational_obligations_protected:true,opening_applied:false,receipt_created:false});
   const missingArgs=[ids.branchA,missingArchive.archive_reference,missingArchive.source_digest];
-  const missingCoordinate=(await runAsPersist(db,ids.users.owner,captureCoords,[...missingArgs,randomUUID()])).rows[0]?.r;
+  const missingCoordinate=(await runAsPersist(db,ids.users.owner,captureCoords,[...missingArgs,randomUUID()])).rows[0]?.r as CoordReview;
   expect(missingCoordinate,JSON.stringify(missingCoordinate)).toMatchObject({success:true,opening_date:'2020-12-31',physical_holdings_assessed:false});
   const missingCash=missingCoordinate.accounts.find((x:{type:string;scope_valid:boolean})=>x.type==='cash'&&x.scope_valid);
-  expect(missingCash.reporting_zero_candidate_available).toBe(true);
+  if(!missingCash)throw new Error('fixture missing-terminal cash account missing');expect(missingCash.reporting_zero_candidate_available).toBe(true);
   const missingAccounts:Record<string,Record<string,unknown>>=Object.fromEntries(missingCoordinate.accounts.map((x:{key:string})=>[x.key,{mode:'defer_unverified'}]));
   missingAccounts[missingCash.key]={mode:'default_zero_unverified',amount:0,reason:'QA missing terminal, reporting only'};
   const explicitZero=(await runAsPersist(db,ids.users.owner,saveCoords,[...missingArgs,missingCoordinate.review_reference,missingCoordinate.manifest_digest,randomUUID(),JSON.stringify({accounts:missingAccounts,branches:{[ids.branchA]:preserve}})])).rows[0]?.r;
