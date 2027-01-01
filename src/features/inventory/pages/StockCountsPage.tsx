@@ -34,6 +34,17 @@ interface EditLine {
 type CreateLine = { item_id: string; counted_quantity: string; reason: string };
 type HandoffDraft = { request: RawAdjustmentHandoff; target: RawAdjustmentTarget };
 
+// Preserve the existing month rule; only the UX of the blocker changes.
+function isActiveWarehouseCount(count: StockCount): boolean {
+  if (count.status === 'draft' || count.status === 'submitted') return true;
+  if (count.status !== 'approved') return false;
+  const created = new Date(count.created_at);
+  const now = new Date();
+  return !Number.isNaN(created.getTime())
+    && created.getFullYear() === now.getFullYear()
+    && created.getMonth() === now.getMonth();
+}
+
 export function StockCountsPage() {
   const { t, lang } = useLanguage();
   const isAr = lang === 'ar';
@@ -80,6 +91,9 @@ export function StockCountsPage() {
   latestHandoff.current = { actorScope, branchFilter, canHandoff, handoffForm, createOpen, form, formItems };
 
   const [viewTarget, setViewTarget] = useState<StockCount | null>(null);
+  const [activeCountReviewing, setActiveCountReviewing] = useState(false);
+  const activeCountReviewToken = useRef(0);
+  const [activeCountViewScope, setActiveCountViewScope] = useState<string | null>(null);
   const [reviewPrices, setReviewPrices] = useState<Record<string, { unit_cost: number | null; price_source: string }>>({});
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewError, setReviewError] = useState('');
@@ -128,6 +142,25 @@ export function StockCountsPage() {
   const formRawMaterials = form.branch_id ? rawMaterials.filter((r) => r.branch_id === form.branch_id) : [];
   const editProducts = editTarget ? products.filter((p) => p.branch_id === editTarget.branch_id) : [];
 
+  const activeForWarehouse = form.branch_id && form.warehouse_id
+    ? counts.find((count) => count.branch_id === form.branch_id
+      && count.warehouse_id === form.warehouse_id && isActiveWarehouseCount(count))
+    : undefined;
+  const mayReviewActiveCount = can('inventory.count.create') && can('inventory.view')
+    && visibleBranches.some((branch) => branch.id === form.branch_id)
+    && warehouses.some((warehouse) => warehouse.id === form.warehouse_id && warehouse.branch_id === form.branch_id);
+  const activeReviewScope = JSON.stringify([actorScope, branchFilter, can('inventory.view'), can('inventory.count.create')]);
+  const latestActiveCount = useRef({ scope: activeReviewScope, form, mayReviewActiveCount, createOpen });
+  latestActiveCount.current = { scope: activeReviewScope, form, mayReviewActiveCount, createOpen };
+
+  useEffect(() => {
+    if (activeCountViewScope !== null && activeCountViewScope !== activeReviewScope) {
+      setViewTarget(null);
+      setActiveCountViewScope(null);
+    }
+  }, [activeCountViewScope, activeReviewScope]);
+
+
   async function loadMeta() {
     const metadata = await loadStockCountMetadata();
     setBranches(metadata.branches);
@@ -153,6 +186,8 @@ export function StockCountsPage() {
   const resetCreateLines = () => setFormItems([{ item_id: '', counted_quantity: '', reason: '' }]);
 
   const discardCreate = () => {
+    activeCountReviewToken.current += 1;
+    setActiveCountReviewing(false);
     handoffAborted.current = true;
     setCreateOpen(false);
     setHandoffForm(null);
@@ -320,22 +355,47 @@ export function StockCountsPage() {
     }
   };
 
+  const reviewActiveCount = async () => {
+    if (!activeForWarehouse || !mayReviewActiveCount || activeCountReviewing || handoffSaving
+      || loading || applyingSearch || error) return;
+    const requested = activeForWarehouse;
+    const scope = activeReviewScope;
+    const requestedForm = form;
+    const token = ++activeCountReviewToken.current;
+    setActiveCountReviewing(true);
+    const isCurrent = () => {
+      const current = latestActiveCount.current;
+      return token === activeCountReviewToken.current && current.createOpen
+        && current.scope === scope && current.form === requestedForm && current.mayReviewActiveCount;
+    };
+    try {
+      // Exact selected document/branch/warehouse; RLS still authorizes the read.
+      // A stale list row is not opened without confirming its current status.
+      const { data, error: readError } = await api.supabase.from('stock_counts')
+        .select('*, items:stock_count_items(*, product:products(*), raw_material:raw_materials(*))')
+        .eq('id', requested.id).eq('branch_id', requestedForm.branch_id)
+        .eq('warehouse_id', requestedForm.warehouse_id).maybeSingle();
+      if (!isCurrent()) return;
+      const current = data as unknown as StockCount | null;
+      if (readError || !current || current.id !== requested.id
+        || current.branch_id !== requestedForm.branch_id || current.warehouse_id !== requestedForm.warehouse_id
+        || !isActiveWarehouseCount(current)) {
+        show(isAr ? 'تعذر تأكيد الجرد النشط. تم تحديث القائمة؛ راجع حالته قبل المتابعة.' : 'Could not confirm the active count. The list is being refreshed; review its status before continuing.', 'warning');
+        void reloadCounts();
+        return;
+      }
+      discardCreate();
+      setActiveCountViewScope(scope);
+      setViewTarget(current);
+    } catch {
+      if (isCurrent()) show(isAr ? 'تعذر مراجعة الجرد القائم. لم يتم حفظ مسودة؛ حاول مرة أخرى.' : 'Could not review the existing count. No draft was saved; try again.', 'warning');
+    } finally {
+      if (token === activeCountReviewToken.current) setActiveCountReviewing(false);
+    }
+  };
+
   const createCount = async () => {
     if (!form.branch_id || !form.warehouse_id) { show(t('required') + ': ' + t('branch') + ' / ' + t('warehouse'), 'error'); return; }
-    const activeForWarehouse = counts.find((count) =>
-      count.warehouse_id === form.warehouse_id
-      && (count.status === 'draft' || count.status === 'submitted'
-        || (count.status === 'approved' && (() => {
-          // An approved count from an earlier calendar month is not an active
-          // current-month draft. Preserve it for reconciliation; never apply it
-          // or change its status merely to create a fresh count.
-          const created = new Date(count.created_at);
-          const now = new Date();
-          return !Number.isNaN(created.getTime())
-            && created.getFullYear() === now.getFullYear()
-            && created.getMonth() === now.getMonth();
-        })()))
-    );
     if (activeForWarehouse) {
       show(
         isAr
@@ -520,7 +580,7 @@ export function StockCountsPage() {
     { key: 'actions', header: t('actions'), render: (c) => {
       const hasRaw = (c.items || []).some((i) => !!i.raw_material_id);
       return <div className="flex gap-1" onClick={(e) => e.stopPropagation()}>
-        <button onClick={() => setViewTarget(c)} className="p-1.5 rounded-md hover:bg-ui-page-alt text-ui-subtle" title={t('viewCountItems')}><Eye className="w-4 h-4" /></button>
+        <button onClick={() => { setActiveCountViewScope(null); setViewTarget(c); }} className="p-1.5 rounded-md hover:bg-ui-page-alt text-ui-subtle" title={t('viewCountItems')}><Eye className="w-4 h-4" /></button>
         {can('inventory.count.create') && c.status === 'draft' && <>{!hasRaw && <button onClick={() => openEdit(c)} className="p-1.5 rounded-md hover:bg-ui-info-soft text-ui-info" title={t('addCountItem')}><Plus className="w-4 h-4" /></button>}<button onClick={() => setConfirmTarget({ count: c, action: 'submit' })} className="p-1.5 rounded-md hover:bg-ui-success-soft text-ui-success" title={t('submitCount')}><Send className="w-4 h-4" /></button></>}
         {can('inventory.count.approve') && c.status === 'submitted' && <button onClick={() => setConfirmTarget({ count: c, action: 'approve' })} className="p-1.5 rounded-md hover:bg-ui-success-soft text-ui-success" title={t('approveCount')}><CheckCircle2 className="w-4 h-4" /></button>}
         {can('inventory.count.reject') && c.status === 'submitted' && <button onClick={() => { setConfirmTarget({ count: c, action: 'reject' }); setRejectReason(''); }} className="p-1.5 rounded-md hover:bg-ui-danger-soft text-ui-danger" title={t('rejectCount')}><XCircle className="w-4 h-4" /></button>}
@@ -584,10 +644,16 @@ export function StockCountsPage() {
         <Input label={t('notes')} disabled={handoffSaving} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder={isAr ? 'ملاحظات اختيارية' : 'Optional notes'} />
         <div><div className="flex items-center justify-between mb-2"><p className="text-sm font-medium text-ui-muted">{t('countItems')}</p>{!handoffForm && <Button variant="outline" size="sm" onClick={addFormItem}><Plus className="w-4 h-4" /> {t('addCountItem')}</Button>}</div><div className="space-y-2">{formItems.map((l, idx) => <div key={idx} className="grid grid-cols-12 gap-2 items-end"><div className="col-span-5"><Select label={idx === 0 ? (isAr ? 'الخامة' : 'Raw material') : undefined} disabled={!!handoffForm} value={l.item_id} onChange={(e) => updateFormItem(idx, 'item_id', e.target.value)}><option value="">{isAr ? 'اختر الخامة' : 'Choose raw material'}</option>{createChoices.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></div><div className="col-span-4"><Input label={idx === 0 ? t('countedQuantity') : undefined} type="number" step="0.0001" disabled={handoffSaving} value={l.counted_quantity} onChange={(e) => updateFormItem(idx, 'counted_quantity', e.target.value)} placeholder="0" /></div><div className="col-span-2"><Input label={idx === 0 ? t('reason') : undefined} disabled={handoffSaving} value={l.reason} onChange={(e) => updateFormItem(idx, 'reason', e.target.value)} placeholder={isAr ? 'سبب' : 'Reason'} /></div><div className="col-span-1 flex justify-end">{!handoffForm && <button onClick={() => removeFormItem(idx)} className="p-2 rounded-md hover:bg-ui-danger-soft text-ui-danger"><Trash2 className="w-4 h-4" /></button>}</div></div>)}</div></div>
         {handoffForm && handoffSaving && <p role="status" className="text-sm text-ui-muted">{isAr ? 'جارٍ تأكيد حفظ المسودة. انتظر نتيجة الطلب قبل الإغلاق.' : 'Confirming draft save. Wait for the result before closing.'}</p>}
-        <div className="flex justify-end gap-2"><Button variant="secondary" disabled={!!handoffForm && handoffSaving} onClick={closeCreate}>{t('cancel')}</Button><Button disabled={handoffSaving} onClick={createCount}>{isAr ? 'حفظ المسودة' : 'Save Draft'}</Button></div>
+        {(!form.branch_id || !form.warehouse_id) && <p role="status" className="text-sm text-ui-muted">{isAr ? 'اختر الفرع والمخزن قبل حفظ المسودة.' : 'Select branch and warehouse before saving the draft.'}</p>}
+        {activeForWarehouse && <div data-testid="stock-count-active-conflict" className="rounded-lg border border-ui-border p-3 text-sm">
+          <p role="status">{isAr ? 'يوجد جرد نشط لهذا المخزن. إنهاء الجرد القائم أو رفضه يتم من خلال صلاحياته المعتادة قبل إنشاء جرد جديد.' : 'This warehouse already has an active count. Finish or reject it through the usual permissions before creating another.'}</p>
+          {mayReviewActiveCount && <Button variant="secondary" size="sm" disabled={activeCountReviewing || handoffSaving || loading || applyingSearch || !!error} onClick={() => void reviewActiveCount()}>{isAr ? 'مراجعة الجرد القائم (إغلاق المسودة غير المحفوظة)' : 'Review existing count (close unsaved draft)'}</Button>}
+          <Button variant="outline" size="sm" disabled={activeCountReviewing || handoffSaving || loading} onClick={() => void reloadCounts()}>{isAr ? 'تحديث قائمة الجرد' : 'Refresh count list'}</Button>
+        </div>}
+        <div className="flex justify-end gap-2"><Button variant="secondary" disabled={!!handoffForm && handoffSaving} onClick={closeCreate}>{t('cancel')}</Button><Button disabled={handoffSaving || activeCountReviewing || !form.branch_id || !form.warehouse_id || !!activeForWarehouse} onClick={createCount}>{isAr ? 'حفظ المسودة' : 'Save Draft'}</Button></div>
       </div></Modal>
 
-      <Modal open={!!viewTarget} onClose={() => setViewTarget(null)} title={t('countItems') + (viewTarget?.count_number ? ` - ${viewTarget.count_number}` : '')} size="lg">{viewTarget && <div className="space-y-3">
+      <Modal open={!!viewTarget && (activeCountViewScope === null || activeCountViewScope === activeReviewScope)} onClose={() => { setViewTarget(null); setActiveCountViewScope(null); }} title={t('countItems') + (viewTarget?.count_number ? ` - ${viewTarget.count_number}` : '')} size="lg">{viewTarget && <div className="space-y-3">
         <p className="text-sm text-ui-muted">{isAr
           ? 'مراجعة داخل النظام فقط، بدون تعديل المخزون أو القيود. الأسعار الحالية من نفس مصدر مركز التكلفة، وقد تختلف عن الأسعار بتاريخ الجرد. فروق الكميات محسوبة من الرصيد المسجل في مستند الجرد.'
           : 'In-system review only: no inventory or journal postings. Current prices use the same source as Cost Center and may differ from count-date prices. Quantity differences use the recorded count snapshot.'}</p>
