@@ -18,6 +18,8 @@ const linkedStageInverse=read('scripts/rollback/fiscal_linked_sale_binding_20261
 const linkedStageForward=read('supabase/migrations/20270101015800_fiscal_linked_sale_inert.sql').match(/DO \$bind\$[\s\S]*?END \$bind\$;/)?.[0];
 const sendStageInverse=read('scripts/rollback/fiscal_order_send_binding_20261231.sql');
 const sendStageForward=read('supabase/migrations/20270101015100_fiscal_order_send_inert.sql').match(/DO \$bind\$[\s\S]*?END \$bind\$;/)?.[0];
+const offlineStageInverse=read('scripts/rollback/fiscal_offline_checkout_admission_inert.sql');
+const offlineStageForward=read('supabase/migrations/20270101022700_fiscal_backoffice_canonical_admission_inert.sql').match(/DO \$offline\$[\s\S]*?END \$offline\$;/)?.[0];
 const splitStageInverse=read('scripts/rollback/fiscal_split_checkout_binding_20261231.sql');
 const splitStageForward=read('supabase/migrations/20270101012500_fiscal_split_checkout_inert.sql').match(/DO \$split_binding\$[\s\S]*?END \$split_binding\$;/)?.[0];
 const stageInverse=read('scripts/rollback/fiscal_cash_checkout_binding_20261231.sql');
@@ -38,6 +40,7 @@ describe.skipIf(!local)('production-specific order-type rollback rehearsal — o
     const currentPolicies = (await policyDigests()).rows;
     const saleBindings=()=>db.query("SELECT p.proname,pg_get_functiondef(p.oid) definition,p.prosecdef,p.proowner,p.proacl,p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname IN ('process_sale','process_sale_idempotent','process_sale_split','process_sale_split_idempotent','send_to_kitchen','update_order') OR (n.nspname='private' AND p.proname IN ('fiscal_order_send_enter','fiscal_linked_sale_enter','fiscal_linked_sale_touch')) ORDER BY p.proname");
     const currentSaleBindings=(await saleBindings()).rows;expect(currentSaleBindings).toHaveLength(9);
+    await db.query(inTransaction(offlineStageInverse));
     await db.query(inTransaction(editStageInverse));
     await db.query(inTransaction(linkedStageInverse));
     await db.query(inTransaction(sendStageInverse));
@@ -90,6 +93,8 @@ describe.skipIf(!local)('production-specific order-type rollback rehearsal — o
     await db.query(linkedStageForward);
     if(!editStageForward)throw new Error('Exact staged order edit forward binding not found');
     await db.query(editStageForward);
+    if(!offlineStageForward)throw new Error('Exact dated offline admission forward binding not found');
+    await db.query(offlineStageForward);
     expect((await saleBindings()).rows).toEqual(currentSaleBindings);
     expect((await policyDigests()).rows).toEqual(currentPolicies);
   });

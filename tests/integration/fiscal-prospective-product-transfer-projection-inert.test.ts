@@ -117,7 +117,13 @@ describe.skipIf(!local)('Jonas inactive prospective selected same-branch warehou
   await db.query('SAVEPOINT native_unbound_transfer');
   try{
    await db.query("CREATE OR REPLACE FUNCTION private.fiscal_product_transfer_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT false $qa$");
-   expect(await preview(id,items)).toMatchObject({success:true});
+   const beforeUnbound=await state();
+   expect(await preview(id,items)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_UNBOUND_WRITER_AFTER_RECEIPT'});
+   expect(await state()).toEqual(beforeUnbound);
+   expect(await proj()).toEqual(opening);
+   // Even a synthetic orphan ledger pair injected directly in this rollback
+   // fixture must not masquerade as an admitted canonical transfer.
+   await q("INSERT INTO public.inventory_ledger(branch_id,warehouse_id,product_id,quantity,unit_cost,total_cost,entry_type,reference_type,reference_id,reference_number) VALUES($1,$2,$3,-2,5,-10,'transfer','warehouse_transfer',$4,'QA-UNBOUND-PAIR'),($1,$5,$3,2,5,10,'transfer','warehouse_transfer',$4,'QA-UNBOUND-PAIR')",[ids.branchA,ids.whA,product,id,secondWh]);
    expect(await proj()).toMatchObject({success:false,error:'FISCAL_TRANSFER_REPORT_SOURCE_UNVERIFIED'});
   }finally{await db.query('ROLLBACK TO SAVEPOINT native_unbound_transfer');await db.query('RELEASE SAVEPOINT native_unbound_transfer');}
   expect(await proj()).toEqual(opening);
