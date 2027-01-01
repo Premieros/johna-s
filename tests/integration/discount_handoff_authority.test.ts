@@ -97,13 +97,13 @@ describe.skipIf(!dbUrl)('permission-based saved discount handoff',()=>{
    await client.query(readFileSync('scripts/rollback/discount_handoff_authority_20261028.sql','utf8').replace(/^BEGIN;$/m,'').replace(/^COMMIT;$/m,''));
    const migration=readdirSync('supabase/migrations').find(f=>f.endsWith('_discount_handoff_authority.sql'))!;
    await client.query(readFileSync(`supabase/migrations/${migration}`,'utf8').replace(/^BEGIN;$/m,'').replace(/^COMMIT;$/m,''));
-   const stage=readFileSync('supabase/migrations/20261231052600_fiscal_cash_checkout_inert.sql','utf8').match(/DO \$patch\$[\s\S]*?END \$patch\$;/)?.[0];
+   const stage=readFileSync('supabase/migrations/20270101012300_fiscal_cash_checkout_inert.sql','utf8').match(/DO \$patch\$[\s\S]*?END \$patch\$;/)?.[0];
    if(!stage)throw new Error('Exact staged checkout forward binding not found');
    await client.query(stage);
-   const splitStage=readFileSync('supabase/migrations/20261231052800_fiscal_split_checkout_inert.sql','utf8').match(/DO \$split_binding\$[\s\S]*?END \$split_binding\$;/)?.[0];
+   const splitStage=readFileSync('supabase/migrations/20270101012500_fiscal_split_checkout_inert.sql','utf8').match(/DO \$split_binding\$[\s\S]*?END \$split_binding\$;/)?.[0];
    if(!splitStage)throw new Error('Exact staged split checkout forward binding not found');
    await client.query(splitStage);
-   const linkedStage=readFileSync('supabase/migrations/20261231057100_fiscal_linked_sale_inert.sql','utf8').match(/DO \$bind\$[\s\S]*?END \$bind\$;/)?.[0];
+   const linkedStage=readFileSync('supabase/migrations/20270101015800_fiscal_linked_sale_inert.sql','utf8').match(/DO \$bind\$[\s\S]*?END \$bind\$;/)?.[0];
    if(!linkedStage)throw new Error('Exact staged linked checkout forward binding not found');
    await client.query(linkedStage);
    expect((await read()).rows).toEqual(before);

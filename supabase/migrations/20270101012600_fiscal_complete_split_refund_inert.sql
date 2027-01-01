@@ -135,7 +135,7 @@ DECLARE d text; w text;
  OR private.fiscal_stage_ready(v_org) IS NOT TRUE THEN RETURN NULL; END IF;$m$;
  enter_marker constant text:='PERFORM private.fiscal_refund_stage_enter(p_sale_id);';
  decl constant text:='v_has_split boolean := false;';
- core_marker constant text:='v_result := public._process_refund_single_core(p_sale_id, p_items, p_reason);';
+ core_marker constant text:='v_result := private._split_refund_core_identity(p_sale_id, p_items, p_reason);';
  success constant text:=$m$RETURN v_result || jsonb_build_object('split_refund', true);$m$;
  zero_marker constant text:=$m$IF v_refund_total <= 0 THEN
       RETURN v_result;

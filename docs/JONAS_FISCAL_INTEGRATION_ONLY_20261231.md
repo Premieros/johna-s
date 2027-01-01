@@ -3,12 +3,12 @@
 Integration-only disposable CI; no production migration or data write, no operational fiscal close, no publish. Current main 1e6683d2fa7c4d9d680064f1440f0d29b93924d1; exact #740 writer ff136795d07e00ed49fd0097430e017dde39c38c (provisional fresh CI), #741 source inspection 6320dc9547ecb72999d7786f87f8d4e259cceecc (provisional CI), #716 review UI 197a0e4588d534c2b78d2300a69a509e1f0f6f38 (all seven historical checks, nine changed paths base-blob compatible with current main). All unchanged source/test/UI blobs retained. Shared exact foundation/immutable seal migrations and integration tests included once (matching SHA); source inspections moved as a whole after writer chain to avoid duplicate migration versions. No SQL code, predicates, privileges, source data or readiness rules changed. A pass only verifies coexistence of these inert parts, not real verified balances.
 
 Migration rename mapping (content exact):
-- 20261231053200_fiscal_saved_close_source_inert.sql → 20261231054000_fiscal_saved_close_source_inert.sql (090de28962c436d09951db261523e75e52328dec)
-- 20261231053300_fiscal_treasury_source_inert.sql → 20261231054100_fiscal_treasury_source_inert.sql (25dff9083301c6c96e3e1bf43838347242bb5b7c)
-- 20261231053400_fiscal_party_source_inert.sql → 20261231054200_fiscal_party_source_inert.sql (bfd461178b156ec7488ff906cddda6b4c3f306bc)
-- 20261231053500_fiscal_inventory_source_inert.sql → 20261231054300_fiscal_inventory_source_inert.sql (b16fc623d70ac0f20e831b63d29f0b7bdd5e849f)
-- 20261231053600_fiscal_open_work_source_inert.sql → 20261231054400_fiscal_open_work_source_inert.sql (300f5dfb2a8d70bf9843a4f4c845bbd2b099be67)
-- 20261231053700_fiscal_owner_observation_composition_inert.sql → 20261231054500_fiscal_owner_observation_composition_inert.sql (246ca45210dfe6ff18b9d3ca579f1171ed4c238c)
+- 20270101012900_fiscal_saved_close_source_inert.sql → 20270101013200_fiscal_saved_close_source_inert.sql (090de28962c436d09951db261523e75e52328dec)
+- 20270101013000_fiscal_treasury_source_inert.sql → 20270101013300_fiscal_treasury_source_inert.sql (25dff9083301c6c96e3e1bf43838347242bb5b7c)
+- 20270101013100_fiscal_party_source_inert.sql → 20270101013400_fiscal_party_source_inert.sql (bfd461178b156ec7488ff906cddda6b4c3f306bc)
+- 20261231053500_fiscal_inventory_source_inert.sql → 20270101013500_fiscal_inventory_source_inert.sql (b16fc623d70ac0f20e831b63d29f0b7bdd5e849f)
+- 20261231053600_fiscal_open_work_source_inert.sql → 20270101013600_fiscal_open_work_source_inert.sql (300f5dfb2a8d70bf9843a4f4c845bbd2b099be67)
+- 20261231053700_fiscal_owner_observation_composition_inert.sql → 20270101013700_fiscal_owner_observation_composition_inert.sql (246ca45210dfe6ff18b9d3ca579f1171ed4c238c)
 
 Main contract has only review reporting and day/shift operations; no existing annual seal RPC. Existing day close requires its configured actual cutoff and has ordinary permission rather than exclusive owner authority; seed_opening_balances is a one-time inventory valuation journal, not a period opening/reset. Current auto worker loops all branches inside a single transaction. Do not substitute these for a real comprehensive seal. Already-sealed months are not sealed twice.
 
