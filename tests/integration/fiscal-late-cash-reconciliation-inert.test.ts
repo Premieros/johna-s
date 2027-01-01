@@ -24,7 +24,7 @@ describe.skipIf(!local)('existing native treasury and drawer reconciliation with
   const dates=(await q("SELECT d::text current_day,(d-2)::text closed_day,(d-1)::text first_new_day FROM (SELECT (statement_timestamp() AT TIME ZONE 'Africa/Cairo')::date d)x"))[0];
   today=dates.current_day;through=dates.closed_day;day=dates.first_new_day;cutoff=await ts(day,'03:00');terminal=await ts(today,'03:00');overnight=await ts(today,'02:35');refundAt=await ts(today,'02:40');missingAt=await ts(today,'02:45');correctionAt=await ts(day,'22:00');
   org=(await q('SELECT organization_id FROM public.branches WHERE id=$1',[ids.branchA]))[0].organization_id;
-  await q("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','accounting.treasury.transfer','shifts.report.shift','shifts.day_close','customers.view','suppliers.view','inventory.view','raw_materials.view','inventory.ledger.view','warehouses.view','reports.costing','pos.view','pos.kds_view','shifts.view','waste.view','approvals.review','purchases.view','purchases.requests','purchases.rfq','purchases.receiving','production.manage'])]);
+  await q("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','accounting.treasury.transfer','shifts.report.shift','shifts.day_close','customers.view','suppliers.view','inventory.view','raw_materials.view','inventory.ledger.view','warehouses.view','reports.costing','pos.view','pos.kds_view','shifts.view','waste.view','approvals.review','purchases.view','purchases.requests','purchases.rfq','purchases.receiving','production.manage','expenses.manage'])]);
   sibling=await row("INSERT INTO public.branches(name,organization_id,is_active) VALUES('QA other cutoff',$1,true) RETURNING id",[org]);
   await q("INSERT INTO public.user_branch_access(user_id,branch_id) VALUES($1,$2) ON CONFLICT DO NOTHING",[ids.users.owner,sibling]);
   await q("SELECT public.seed_account_mappings($1)",[sibling]);await q("SELECT public.seed_treasury_accounts($1)",[sibling]);
@@ -42,7 +42,12 @@ describe.skipIf(!local)('existing native treasury and drawer reconciliation with
   src.withdraw=await native('SELECT public.process_treasury_withdrawal($1,$2,$3,$4) r',[ids.branchA,cashA,10,'QA']);
   src.same=await native('SELECT public.process_treasury_transfer_v2($1,$2,$3,$4) r',[cashA,ids.treasuryBankA,20,'QA']);
   src.cross=await native('SELECT public.process_treasury_transfer_v2($1,$2,$3,$4) r',[cashA,cashSibling,25,'QA']);
-  src.directExpense=await native('SELECT public.process_expense($1,$2,$3,$4,$5,$6,$7,$8,$9) r',[ids.branchA,'ops','QA direct',8,2,'cash',expenseGl,today,'QA']);
+  // The legacy process_expense RPC is intentionally not executable by users.
+  expect((await q("SELECT has_function_privilege('authenticated','public.process_expense(uuid,text,text,numeric,numeric,text,uuid,date,text)','EXECUTE') allowed"))[0].allowed).toBe(false);
+  src.nativeExpense=await native('SELECT public.post_shift_expense($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) r',[randomUUID(),ids.branchA,ids.shiftA,'ops','QA active shift',4,'cash',expenseGl,cashA,today,'QA']);
+  const directAt=(await q("SELECT transaction_timestamp() event_instant"))[0].event_instant as Date;
+  src.directExpense=await row("INSERT INTO public.expenses(category,description,amount,tax_amount,branch_id,payment_method,expense_date,created_at,account_id) VALUES('ops','QA legacy',8,2,$1,'cash',$2,$3,$4) RETURNING id",[ids.branchA,today,directAt,expenseGl]);
+  await journal(ids.branchA,today,'expense',src.directExpense,null,directAt,[[expenseGl,8,0],[await map('vat_receivable'),2,0],[ids.coaCashA,0,10]]);
   // Actual known legacy source shape and calendar label, synthetic existing
   // historical records (no financial posting function rerun for them).
   const depRef=randomUUID();
@@ -92,6 +97,7 @@ describe.skipIf(!local)('existing native treasury and drawer reconciliation with
   expect(drawer('sale',src.sale)).toMatchObject({payload:{work_date:day,effects:[{method:'card',amount:40},{method:'cash',amount:60}]}});
   expect(drawer('refund',src.sale)).toMatchObject({payload:{work_date:day,effects:[{method:'card',amount:-5},{method:'cash',amount:-10}]}});
   expect(drawer('expense',src.expense)).toMatchObject({payload:{effects:[{method:'cash',amount:-7}]}});
+  expect(drawer('expense',src.nativeExpense)).toMatchObject({payload:{work_date:today,effects:[{method:'cash',amount:-4}]}});
   expect(drawer('cash_in')).toMatchObject({payload:{classification:'recorded_drawer_only',effects:[{method:'cash',amount:5}],journals:[]}});
   expect(pins.find(x=>x.family==='orphan_journal'&&x.source_key===src.orphan)).toMatchObject({status:'unresolved',reason:'MISSING_OR_AMBIGUOUS_ORIGINAL_REFUND_DRAWER'});
   expect(pins.some(x=>x.family==='drawer'&&x.reason==='PAYMENT_CORRECTION_HISTORY_REQUIRED')).toBe(true);
