@@ -55,6 +55,18 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
   earlierClose=await close(earlier,ids.branchA,new Date(oldStart.getTime()-24*60*60*1000),new Date(oldStart.getTime()-1000),0,0);
   await db.query(`INSERT INTO private.fiscal_prospective_old_daily_close_pin(capture_id,branch_id,business_date,daily_close_id,source_digest,report_snapshot,captured_at)
   SELECT $1,branch_id,business_date,id,md5(to_jsonb(c)::text),report_snapshot,$2 FROM public.daily_closes c WHERE id=$3`,[capture,oldStart,earlierClose]);
+  // Ordinary report paths remain available before a receipt, for actual
+  // authenticated owner and existing service-role dashboard access.
+  await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role='owner'",[JSON.stringify(['reports.costing'])]);
+  const dashboard="SELECT public.get_dashboard_sales_snapshot($1,$2,$3,$4,$5,'day','Africa/Cairo') r";
+  const beforeArgs=[ids.branchA,oldStart,oldEnd,oldStart,oldEnd];
+  expect((await runAs(db,ids.users.owner,dashboard,beforeArgs)).error).toBeUndefined();
+  expect((await runAs(db,ids.users.owner,'SELECT public.get_current_raw_material_valuation($1) r',[ids.branchA])).error).toBeUndefined();
+  expect((await runAs(db,ids.users.owner,'SELECT public.get_raw_material_financial_report($1,$2,$2) r',[ids.branchA,through])).error).toBeUndefined();
+  await db.query('SAVEPOINT report_service_before');try{
+   await db.query('RESET app.user_id');await db.query('SET LOCAL ROLE service_role');
+   expect((await db.query(dashboard,beforeArgs)).rows[0].r).toMatchObject({current:expect.any(Object),previous:expect.any(Object)});
+  }finally{await db.query('ROLLBACK TO SAVEPOINT report_service_before');await db.query('RESET ROLE');await db.query('RELEASE SAVEPOINT report_service_before');}
   receipt=(await db.query<{id:string}>(`INSERT INTO private.fiscal_prospective_receipt(organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings)
    VALUES($1,$2,$3,$4,$5,$6,$7,'{}'::jsonb,$8) RETURNING id`,[org,capture,randomUUID(),ids.users.owner,through,{[ids.branchA]:1},
     {[ids.branchA]:{daily_close_id:oldClose,digest,window_start:oldStart.toISOString(),window_end:oldEnd.toISOString(),confirmed_new_start:first}},
@@ -119,6 +131,14 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
   expect((await db.query('SELECT to_jsonb(s) r FROM public.business_day_state s WHERE branch_id=$1',[ids.branchA])).rows).toEqual(beforeDay);
   expect(await reader(first,first)).toMatchObject({success:true,period_side:'new',reporting_ending:{cash:125,card:4,bank:60},rows:[{kind:'close',cash:25,card:4,bank:0}]});
   expect(await range(first,first)).toMatchObject({rows:[{business_date:first,cash_after_outflows:25,snapshot:true}]});
+  const dashboardClosed=(from:string,to:string,actor=ids.users.owner,branch=ids.branchA)=>as<Record<string,unknown>>(actor,'SELECT public.get_fiscal_closed_dashboard_summary($1,$2,$3) r',[branch,from,to]);
+  expect(await dashboardClosed(earlier,through)).toMatchObject({success:true,receipt_id:receipt,period_side:'old',complete_dashboard:false,physical_balance_verified:false,recorded_closed_days_only:true,reporting_ending:null,summary:{net_sales:10006,invoice_count:2,expenses:4},rows:[{business_date:earlier,net_sales:3,cash_after_outflows:0},{business_date:through,net_sales:10003,cash_after_outflows:10000}]});
+  expect(await dashboardClosed(first,first)).toMatchObject({success:true,period_side:'new',summary:{net_sales:28,invoice_count:1},reporting_ending:{cash:125,card:4,bank:60}});
+  expect(await dashboardClosed(through,first)).toMatchObject({success:false,error:'FISCAL_PERIOD_CROSS_CUTOFF'});
+  expect(await dashboardClosed(earlierMissing,earlierMissing)).toMatchObject({success:false});
+  expect(await dashboardClosed(first,first,ids.users.cashier_b,ids.branchB)).toMatchObject({success:false,error:'FISCAL_DASHBOARD_ACCESS_REQUIRED'});
+  expect((await db.query("SELECT has_function_privilege('anon','public.get_fiscal_closed_dashboard_summary(uuid,date,date)','execute') anon,has_function_privilege('service_role','public.get_fiscal_closed_dashboard_summary(uuid,date,date)','execute') service")).rows[0]).toEqual({anon:false,service:false});
+
   const newFirst=await period(first,first);
   expect(newFirst).toEqual({...await projection(),period_side:'new',source_kind:'receipt_opening_and_current_period_posted_sources',operational_listing:false});
   expect(newFirst).toMatchObject({success:true,receipt_id:receipt,period_side:'new',
@@ -301,6 +321,21 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
     await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
     await expect(db.query(query,[...args])).rejects.toThrow(/FISCAL_PERIOD_OPERATIONAL_REPORT_REQUIRED/);
    }finally{await db.query('ROLLBACK TO SAVEPOINT unbound_historic_raw_report');await db.query('RELEASE SAVEPOINT unbound_historic_raw_report');}
+  }
+  const dashboardSql="SELECT public.get_dashboard_sales_snapshot($1,$2,$3,$4,$5,'day','Africa/Cairo') r";
+  const dashboardArgs=[ids.branchA,oldStart,oldEnd,oldStart,oldEnd];
+  for(const [q,args] of [[dashboardSql,dashboardArgs],[dashboardSql,[null,oldStart,oldEnd,oldStart,oldEnd]],['SELECT public.get_current_raw_material_valuation($1) r',[ids.branchA]],['SELECT public.get_raw_material_financial_report($1,$2,$2) r',[ids.branchA,through]]] as const){
+   expect((await runAs(db,ids.users.owner,q,[...args])).error).toContain('FISCAL_PERIOD_OPERATIONAL_REPORT_REQUIRED');
+  }
+  // Service has no JWT user; exact old/new receipt scope still refuses
+  // both branch and all-branch legacy reader. Unrelated ordinary branch works.
+  for(const branch of [ids.branchA,null,ids.branchB]){
+   await db.query('SAVEPOINT report_service_after');try{
+    await db.query('RESET app.user_id');await db.query('SET LOCAL ROLE service_role');
+    const args=[branch,oldStart,oldEnd,oldStart,oldEnd];
+    if(branch===ids.branchB)expect((await db.query(dashboardSql,args)).rows[0].r).toMatchObject({current:expect.any(Object)});
+    else await expect(db.query(dashboardSql,args)).rejects.toThrow('FISCAL_PERIOD_OPERATIONAL_REPORT_REQUIRED');
+   }finally{await db.query('ROLLBACK TO SAVEPOINT report_service_after');await db.query('RESET ROLE');await db.query('RELEASE SAVEPOINT report_service_after');}
   }
   expect(await original()).toBe(digest);
   const shiftsBefore=(await db.query('SELECT md5(jsonb_agg(to_jsonb(s) ORDER BY s.id)::text) d FROM public.shifts s WHERE branch_id=$1',[ids.branchA])).rows[0].d;

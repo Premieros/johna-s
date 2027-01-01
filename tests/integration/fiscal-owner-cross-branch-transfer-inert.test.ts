@@ -32,7 +32,7 @@ describe.skipIf(!local)('owner source program cross-branch recorded inventory tr
     await db.query("INSERT INTO public.inventory_batches(product_id,warehouse_id,branch_id,batch_number,quantity,unit_cost,created_at) VALUES($1,$2,$3,'QA branch opening',$4,7,$5)",[p.id,p.warehouse,p.branch,p.qty,oldAt]);
     await db.query("INSERT INTO public.inventory_ledger(product_id,warehouse_id,branch_id,quantity,unit_cost,total_cost,before_qty,after_qty,entry_type,reference_type,created_at) VALUES($1,$2,$3,$4::numeric,7,$4::numeric*7,0,$4::numeric,'adjustment','opening',$5)",[p.id,p.warehouse,p.branch,p.qty,oldAt]);
    }
-   async function write(sql:string,args:unknown[],actor=ids.users.owner){const r=await runAsPersist(db,actor,sql,args);expect(r.error).toBeUndefined();return r.rows[0].r;}
+   async function write(sql:string,args:unknown[],actor=ids.users.owner){const r=await runAsPersist(db,actor,sql,args);expect(r.error).toBeUndefined();return r.rows[0].r as Record<string,unknown>;}
    const product=await write("SELECT public.create_warehouse_transfer($1,$2,$3,$4::jsonb,'QA same organization transfer',NULL) r",[ids.whA,wh,ids.branchA,JSON.stringify([{item_type:'product',item_id:fromProd,destination_item_id:toProd,quantity:1,unit_cost:7}])],ids.users.super_admin);
    expect(product,JSON.stringify(product)).toMatchObject({success:true,transfer_id:expect.any(String)});
    expect(await write("SELECT public.approve_warehouse_transfer($1) r",[product.transfer_id],ids.users.super_admin)).toMatchObject({success:true});

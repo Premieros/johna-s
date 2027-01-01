@@ -116,6 +116,40 @@ describe('POS saved-order and cart recovery', () => {
     expect(mocks.create).toHaveBeenCalledTimes(1);
     expect(mocks.send.mock.calls.map(c=>c[0].p_order_id)).toEqual(['saved-1']);
   });
+  it.each([
+    [{ code: 'PGRST116', message: 'private customer email test@example.invalid' }, 'PGRST116'],
+    [{ code: '57014', message: 'cancelled statement' }, 'SQLSTATE_57014'],
+    [{ message: 'TypeError: Failed to fetch', details: 'private order note' }, 'NETWORK_ERROR'],
+    [new TypeError('network request failed'), 'NETWORK_ERROR'],
+    [{ message: 'request timed out', details: 'private note' }, 'TIMEOUT_ERROR'],
+    [{ message: 'unexpected private note', code: 'NOT_A_KNOWN_CODE' }, 'ORDER_LOAD_FAILED'],
+  ] as const)('reports bounded technical cause on real workspace hydration rejection', async (failure, source) => {
+    mocks.fetch.mockRejectedValueOnce(failure);
+    const { result } = renderHook(() => usePosOrder(input('order')));
+    await waitFor(() => expect(mocks.show).toHaveBeenCalledWith('ORDER_LOAD_FAILED', 'error', {
+      action: 'pos_order_resume_load', source, issueKind: 'technical', operation: 'read',
+    }));
+    expect(result.current.orderLoading).toBe(false);
+    expect(result.current.cart).toHaveLength(0);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(JSON.stringify(mocks.show.mock.calls)).not.toContain('private');
+    expect(JSON.stringify(mocks.show.mock.calls)).not.toContain('test@example.invalid');
+  });
+  it.each(['ORDER_CLOSED', 'ORDER_CANCELLED', 'ORDER_NOT_FOUND', 'PERMISSION_DENIED', 'ORDER_OPERATOR_REQUIRED', 'BRANCH_MISMATCH'])(
+    'keeps exact business guard %s expected without revealing order details', async (code) => {
+      mocks.fetch.mockRejectedValueOnce(new Error(code));
+      const { result } = renderHook(() => usePosOrder(input('order')));
+      await waitFor(() => expect(mocks.show).toHaveBeenCalledWith(code, 'error', {
+        action: 'pos_order_resume_load', source: code, issueKind: 'expected', operation: 'read',
+      }));
+      expect(result.current.orderLoading).toBe(false);
+      expect(result.current.cart).toHaveLength(0);
+      expect(mocks.update).not.toHaveBeenCalled();
+      expect(mocks.send).not.toHaveBeenCalled();
+    },
+  );
   it('clears the old cart when a different order fails to load', async () => {
     const {result,rerender}=renderHook(({id})=>usePosOrder(input(id)),{initialProps:{id:'order'}});
     await waitFor(()=>expect(result.current.cart).toHaveLength(1));

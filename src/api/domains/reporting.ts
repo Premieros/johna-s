@@ -25,6 +25,9 @@ export type FiscalRecordedFinancialArchive = {
  recorded_procurement_grn_movement?:{success:boolean;error?:string;recorded_receipt_available?:boolean;recorded_receipts?:number;completed_receipts?:number;recorded_quantity?:number|null;recorded_value?:number|null;opening_assessed?:boolean;full_balance?:boolean}|null;
  recorded_raw_direct_adjustment_movement?:{success:boolean;error?:string;recorded_adjustment_available?:boolean;recorded_adjustment_documents?:number;recorded_quantity_delta?:number|null;recorded_approved_movement_value?:number|null;approved_price_basis?:boolean;opening_assessed?:boolean;full_balance?:boolean}|null;
 };
+export type FiscalClosedDashboardRow = {business_date:string;net_sales:number;invoice_count:number;discounts:number;returns:number;expenses:number;cash_after_outflows:number};
+export type FiscalClosedDashboardSummary = {success:boolean;error?:string;branch_id?:string;receipt_id?:string;period_side?:'old'|'new';from_date?:string;to_date?:string;recorded_closed_days_only?:true;detailed_metrics_available?:false;summary?:Omit<FiscalClosedDashboardRow,'business_date'>;rows?:FiscalClosedDashboardRow[];reporting_ending?:{cash:number;card:number;bank:number}|null;physical_balance_verified?:false;complete_dashboard?:false};
+
 export type OperationalReportPage = {
   rows: Record<string, unknown>[];
   summary: { total: number; count: number };
@@ -100,6 +103,7 @@ export const reporting = {
   getInventoryItemStatement(p: { p_branch_id: string; p_item_type: 'product' | 'raw_material'; p_item_id: string; p_warehouse_id: string | null; p_from_date: string | null; p_to_date: string | null }, signal?: AbortSignal): ApiResult<InventoryItemStatementResult> { return rpc('get_inventory_item_statement', p, signal); },
   getSalesByPaymentReport(p: { p_branch_id: string; p_from: string; p_to: string; p_payment_method: string | null; p_order_type: string | null; p_warehouse_id: string | null; p_cashier_id: string | null; p_status: string | null }): ApiResult<Record<string, unknown>> { return rpc('get_sales_by_payment_report', p); },
   getFinancialReconciliationReport(p: { p_branch_id: string; p_from: string; p_to: string }): ApiResult<Record<string, unknown>> { return rpc('get_financial_reconciliation_report', p); },
+  getFiscalClosedDashboardSummary(p:{p_branch_id:string;p_from:string;p_to:string},signal?:AbortSignal):ApiResult<FiscalClosedDashboardSummary> { return rpc('get_fiscal_closed_dashboard_summary',p,signal); },
   getDashboardSalesSnapshot(p: { p_branch_id: string | null; p_current_from: string; p_current_to: string; p_previous_from: string; p_previous_to: string; p_granularity: 'hour' | 'day' | 'month'; p_timezone: string }): ApiResult<Record<string, unknown>> { return rpc('get_dashboard_sales_snapshot', p); },
 
   getDayClosingRangeReport(p: { p_branch_id: string; p_from_date: string; p_to_date: string }): ApiResult<Record<string, unknown>> { return rpc('get_day_closing_range_report', p); },

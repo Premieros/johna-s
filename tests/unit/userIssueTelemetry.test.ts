@@ -20,6 +20,8 @@ describe('safe structured issue diagnostics', () => {
   });
   it('classifies API, database and JavaScript failures as technical and business rejection as expected', () => {
     expect(classifyUserIssue({ code: 'PGRST116' })).toBe('technical');
+    expect(classifyUserIssue('ORDER_LOAD_FAILED')).toBe('technical');
+    for (const guard of ['ORDER_CLOSED', 'ORDER_CANCELLED', 'ORDER_NOT_FOUND', 'ORDER_OPERATOR_REQUIRED']) expect(classifyUserIssue(guard)).toBe('expected');
     expect(classifyUserIssue({ code: '42501' })).toBe('technical');
     expect(classifyUserIssue(new ReferenceError('missing value'))).toBe('technical');
     expect(classifyUserIssue({ code: 'P0001', message: 'KITCHEN_WAREHOUSE_MISMATCH' })).toBe('expected');

@@ -1,4 +1,9 @@
-import { supabase } from '@/api';
+import { reporting, supabase } from '@/api';
+
+async function requireLegacyDashboardScope(branchId: string | null) {
+  const result = await reporting.assertLegacyReportScope({ p_branch_id: branchId, p_kind: 'operational' });
+  if (result.error || result.data !== true) throw result.error || new Error('FISCAL_DASHBOARD_SCOPE_UNAVAILABLE');
+}
 
 // A failed read is unavailable, never a successful empty dataset.
 async function readRows(query: PromiseLike<{ data: unknown[] | null; error: unknown }>) {
@@ -27,6 +32,7 @@ export async function loadDashboardFallbackSales(params: {
   previousErrorMessage: string | null;
   itemErrorMessage: string | null;
 }> {
+  await requireLegacyDashboardScope(params.branchId);
   const fields = 'id,invoice_number,total,paid_amount,payment_method,status,branch_id,created_at,order_type,refunded_amount,discount_amount,branch:branches(name,name_en)';
   const previousFields = 'id,total,paid_amount,payment_method,branch_id,created_at,refunded_amount,discount_amount';
 
@@ -93,6 +99,7 @@ export async function loadDashboardStockRows(params: {
     return { rawMasters: [], rawBalances: [], unitMasters: [], unitBatches: [], failed: true };
   }
 
+  await requireLegacyDashboardScope(params.branchId);
   let rawMasterQuery = supabase.from('raw_materials').select('id,branch_id,name,min_stock,is_active').eq('is_active', true);
   let rawBalanceQuery = supabase.from('raw_material_inventory').select('raw_material_id,branch_id,quantity');
   let unitMasterQuery = supabase.from('inventory_units').select('id,branch_id,name,min_stock,low_stock_threshold,is_active').eq('is_active', true);
@@ -138,6 +145,7 @@ export async function loadDashboardOpsRows(params: {
   purchases: Record<string, unknown>[];
   expenses: Record<string, unknown>[];
 }> {
+  if (params.includePos || params.includePurchases || params.includeExpenses) await requireLegacyDashboardScope(params.branchId);
   const orderPromise = params.includePos
     ? (() => {
         let query = supabase
