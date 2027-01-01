@@ -132,7 +132,7 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive sele
     return (await q<{d:string|null}>('SELECT private.fiscal_stage_current_fixed_date($1,$2)::text d',[orgId,branchId]))[0].d;
   }
 
-  type R={success:boolean;error?:string;replay?:boolean;purchase_id?:string;journal_id?:string;ledger_ids?:string[];committed_revision?:number;result?:unknown};
+  type R={success:boolean;error?:string;replay?:boolean;purchase_id?:string;journal_id?:string;ledger_ids?:string[];batch_ids?:string[];committed_revision?:number;result?:unknown};
   async function issue(key:string|null,invoice:string,date:string,qty=2,actor=manageUserId,account=treasuryId){
     await q("SELECT set_config('app.user_id',$1,true)",[actor]);
     try{return (await q<{r:R}>("SELECT private.fiscal_execute_fresh_cash_purchase($1,$2,$3,$4,$5,$6,$7,$8,$9,10) r",
@@ -221,6 +221,53 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive sele
       await expect(issue(randomUUID(),'QA-ROLLBACK-'+randomUUID(),calendar)).rejects.toThrow(/QA_FRESH_PURCHASE_RECEIPT_FAILURE/);
     }finally{await client.query('ROLLBACK TO SAVEPOINT failed_receipt');await client.query('RELEASE SAVEPOINT failed_receipt');}
     expect(await snapshot()).toEqual(after);expect(await cashBalance()).toBe(oldCash-20);expect(await closing(calendar)).toEqual(newClosing);
+    await client.query('SAVEPOINT raw_batch_receipt_fixture');
+    try{
+      const oldClose=(await q<{id:string}>(`INSERT INTO public.daily_closes(branch_id,business_date,status,closed_at,created_at,report_snapshot)
+       VALUES($1,$2,'closed','2026-09-02T01:00:00Z','2026-09-02T01:00:00Z',$3) RETURNING id`,[branchId,oldDate,{success:true,business_day_mode:'fixed_time',window_start:'2026-09-01T06:00:00Z',window_end:'2026-09-02T01:00:00Z',cash_after_outflows:0,payment_methods:[]}]))[0].id;
+      const oldDigest=async()=>(await q<{digest:string}>("SELECT md5(to_jsonb(c)::text) digest FROM public.daily_closes c WHERE id=$1",[oldClose]))[0].digest;
+      const originalClose=await oldDigest();
+      const items=[{raw_material_id:rawAId,unit_id:gramUnitId,quantity:2,unit_cost:10},{raw_material_id:rawBId,unit_id:gramUnitId,quantity:3,unit_cost:8}];
+      async function authenticated<T>(who:string,fn:()=>Promise<T>){
+        await q("SELECT set_config('app.user_id',$1,true)",[who]);await q('SET LOCAL ROLE authenticated');
+        try{return await fn();}finally{await q('RESET ROLE').catch(()=>{});await q('RESET app.user_id').catch(()=>{});}
+      }
+      const admission=async(who=manageUserId,rawIds=[rawAId,rawBId],method='cash')=>(await authenticated(who,()=>q<{r:R}>("SELECT public.get_fiscal_raw_purchase_batch_admission($1,$2,$3) r",[branchId,rawIds,method])))[0].r;
+      const batch=async(key:string,invoice:string,method='cash',lines=items,who=manageUserId,account:string|null=method==='cash'?treasuryId:null)=>(await authenticated(who,()=>q<{r:R}>("SELECT public.process_fiscal_raw_purchase_batch($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9) r",[key,branchId,calendar,supplierId,warehouseId,account,invoice,JSON.stringify(lines),method])))[0].r;
+      expect(await admission()).toMatchObject({success:true,mode:'legacy'});
+      const cap=(await q<{id:string}>("INSERT INTO private.fiscal_prospective_capture(organization_id,request_id,owner_id,through_date,branch_revisions,boundaries) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",[orgId,randomUUID(),userId,oldDate,{[branchId]:1},{[branchId]:{cutoff_at:'2026-09-02T01:00:00Z'}}]))[0].id;
+      await q("INSERT INTO private.fiscal_prospective_receipt(organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings) VALUES($1,$2,$3,$4,$5,$6,$7,'{}','{}')",[orgId,cap,randomUUID(),userId,oldDate,{[branchId]:1},{[branchId]:{daily_close_id:oldClose,digest:originalClose,window_end:'2026-09-02T01:00:00Z',confirmed_new_start:'2026-09-02'}}]);
+      const unchanged=await snapshot(),bk=randomUUID(),bn='QA-RAW-BATCH-'+randomUUID();
+      expect(await admission()).toMatchObject({success:true,mode:'fiscal',ready:false,error:'FISCAL_FRESH_RAW_BATCH_NOT_READY'});
+      expect(await batch(bk,bn)).toMatchObject({success:false,error:'FISCAL_FRESH_RAW_BATCH_NOT_READY'});
+      expect(await snapshot()).toEqual(unchanged);
+      await q("CREATE OR REPLACE FUNCTION private.fiscal_fresh_raw_batch_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$ SELECT true $$");
+      expect(await admission()).toMatchObject({success:true,mode:'fiscal',ready:true,business_date:calendar,eligible_cash_account_id:treasuryId,items:expect.arrayContaining([expect.objectContaining({raw_material_id:rawAId,unit_id:gramUnitId}),expect.objectContaining({raw_material_id:rawBId,unit_id:gramUnitId})])});
+      expect(await admission(viewUserId)).toMatchObject({success:false,error:'NOT_ALLOWED'});expect(await admission(otherBranchManageUserId)).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
+      expect(await batch(bk,bn,'cash',[items[0],items[0]])).toMatchObject({success:false,error:'FISCAL_PURCHASE_INPUT_UNSUPPORTED'});
+      expect(await batch(bk,bn,'cash',[{...items[0],unit_id:randomUUID()},items[1]])).toMatchObject({success:false,error:'FISCAL_RAW_PURCHASE_UNIT_UNVERIFIED'});
+      expect(await batch(bk,bn,'cash',items,manageUserId,bankId)).toMatchObject({success:false,error:'FISCAL_CASH_FUNDING_SOURCE_UNVERIFIED'});
+      expect(await snapshot()).toEqual(unchanged);
+      const beforeA=await rawQty(rawAId),beforeB=await rawQty(rawBId),beforeBatchClosing=await closing(calendar);
+      const payable=async()=>Number((await q<{n:string}>("SELECT COALESCE(sum(l.credit-l.debit),0)::text n FROM public.journal_entry_lines l JOIN public.journal_entries j ON j.id=l.journal_entry_id WHERE j.branch_id=$1 AND l.account_id=public.resolve_account_key($1,'ap')",[branchId]))[0].n);
+      const beforeAP=await payable();
+      const posted=await batch(bk,bn);
+      expect(posted,JSON.stringify(posted)).toMatchObject({success:true,replay:false,committed_revision:2});expect(posted.batch_ids).toHaveLength(2);expect(posted.ledger_ids).toHaveLength(2);
+      expect(await rawQty(rawAId)).toBe(beforeA+2);expect(await rawQty(rawBId)).toBe(beforeB+3);
+      const batchClosing=await closing(calendar);expect(batchClosing.cash_purchases-beforeBatchClosing.cash_purchases).toBe(44);expect(batchClosing.cash_after_outflows-beforeBatchClosing.cash_after_outflows).toBe(-44);
+      expect(batchClosing.cash_purchase_details.filter(x=>x.purchase_id===posted.purchase_id)).toMatchObject([{purchase_id:posted.purchase_id,cash_outflow:44}]);expect(await payable()).toBe(beforeAP);
+      const privateReceipt=(await q("SELECT raw_batch_ids,raw_price_manifest FROM private.fiscal_fresh_purchase_receipt WHERE operation_id=$1",[bk]))[0];
+      expect(privateReceipt).toMatchObject({raw_batch_ids:posted.batch_ids,raw_price_manifest:expect.arrayContaining([expect.objectContaining({raw_material_id:rawAId,unit_cost:10,source_digest:expect.any(String)}),expect.objectContaining({raw_material_id:rawBId,unit_cost:8,source_digest:expect.any(String)})])});
+      const postedState=await snapshot();expect(await batch(bk,bn,'cash',[...items].reverse())).toEqual({...posted,replay:true});expect(await batch(bk,bn,'cash',[{...items[0],quantity:4},items[1]])).toMatchObject({success:false,error:'FISCAL_PURCHASE_OPERATION_CONFLICT'});expect(await snapshot()).toEqual(postedState);
+      const credit=await batch(randomUUID(),'QA-RAW-BATCH-CREDIT-'+randomUUID(),'credit');
+      expect(credit,JSON.stringify(credit)).toMatchObject({success:true,replay:false,committed_revision:3});expect(await payable()).toBe(beforeAP+44);expect(await closing(calendar)).toEqual(batchClosing);expect(await oldDigest()).toBe(originalClose);
+      const afterBatch=await snapshot();
+      await client.query('SAVEPOINT raw_batch_failure');try{
+       await q("CREATE FUNCTION private.qa_raw_batch_failure() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'QA_RAW_BATCH_RECEIPT_FAILURE'; END $f$; CREATE TRIGGER qa_raw_batch_failure BEFORE INSERT ON private.fiscal_fresh_purchase_receipt FOR EACH ROW EXECUTE FUNCTION private.qa_raw_batch_failure();");
+       await expect(batch(randomUUID(),'QA-RAW-BATCH-FAIL-'+randomUUID())).rejects.toThrow(/QA_RAW_BATCH_RECEIPT_FAILURE/);
+      }finally{await client.query('ROLLBACK TO SAVEPOINT raw_batch_failure');await client.query('RELEASE SAVEPOINT raw_batch_failure');}
+      expect(await snapshot()).toEqual(afterBatch);
+    }finally{await client.query('ROLLBACK TO SAVEPOINT raw_batch_receipt_fixture');await client.query('RELEASE SAVEPOINT raw_batch_receipt_fixture');}
     const mismatch=await stateFor(calendar===(await setStart('00:00')).calendar?'23:59:59.999999':'00:00');
     expect(mismatch).not.toBe(calendar);
     expect(await issue(randomUUID(),'QA-WRONG-DATE-'+randomUUID(),calendar)).toMatchObject({success:false,error:'FISCAL_PURCHASE_DATE_UNVERIFIED'});

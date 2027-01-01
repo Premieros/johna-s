@@ -747,6 +747,14 @@
       ]
     },
     {
+      "name": "get_fiscal_raw_purchase_batch_admission",
+      "params": [
+        "branch_id",
+        "payment_method",
+        "raw_material_ids"
+      ]
+    },
+    {
       "name": "get_fiscal_recorded_financial_archive",
       "params": [
         "account_id",
@@ -1385,6 +1393,20 @@
         "treasury_id",
         "unit_cost",
         "unit_id",
+        "warehouse_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_raw_purchase_batch",
+      "params": [
+        "branch_id",
+        "business_date",
+        "invoice_number",
+        "items",
+        "operation_id",
+        "payment_method",
+        "supplier_id",
+        "treasury_id",
         "warehouse_id"
       ]
     },

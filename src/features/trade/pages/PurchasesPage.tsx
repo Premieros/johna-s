@@ -424,14 +424,18 @@ export function PurchasesPage() {
     const itemId=single?(single.line_type==='raw'?single.raw_material_id:single.product_id):null;
     const batchCandidate=validItems.length>1&&validItems.length<=50&&validItems.every(l=>l.line_type==='product')
       &&new Set(validItems.map(l=>l.product_id)).size===validItems.length;
+    const rawBatchCandidate=validItems.length>1&&validItems.length<=50&&validItems.every(l=>l.line_type==='raw')
+      &&new Set(validItems.map(l=>l.raw_material_id)).size===validItems.length;
     const {data:admission,error:admissionError}=batchCandidate
       ? await api.trade.getFiscalProductPurchaseBatchAdmission({p_branch_id:form.branch_id,p_product_ids:validItems.map(l=>l.product_id),p_payment_method:form.payment_method})
+      : rawBatchCandidate ? await api.trade.getFiscalRawPurchaseBatchAdmission({p_branch_id:form.branch_id,p_raw_material_ids:validItems.map(l=>l.raw_material_id),p_payment_method:form.payment_method})
       : await api.trade.getFiscalPurchaseAdmissionState({p_branch_id:form.branch_id,p_item_type:itemType,p_item_id:itemId,p_payment_method:form.payment_method});
     if(admissionError||!admission?.success||!admission.mode){
       show(lang==='ar'?'تعذر التأكد من الفترة المالية قبل حفظ المشتريات':'Could not verify the financial period before saving the purchase','error');return;
     }
     let fiscalPayload:Omit<Parameters<typeof api.trade.processFiscalPurchase>[0],'p_operation_id'|'p_invoice_number'>|null=null;
     let fiscalBatchPayload:Omit<Parameters<typeof api.trade.processFiscalProductPurchaseBatch>[0],'p_operation_id'|'p_invoice_number'>|null=null;
+    let fiscalRawBatchPayload:Omit<Parameters<typeof api.trade.processFiscalRawPurchaseBatch>[0],'p_operation_id'|'p_invoice_number'>|null=null;
     let storageKey='',payloadKey='';
     let pending:{key:string;operationId:string;invoiceNumber:string}|null=null;
     if(admission.mode==='fiscal'){
@@ -450,19 +454,34 @@ export function PurchasesPage() {
         treasuryId=fiscalFunding.selected;
       }
       if(batchCandidate){
-        if(!('items' in admission)||!Array.isArray(admission.items)||admission.items.length!==validItems.length
-          ||new Set(admission.items.map(row=>row.product_id)).size!==validItems.length){
+        const approvedItems='items' in admission&&Array.isArray(admission.items)?admission.items.filter((row):row is {product_id:string;unit_id:string;unit_name:string}=>'product_id' in row):[];
+        if(approvedItems.length!==validItems.length||new Set(approvedItems.map(row=>row.product_id)).size!==validItems.length){
           show(lang==='ar'?'تعذر التأكد من وحدات كل الأصناف في الفاتورة':'Could not verify every product unit in the invoice','error');return;
         }
         const items:Parameters<typeof api.trade.processFiscalProductPurchaseBatch>[0]['p_items']=[];
         for(const line of validItems){
-          const approved=admission.items.find(row=>row.product_id===line.product_id);
+          const approved=approvedItems.find(row=>row.product_id===line.product_id);
           const basis=approved?.unit_id&&approved.unit_name?fiscalPurchaseBasis(line,approved.unit_name):null;
           if(!approved||!basis){show(lang==='ar'?'وحدة أو مبلغ أحد الأصناف لا يطابق الوحدة المعتمدة دون تقريب.':'A product unit or amount cannot match its approved base unit without rounding.','error');return;}
           items.push({product_id:line.product_id,unit_id:approved.unit_id,quantity:basis.quantity,unit_cost:basis.unit_cost});
         }
         items.sort((a,b)=>a.product_id.localeCompare(b.product_id));
         fiscalBatchPayload={p_branch_id:form.branch_id,p_business_date:admission.business_date,p_supplier_id:form.supplier_id,p_warehouse_id:form.warehouse_id,
+          p_treasury_id:treasuryId,p_items:items,p_payment_method:payment};
+      }else if(rawBatchCandidate){
+        const approvedItems='items' in admission&&Array.isArray(admission.items)?admission.items.filter((row):row is {raw_material_id:string;unit_id:string;unit_name:string}=>'raw_material_id' in row):[];
+        if(approvedItems.length!==validItems.length||new Set(approvedItems.map(row=>row.raw_material_id)).size!==validItems.length){
+          show(lang==='ar'?'تعذر التأكد من وحدات كل الخامات في الفاتورة':'Could not verify every raw material unit in the invoice','error');return;
+        }
+        const items:Parameters<typeof api.trade.processFiscalRawPurchaseBatch>[0]['p_items']=[];
+        for(const line of validItems){
+          const approved=approvedItems.find(row=>row.raw_material_id===line.raw_material_id);
+          const basis=approved?.unit_id&&approved.unit_name?fiscalPurchaseBasis(line,approved.unit_name):null;
+          if(!approved||!basis){show(lang==='ar'?'وحدة أو مبلغ إحدى الخامات لا يطابق الوحدة المعتمدة دون تقريب.':'A raw material unit or amount cannot match its approved base unit without rounding.','error');return;}
+          items.push({raw_material_id:line.raw_material_id,unit_id:approved.unit_id,quantity:basis.quantity,unit_cost:basis.unit_cost});
+        }
+        items.sort((a,b)=>a.raw_material_id.localeCompare(b.raw_material_id));
+        fiscalRawBatchPayload={p_branch_id:form.branch_id,p_business_date:admission.business_date,p_supplier_id:form.supplier_id,p_warehouse_id:form.warehouse_id,
           p_treasury_id:treasuryId,p_items:items,p_payment_method:payment};
       }else{
         if(!single||!itemId||!itemType||!('item_id' in admission)||admission.item_id!==itemId||admission.item_type!==itemType||!admission.unit_name){
@@ -477,7 +496,7 @@ export function PurchasesPage() {
           p_unit_id:itemType==='product'?admission.unit_id!:null,p_quantity:basis.quantity,p_unit_cost:basis.unit_cost,p_payment_method:payment};
       }
       storageKey='fiscal-purchase-pending:'+user?.id+':'+form.branch_id;
-      payloadKey=JSON.stringify(fiscalPayload??fiscalBatchPayload);
+      payloadKey=JSON.stringify(fiscalPayload??fiscalBatchPayload??fiscalRawBatchPayload);
       try{
         const stored=sessionStorage.getItem(storageKey);
         if(stored){pending=JSON.parse(stored) as {key:string;operationId:string;invoiceNumber:string};
@@ -498,15 +517,17 @@ export function PurchasesPage() {
         return;
       }
       invoiceNumber=(serialRes as {number?:string}).number||'';
-      if(!invoiceNumber&&(fiscalPayload||fiscalBatchPayload)){show(lang==='ar'?'رقم الفاتورة غير متاح':'Invoice number unavailable','error');return;}
+      if(!invoiceNumber&&(fiscalPayload||fiscalBatchPayload||fiscalRawBatchPayload)){show(lang==='ar'?'رقم الفاتورة غير متاح':'Invoice number unavailable','error');return;}
       if(!invoiceNumber)invoiceNumber=generateInvoiceNumber('PUR');
     }
-    if((fiscalPayload||fiscalBatchPayload)&&!pending){
+    if((fiscalPayload||fiscalBatchPayload||fiscalRawBatchPayload)&&!pending){
       pending={key:payloadKey,operationId:crypto.randomUUID(),invoiceNumber};
       try{sessionStorage.setItem(storageKey,JSON.stringify(pending));}
       catch{show(lang==='ar'?'لا يمكن حفظ معرّف العملية بأمان':'Could not preserve the purchase operation safely','error');return;}
     }
-    const { data, error } = fiscalBatchPayload&&pending
+    const { data, error } = fiscalRawBatchPayload&&pending
+     ? await api.trade.processFiscalRawPurchaseBatch({...fiscalRawBatchPayload,p_operation_id:pending.operationId,p_invoice_number:pending.invoiceNumber})
+     : fiscalBatchPayload&&pending
      ? await api.trade.processFiscalProductPurchaseBatch({...fiscalBatchPayload,p_operation_id:pending.operationId,p_invoice_number:pending.invoiceNumber})
      : fiscalPayload&&pending
      ? await api.trade.processFiscalPurchase({...fiscalPayload,p_operation_id:pending.operationId,p_invoice_number:pending.invoiceNumber})
@@ -534,7 +555,7 @@ export function PurchasesPage() {
     }
     const result = data as RpcResult | null;
     if (!result?.success) {
-      if((fiscalPayload||fiscalBatchPayload)&&result?.success===false&&typeof result.error==='string'&&result.error!=='FISCAL_PURCHASE_OPERATION_CONFLICT'){try{sessionStorage.removeItem(storageKey);}catch{/* retain exact retry if storage fails */}}
+      if((fiscalPayload||fiscalBatchPayload||fiscalRawBatchPayload)&&result?.success===false&&typeof result.error==='string'&&result.error!=='FISCAL_PURCHASE_OPERATION_CONFLICT'){try{sessionStorage.removeItem(storageKey);}catch{/* retain exact retry if storage fails */}}
       const handled = interceptDbError(result?.detail || result?.error, 'purchase_create', 'تسجيل مشتريات', 'Create Purchase Invoice', { form, lineItems });
       if (!handled) {
         show(result?.detail || result?.error || t('error'), 'error');
@@ -542,8 +563,8 @@ export function PurchasesPage() {
       return;
     }
 
-    if((fiscalPayload||fiscalBatchPayload)&&!result.purchase_id){show(lang==='ar'?'لم تتأكد نتيجة الحفظ. أعد نفس المحاولة.':'The purchase result was not verified. Retry the same intent.','error');return;}
-    if(fiscalPayload||fiscalBatchPayload){try{sessionStorage.removeItem(storageKey);}catch{/* committed operation remains replay-safe */}setFiscalFunding(null);}
+    if((fiscalPayload||fiscalBatchPayload||fiscalRawBatchPayload)&&!result.purchase_id){show(lang==='ar'?'لم تتأكد نتيجة الحفظ. أعد نفس المحاولة.':'The purchase result was not verified. Retry the same intent.','error');return;}
+    if(fiscalPayload||fiscalBatchPayload||fiscalRawBatchPayload){try{sessionStorage.removeItem(storageKey);}catch{/* committed operation remains replay-safe */}setFiscalFunding(null);}
     await refreshRawPrices();
     await logAudit('create', 'purchases', result.purchase_id || '', { invoice: invoiceNumber, total: totalValue });
     show(t('saveSuccess'), 'success');
@@ -874,7 +895,7 @@ export function PurchasesPage() {
                       </select>
                     ) : (
                       <div className="flex gap-1">
-                        <select value={l.raw_material_id} onChange={(e) => updateRawMaterial(i, e.target.value)} className="min-w-0 flex-1 rounded-md border border-ui-border bg-ui-surface px-2 py-1.5 text-sm">
+                        <select aria-label={lang==='ar'?('الخامة '+(i+1)):('Raw material '+(i+1))} value={l.raw_material_id} onChange={(e) => updateRawMaterial(i, e.target.value)} className="min-w-0 flex-1 rounded-md border border-ui-border bg-ui-surface px-2 py-1.5 text-sm">
                           <option value="">--</option>
                           {rawMaterials.map((rm) => <option key={rm.id} value={rm.id}>{rm.name}</option>)}
                         </select>
