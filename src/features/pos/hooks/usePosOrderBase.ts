@@ -14,6 +14,7 @@ import { resolveOrderBindingForSave } from '../utils/orderBinding';
 import { cartLineKey, cartToItems, orderItemLineKey, orderItemsToCart, sameCartConfiguration } from '../utils/cart';
 import { APPROVED_FIXED_THERMAL_WIDTH_MM, buildReceiptFixedTemplate, buildReceiptHtml, buildReceiptThermalText, buildKitchenTicketHtml, openPrintWindow, ReceiptPrintApprovalError, type ReceiptData } from '../utils/printing';
 import { fetchOrderForWorkspace } from '../services/posOrders';
+import { orderLoadDiagnostic } from '../utils/orderLoadDiagnostic';
 import { sendOrderToKitchen } from '../services/kitchenHandoff';
 import { enqueueCloudOpenOrderPrint, getCloudOpenOrderPrintState } from '../services/cloudPrint';
 import { createSaleOperationKey, processSaleForOrder, nextInvoiceNumber, fetchBranchWarehouseId, type ProcessSalePayload } from '../services/payment';
@@ -211,7 +212,8 @@ export function usePosOrder(input: UsePosOrderInput) {
         if (cancelled) return;
         setCartState(EMPTY_CART);
         setOrderLoading(false);
-        workspaceFeedbackRef.current.show(error instanceof Error ? error.message : 'ORDER_LOAD_FAILED', 'error');
+        const diagnostic = orderLoadDiagnostic(error);
+        workspaceFeedbackRef.current.show(diagnostic.message, 'error', diagnostic.context);
       });
     return () => { cancelled = true; };
   }, [orderId, branchId, setCart]);
