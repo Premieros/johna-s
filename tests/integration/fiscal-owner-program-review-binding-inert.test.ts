@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import type pg from 'pg';
 import {getDbUrl,openDb} from './db';
+import {attachRawComponentToUnit} from './componentTestFixtures';
 import {canImpersonate,runAs,runAsPersist,seedRlsFixture,type RlsIds} from './rls';
 const url=getDbUrl(),local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname);
 describe.skipIf(!local)('actual owner recorded source bundle and explicit final review binding',()=>{
@@ -28,6 +29,18 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   async function read(sql:string,args:unknown[],actor=owner){const r=await runAs(db,actor,sql,args);expect(r.error).toBeUndefined();return r.rows[0]?.r as Record<string,unknown>;}
   const recorded=await write('SELECT public.process_treasury_deposit($1,$2,$3,$4) r',[ids.branchA,cashId,9,'QA recorded before review']);
   expect(recorded,JSON.stringify(recorded)).toMatchObject({success:true});
+  const product=randomUUID(),unit=randomUUID();
+  await db.query("UPDATE public.warehouses SET is_default=(id=$1::uuid) WHERE branch_id=$2",[ids.whA,ids.branchA]);
+  await db.query("INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active) VALUES($1,'QA owner source sale',$2,10,20,true)",[product,ids.branchA]);
+  await db.query("INSERT INTO public.inventory_units(id,code,name,unit_type,branch_id,cost_price,sale_price,is_active) VALUES($1,$2,'QA owner sale unit','ready',$3,10,20,true)",[unit,randomUUID(),ids.branchA]);
+  await db.query('INSERT INTO public.product_unit_links(product_id,unit_id,quantity) VALUES($1,$2,1)',[product,unit]);
+  await db.query('INSERT INTO public.inventory_unit_batches(unit_id,branch_id,warehouse_id,quantity,unit_cost) VALUES($1,$2,$3,10,10)',[unit,ids.branchA,ids.whA]);
+  await attachRawComponentToUnit(db,unit,ids.branchA,ids.whA,10,10);await db.query('UPDATE public.settings SET tax_enabled=false,tax_rate=0');
+  const saleNumber=await write('SELECT public.next_fiscal_pos_sale_number($1,$2,NULL) r',[ids.branchA,ids.shiftA],ids.users.cashier);
+  expect(saleNumber).toMatchObject({success:true,number:expect.any(String)});
+  const actualSale=await write(`SELECT public.process_sale_split_idempotent(p_client_operation_key := $7,p_invoice_number := $1,p_branch_id := $2,p_warehouse_id := $3,p_customer_id := NULL,p_salesperson_id := NULL,
+    p_subtotal := 20,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 20,p_payments := $4::jsonb,p_status := 'completed',p_items := $5::jsonb,p_shift_id := $6,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) r`,[saleNumber.number,ids.branchA,ids.whA,JSON.stringify([{payment_method:'cash',amount:5},{payment_method:'card',amount:15}]),JSON.stringify([{product_id:product,unit_name:'piece',quantity:1,unit_price:20,discount_amount:0,bonus_quantity:0,total:20}]),ids.shiftA,'sale:'+randomUUID()],ids.users.cashier);
+  expect(actualSale,JSON.stringify(actualSale)).toMatchObject({success:true,sale_id:expect.any(String)});
   const original=(await db.query("SELECT md5(to_jsonb(t)::text) digest FROM public.treasury_accounts t WHERE id=$1",[cashId])).rows;
   const old=(await db.query("SELECT id,md5(to_jsonb(d)::text) digest FROM public.daily_closes d WHERE branch_id=$1",[ids.branchA])).rows;
   const scope=await read('SELECT public.get_owner_period_opening_candidates($1,$2,$3) r',[ids.branchA,start,end]);
@@ -96,6 +109,11 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   expect(openProof.event_coverage.event_count).toBe(openProof.event_coverage.recorded_effect_count+openProof.event_coverage.event_unresolved_count);
   expect(openProof.event_coverage.event_unresolved_count).toBeGreaterThan(0);
   expect(openProof.event_coverage.recorded_effect_count).toBeGreaterThan(0);
+  expect(openProof.event_coverage.family_summary.sale.recorded_effect_count).toBeGreaterThan(0);
+  expect(openProof.event_coverage.family_summary.sale_payment.recorded_effect_count).toBeGreaterThanOrEqual(2);
+  // Inventory-unit/component ledger entries are distinct from proven physical stock.
+  // Their existence cannot certify the complete inventory movement or final close.
+  expect(openProof.event_coverage.financial_complete).toBe(false);
   expect(openProof.old_origin_count).toBeGreaterThan(0);
   expect(openProof.new_origin_count).toBeGreaterThan(0);
   expect(openProof.current_source_count).toBe(openProof.old_origin_count+openProof.new_origin_count+openProof.unresolved_count);

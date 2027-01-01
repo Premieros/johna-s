@@ -53,6 +53,14 @@ describe.skipIf(!local)('existing post-cutoff source date recognition (no replay
   src.waste=await row("INSERT INTO public.waste_entries(branch_id,waste_category_id,waste_type,product_id,quantity,unit_cost,warehouse_id,status,created_at,updated_at,approved_at) VALUES($1,$2,'finished_good',$3,1,1,$4,'approved',$5,$5,$5) RETURNING id",[ids.branchA,cat,ids.prodA,ids.whA,overnight]);
   src.order=await row("INSERT INTO public.orders(order_number,branch_id,order_type,status,cashier_id,created_at,updated_at) VALUES($1,$2,'dine_in','open',$3,$4,$5) RETURNING id",[randomUUID(),ids.branchA,ids.users.cashier,oldEvent,overnight]);
   src.bank=await row("INSERT INTO public.bank_reconciliations(branch_id,treasury_account_id,statement_date,statement_balance,book_balance,difference,status,created_at) VALUES($1,$2,$3,0,0,0,'open',$4) RETURNING id",[ids.branchA,ids.treasuryBankA,through,overnight]);
+  const unit=await row("INSERT INTO public.inventory_units(code,name,unit_type,branch_id,cost_price,sale_price,is_active) VALUES($1,'QA lifecycle unit','ready',$2,2,10,true) RETURNING id",[randomUUID(),ids.branchA]);
+  src.unitEntry=await row("INSERT INTO public.inventory_unit_entries(unit_id,branch_id,warehouse_id,quantity,unit_cost,entry_type,reference_type,reference_id,created_at) VALUES($1,$2,$3,-1,2,'sale','sale',$4,$5) RETURNING id",[unit,ids.branchA,ids.whA,src.sale,overnight]);
+  src.purchaseLine=await row("INSERT INTO public.purchase_items(purchase_id,product_id,quantity,unit_cost,total,created_at) VALUES($1,$2,1,10,10,$3) RETURNING id",[src.purchase,ids.prodA,overnight]);
+  src.receiptLine=await row("INSERT INTO public.purchase_receipt_items(receipt_id,purchase_item_id,quantity_received,unit_cost) VALUES($1,$2,1,10) RETURNING id",[src.receipt,src.purchaseLine]);
+  const destProduct=await row("INSERT INTO public.products(name,branch_id,cost_price,sale_price,is_active) VALUES('QA destination item',$1,10,10,true) RETURNING id",[sibling]);
+  src.transferLine=await row("INSERT INTO public.warehouse_transfer_items(transfer_id,product_id,destination_product_id,quantity,unit_cost,created_at) VALUES($1,$2,$3,1,10,$4) RETURNING id",[src.transfer,ids.prodA,destProduct,oldEvent]);
+  src.countLine=await row("INSERT INTO public.stock_count_items(stock_count_id,product_id,system_quantity,counted_quantity,unit_cost) VALUES($1,$2,10,9,10) RETURNING id",[src.count,ids.prodA]);
+  src.bankLine=await row("INSERT INTO public.bank_statement_lines(reconciliation_id,statement_date,description,amount,created_at) VALUES($1,$2,'QA old statement',17,$3) RETURNING id",[src.bank,through,overnight]);
  },30000);
  afterAll(async()=>{if(db){await db.query('ROLLBACK').catch(()=>{});await db.end();}});
  it('recognizes source-specific actual recorded dates, distinguishes lifecycle, conflicts and both branch effects without modifying them',async ctx=>{
@@ -82,6 +90,11 @@ describe.skipIf(!local)('existing post-cutoff source date recognition (no replay
   for(const [kind,key] of [['sale','sale'],['sale_payment','tender'],['expense','expense'],['customer_payment','customer'],['supplier_payment','supplier'],['purchase','purchase'],['purchase_receipt','receipt'],['warehouse_transfer','transfer'],['stock_count','count'],['waste','waste']]){
    expect(event(kind,src[key]),kind).toMatchObject({recognition_status:'recognized_lifecycle',effective_date:day});
   }
+  expect(event('inventory_unit_entry',src.unitEntry)).toMatchObject({recognition_status:'recognized_new',effective_date:day});
+  for(const [kind,key] of [['purchase_item','purchaseLine'],['purchase_receipt_item','receiptLine'],['stock_count_item','countLine'],['warehouse_transfer_item','transferLine']])
+   expect(event(kind,src[key]),kind).toMatchObject({recognition_status:'recognized_lifecycle',effective_date:day});
+  expect(event('warehouse_transfer_item',src.transferLine,sibling,'destination')).toMatchObject({recognition_status:'unresolved_window'});
+  expect(event('bank_statement_line',src.bankLine)).toMatchObject({recognition_status:'late_old_effective_date'});
   expect(event('warehouse_transfer',src.transfer,sibling,'destination')).toMatchObject({recognition_status:'unresolved_window'});
   expect(event('order',src.order)).toMatchObject({recognition_status:'cross_boundary_open_work'});
   expect(event('bank_reconciliation',src.bank)).toMatchObject({recognition_status:'late_old_effective_date'});

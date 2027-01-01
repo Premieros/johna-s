@@ -12,7 +12,7 @@ describe.skipIf(!local)('existing recorded party book carry without owner reentr
  async function row(sql:string,p:unknown[]=[]){return String((await q(sql,p))[0].id);}
  async function ts(d:string,t:string){return (await q("SELECT (($1::date+$2::time) AT TIME ZONE 'Africa/Cairo') AS event_instant",[d,t]))[0].event_instant as Date;}
  async function closure(branch:string,d:string,ws:Date,we:Date){
-  return row("INSERT INTO public.daily_closes(branch_id,business_date,status,created_at,closed_at,report_snapshot) VALUES($1,$2,'closed',$3::timestamptz+interval '1 minute',$3::timestamptz+interval '1 minute',$4::jsonb) RETURNING id",[branch,d,we,JSON.stringify({business_day_mode:'fixed_time',window_start:ws.toISOString(),window_end:we.toISOString(),cash_after_outflows:0,payment_methods:[],currency:'EGP'})]);
+  return row("INSERT INTO public.daily_closes(branch_id,business_date,status,created_at,closed_at,report_snapshot) VALUES($1,$2,'closed',$3::timestamptz,$3::timestamptz,$4::jsonb) RETURNING id",[branch,d,we,JSON.stringify({business_day_mode:'fixed_time',window_start:ws.toISOString(),window_end:we.toISOString(),cash_after_outflows:0,payment_methods:[],currency:'EGP'})]);
  }
  async function journal(branch:string,declared:string,ref:string,refId:string|null,refNumber:string|null,at:Date,lines:Array<[string,number,number]>){
   const j=await row("INSERT INTO public.journal_entries(entry_number,branch_id,entry_date,reference_type,reference_id,reference_number,description,created_at) VALUES($1,$2,$3,$4,$5,$6,'QA source',$7) RETURNING id",[randomUUID(),branch,declared,ref,refId,refNumber,at]);
@@ -21,7 +21,7 @@ describe.skipIf(!local)('existing recorded party book carry without owner reentr
  }
  beforeAll(async()=>{
   db=openDb(url!);await db.connect();await db.query("BEGIN; SET LOCAL timezone='UTC'");ids=await seedRlsFixture(db);available=await canImpersonate(db);if(!available)return;
-  const dates=(await q("SELECT d::text current_day,(d-2)::text closed_day,(d-1)::text first_new_day FROM (SELECT (statement_timestamp() AT TIME ZONE 'Africa/Cairo')::date d)x"))[0];
+  const dates=(await q("SELECT d::text current_day,(d-2)::text closed_day,(d-1)::text first_new_day FROM (SELECT ((statement_timestamp() AT TIME ZONE 'Africa/Cairo')-interval '3 hours')::date d)x"))[0];
   today=dates.current_day;through=dates.closed_day;day=dates.first_new_day;cutoff=await ts(day,'03:00');terminal=await ts(today,'03:00');
   org=(await q('SELECT organization_id FROM public.branches WHERE id=$1',[ids.branchA]))[0].organization_id;
   await q("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','accounting.treasury.transfer','shifts.report.shift','shifts.day_close','customers.view','suppliers.view','inventory.view','raw_materials.view','inventory.ledger.view','warehouses.view','reports.costing','pos.view','pos.kds_view','shifts.view','waste.view','approvals.review','purchases.view','purchases.requests','purchases.rfq','purchases.receiving','production.manage','expenses.manage','sales.payment.receive','procurement.payment.create'])]);
@@ -31,10 +31,12 @@ describe.skipIf(!local)('existing recorded party book carry without owner reentr
   cashA=(await q("SELECT id FROM public.treasury_accounts WHERE branch_id=$1 AND account_type='cash' AND scope='branch' AND is_active ORDER BY is_primary DESC,id LIMIT 1",[ids.branchA]))[0].id;
   async function map(key:string){return (await q("SELECT account_id FROM public.account_mappings WHERE branch_id=$1 AND semantic_key=$2",[ids.branchA,key]))[0].account_id as string;}
   revenue=await map('revenue');expenseGl=await map('expense_default');
-  await q("INSERT INTO public.branch_settings(branch_id,currency,business_day_mode,business_day_start,business_day_end) VALUES($1,'EGP','fixed_time','03:00','03:00'),($2,'EGP','fixed_time','02:30','02:30') ON CONFLICT(branch_id) DO UPDATE SET business_day_mode=excluded.business_day_mode,business_day_start=excluded.business_day_start,business_day_end=excluded.business_day_end,currency='EGP'",[ids.branchA,sibling]);
-  await q("INSERT INTO public.business_day_state(branch_id,business_date,started_at,updated_at) VALUES($1,$3,transaction_timestamp(),transaction_timestamp()),($2,$3,transaction_timestamp(),transaction_timestamp()) ON CONFLICT(branch_id) DO UPDATE SET business_date=excluded.business_date,started_at=excluded.started_at,updated_at=excluded.updated_at",[ids.branchA,sibling,today]);
+  await q("INSERT INTO public.branch_settings(branch_id,currency,business_day_mode,business_day_start,business_day_end,updated_at) VALUES($1,'EGP','fixed_time','03:00','03:00',$3),($2,'EGP','fixed_time','02:30','02:30',$3) ON CONFLICT(branch_id) DO UPDATE SET business_day_mode=excluded.business_day_mode,business_day_start=excluded.business_day_start,business_day_end=excluded.business_day_end,currency='EGP',updated_at=excluded.updated_at",[ids.branchA,sibling,cutoff]);
+  const siblingToday=(await q("SELECT private.current_fixed_business_date($1,statement_timestamp())::text d",[sibling]))[0].d;
+  await q("INSERT INTO public.business_day_state(branch_id,business_date,started_at,updated_at) VALUES($1,$3,$4,transaction_timestamp()),($2,$5,$6,transaction_timestamp()) ON CONFLICT(branch_id) DO UPDATE SET business_date=excluded.business_date,started_at=excluded.started_at,updated_at=excluded.updated_at",[ids.branchA,sibling,today,terminal,siblingToday,await ts(siblingToday,'02:30')]);
   await closure(ids.branchA,through,await ts(through,'03:00'),cutoff);await closure(ids.branchA,day,cutoff,terminal);
   await closure(sibling,through,await ts(through,'02:30'),await ts(day,'02:30'));await closure(sibling,day,await ts(day,'02:30'),await ts(today,'02:30'));
+  if(siblingToday!==today)await closure(sibling,today,await ts(today,'02:30'),await ts(siblingToday,'02:30'));
 
   const old=await ts(through,'12:00');
   const oldNumber=randomUUID();
