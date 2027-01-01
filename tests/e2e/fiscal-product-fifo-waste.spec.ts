@@ -147,3 +147,23 @@ test('actual Waste Center records and approves a dated ready product through the
   {path:'/rest/v1/rpc/process_fiscal_product_waste_action',body:expect.objectContaining({p_action:'approve',p_origin:'direct',p_waste_id:waste,p_business_date:'2027-01-01',p_expected_digest:'a'.repeat(32)})}
  ]);
 });
+
+test('actual Waste Center shows report scope failure instead of a zero and requests explicit selected dates',async({page})=>{
+ await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
+ await mockInventoryBackend(page,true);
+ const requests:Record<string,unknown>[]=[];
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_waste_report`,route=>{
+  const p=route.request().postDataJSON();requests.push(p);
+  if(p.p_from_date==='2027-01-01'&&p.p_to_date==='2027-01-01')return route.fulfill({json:[{waste_category:'Proved category',waste_type:'finished_good',total_quantity:4,total_cost:40.02,entry_count:2}]});
+  return route.fulfill({status:400,json:{code:'P0001',message:'FISCAL_WASTE_REPORT_DATE_RANGE_UNVERIFIED'}});
+ });
+ await login(page);await page.goto('/#/waste-center');
+ await page.getByRole('button',{name:'Report',exact:true}).click();
+ await expect(page.getByText('This period range is not verified. Select the exact first new business date only.')).toBeVisible();
+ await page.getByLabel('From date',{exact:true}).fill('2027-01-01');
+ await page.getByLabel('To date',{exact:true}).fill('2027-01-01');
+ await page.getByRole('button',{name:'Show',exact:true}).click();
+ await expect(page.getByText('Proved category',{exact:true})).toBeVisible();
+ await expect(page.getByText('Recorded waste value is not an ending balance or a financial journal.')).toBeVisible();
+ expect(requests[requests.length-1]).toMatchObject({p_branch_id:BRANCH_ID,p_from_date:'2027-01-01',p_to_date:'2027-01-01'});
+});

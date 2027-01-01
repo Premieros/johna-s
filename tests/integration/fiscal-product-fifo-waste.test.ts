@@ -26,7 +26,7 @@ describe.skipIf(!local)('private prospective actual ready-product FIFO waste and
   org=(await q('SELECT organization_id FROM public.branches WHERE id=$1',[ids.branchA]))[0].organization_id;
   await q("UPDATE public.roles SET permissions=permissions||'[\"waste.create\",\"waste.approve\",\"production.manage\"]'::jsonb WHERE role='branch_manager'");
   await q("UPDATE public.roles SET permissions='[\"waste.create\"]'::jsonb WHERE role='cashier'");
-  await q("UPDATE public.roles SET permissions=permissions||'[\"accounts.view\",\"reports.financial\",\"history.unlimited\",\"accounting.reconciliation.manage\",\"inventory.view\",\"inventory.ledger.view\",\"warehouses.view\",\"products.view\"]'::jsonb WHERE role='owner'");
+  await q("UPDATE public.roles SET permissions=permissions||'[\"accounts.view\",\"reports.financial\",\"history.unlimited\",\"accounting.reconciliation.manage\",\"inventory.view\",\"inventory.ledger.view\",\"warehouses.view\",\"products.view\",\"waste.report\"]'::jsonb WHERE role='owner'");
   category=(await q("SELECT id FROM public.waste_categories WHERE is_active AND name_en='Finished Goods Waste'"))[0].id;
   await q("INSERT INTO public.warehouses(id,name,branch_id,is_active) VALUES($1,'QA other warehouse',$2,true)",[otherWarehouse,ids.branchA]);
   for(const product of [a,b]){
@@ -81,6 +81,12 @@ describe.skipIf(!local)('private prospective actual ready-product FIFO waste and
   }finally{await db.query('ROLLBACK TO SAVEPOINT qa_waste_proof_fail');await db.query('RELEASE SAVEPOINT qa_waste_proof_fail');}
   expect(await action('approve','direct',null,direct,{reason:null})).toMatchObject({status:'approved',recorded_value:10,gl_posted:false});
   expect(await qty(b)).toBe(3);
+  const aggregate=await runAsPersist(db,ids.users.owner,'SELECT * FROM public.get_waste_report($1,$2,$2)',[ids.branchA,day]);expect(aggregate.error).toBeUndefined();
+  const cname=(await q('SELECT name FROM public.waste_categories WHERE id=$1',[category]))[0].name;
+  expect(aggregate.rows.map(z=>[z.waste_category,z.waste_type,Number(z.total_quantity),Number(z.total_cost),Number(z.entry_count)])).toEqual([[cname,'finished_good',4,40.02,2]]);
+  expect((await runAs(db,ids.users.owner,'SELECT * FROM public.get_waste_report($1,$2,$2)',[ids.branchA,oldDay])).error).toContain('FISCAL_WASTE_REPORT_DATE_RANGE_UNVERIFIED');
+  expect((await runAs(db,ids.users.owner,'SELECT * FROM public.get_waste_report($1,$2,$3)',[ids.branchA,oldDay,day])).error).toContain('FISCAL_WASTE_REPORT_DATE_RANGE_UNVERIFIED');
+
   expect((await q("SELECT count(*)::int n FROM public.journal_entries WHERE reference_type='waste' AND reference_id=ANY($1::uuid[])",[[first,rejected,direct]]))[0].n).toBe(0);
   const report=await call("SELECT public.get_fiscal_recorded_financial_archive($1,$2,$2,'inventory',NULL,'product',$3,$4) r",[ids.branchA,day,a,ids.whA],ids.users.owner);
   expect(report,JSON.stringify(report)).toMatchObject({success:true,full_quantity:null,full_value:null,recorded_product_waste_movement:{success:true,recorded_waste_available:true,recorded_waste_documents:1,recorded_quantity_removed:3,recorded_fifo_value:30.02,gl_posted:false,opening_assessed:false,full_balance:false}});
@@ -88,6 +94,7 @@ describe.skipIf(!local)('private prospective actual ready-product FIFO waste and
    await q("UPDATE public.inventory_ledger SET reference_number='QA-TAMPER' WHERE reference_type='waste' AND reference_id=$1",[first]);
    const changed=await call("SELECT public.get_fiscal_recorded_financial_archive($1,$2,$2,'inventory',NULL,'product',$3,$4) r",[ids.branchA,day,a,ids.whA],ids.users.owner);
    expect(changed).toMatchObject({success:true,recorded_product_waste_movement:{success:false,error:'FISCAL_PRODUCT_WASTE_REPORT_SOURCE_CHANGED'}});
+   expect((await runAs(db,ids.users.owner,'SELECT * FROM public.get_waste_report($1,$2,$2)',[ids.branchA,day])).error).toContain('FISCAL_WASTE_REPORT_SOURCE_UNVERIFIED');
   }finally{await db.query('ROLLBACK TO SAVEPOINT qa_waste_source_changed');await db.query('RELEASE SAVEPOINT qa_waste_source_changed');}
   expect(await rev()).toBe(6);expect((await q('SELECT md5(to_jsonb(c)::text) d FROM public.daily_closes c WHERE id=$1',[oldClose]))[0].d).toBe(oldDigest);
  });

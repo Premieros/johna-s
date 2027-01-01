@@ -283,30 +283,44 @@ export function WasteCenterPage() {
 }
 
 function WasteReport({ ar, branchFilter }: { ar: boolean; branchFilter: string | null }) {
-  const [rows, setRows] = useState<Record<string, unknown>[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [filters,setFilters]=useState(()=>({from:new Date(Date.now()-30*86400000).toISOString().slice(0,10),to:new Date().toISOString().slice(0,10)}));
+  const [selected,setSelected]=useState(filters);
+  const [attempt,setAttempt]=useState(0);
+  const [result,setResult]=useState<{scope:string;state:'loading'|'ready'|'error';rows:Record<string,unknown>[];message?:string}>({scope:'',state:'loading',rows:[]});
+  const scope=JSON.stringify([branchFilter,selected.from,selected.to,attempt]);
 
   useEffect(() => {
-    void (async () => {
-      try {
-        const to = new Date().toISOString().slice(0, 10);
-        const from = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
-        setRows(await loadWasteReport({
-          branchId: branchFilter,
-          fromDate: from,
-          toDate: to,
-        }));
-      } catch { /* optional report */ }
-      setLoading(false);
-    })();
-  }, [branchFilter]);
+    let current=true;
+    setResult({scope,state:'loading',rows:[]});
+    if(!branchFilter){setResult({scope,state:'error',rows:[],message:ar?'اختر الفرع أولاً.':'Select a branch first.'});return;}
+    void loadWasteReport({branchId:branchFilter,fromDate:selected.from,toDate:selected.to}).then(rows=>{
+      if(current)setResult({scope,state:'ready',rows});
+    }).catch((err:unknown)=>{
+      if(!current)return;
+      const code=String((err as {message?:string})?.message||'');
+      const messages:Record<string,string>={
+        FISCAL_WASTE_REPORT_OWNER_SCOPE_REQUIRED:ar?'عرض تقرير الفترة يتطلب المالك والصلاحيات المحددة.':'This period report requires owner review permissions.',
+        FISCAL_WASTE_REPORT_DATE_RANGE_UNVERIFIED:ar?'الفترة المطلوبة غير مثبتة. اختر يوم البداية الجديد وحده.':'This period range is not verified. Select the exact first new business date only.',
+        FISCAL_WASTE_REPORT_BOUNDARY_UNVERIFIED:ar?'حد الفترة غير مثبت. لا يمكن عرض التقرير.':'The period boundary is not verified.',
+        FISCAL_WASTE_REPORT_SOURCE_UNVERIFIED:ar?'حركات الهالك في هذا النطاق ليست مثبتة بالكامل. لم يُفترض صفر.':'Waste movements in this scope are not fully proved. No zero was inferred.'
+      };
+      setResult({scope,state:'error',rows:[],message:messages[code]||(ar?'تعذر تحميل التقرير. أعد المحاولة.':'Could not load the report. Try again.')});
+    });
+    return()=>{current=false;};
+  },[ar,branchFilter,scope,selected.from,selected.to]);
 
-  if (loading) return <div className="text-ui-muted text-sm py-4">{ar ? 'جاري التحميل...' : 'Loading...'}</div>;
-  if (!rows.length) return <div className="text-ui-muted text-sm py-4">{ar ? 'لا توجد بيانات' : 'No data'}</div>;
-
+  const current=result.scope===scope;
+  const rows=current&&result.state==='ready'?result.rows:[];
   return (
     <div className="rounded-2xl border border-ui-border bg-ui-surface p-4 shadow-ui-sm">
-      <h3 className="font-bold text-ui-text mb-3">{ar ? 'تقرير آخر 30 يوم' : 'Last 30 Days Report'}</h3>
+      <h3 className="font-bold text-ui-text mb-3">{ar?'تقرير الهالك':'Waste Report'}</h3>
+      <div className="flex flex-wrap items-end gap-2 mb-3">
+        <Input label={ar?'من تاريخ':'From date'} type="date" value={filters.from} max={filters.to} onChange={e=>setFilters(f=>({...f,from:e.target.value}))}/>
+        <Input label={ar?'إلى تاريخ':'To date'} type="date" value={filters.to} min={filters.from} onChange={e=>setFilters(f=>({...f,to:e.target.value}))}/>
+        <Button disabled={!filters.from||!filters.to||filters.from>filters.to||!branchFilter} onClick={()=>{setSelected({...filters});setAttempt(x=>x+1);}}>{ar?'عرض':'Show'}</Button>
+      </div>
+      {!current||result.state==='loading'?<p role="status">{ar?'جاري التحميل...':'Loading...'}</p>:result.state==='error'?<p role="alert" className="text-ui-danger">{result.message}</p>:rows.length===0?<p>{ar?'لا توجد حركات في هذا النطاق.':'No movements in this scope.'}</p>:<>
+      <p className="mb-2 text-xs text-ui-subtle">{ar?'قيمة الهالك المسجلة ليست رصيدًا نهائيًا أو قيدًا ماليًا.':'Recorded waste value is not an ending balance or a financial journal.'}</p>
       <table className="w-full text-sm">
         <thead><tr className="border-b border-ui-border text-ui-muted">
           <th className="py-2 text-start">{ar ? 'الفئة' : 'Category'}</th>
@@ -325,6 +339,7 @@ function WasteReport({ ar, branchFilter }: { ar: boolean; branchFilter: string |
           </tr>
         ))}</tbody>
       </table>
+      </>}
     </div>
   );
 }
