@@ -2,7 +2,7 @@
 -- No capture, posting, sealing, receipt creation, or fiscal readiness activation.
 BEGIN;
 CREATE FUNCTION public.preview_fiscal_owner_opening(p_branch_id uuid,p_through_date date,p_expected_digest text,p_choices jsonb)
-RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path TO public, pg_temp AS $$
 DECLARE org uuid; scope uuid[]; cap_id uuid; capture_count bigint; revisions jsonb; plan jsonb;
 BEGIN
  IF NOT public.can_review_fiscal_period(p_branch_id) THEN
