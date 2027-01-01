@@ -1,7 +1,9 @@
 import {useEffect,useRef,useState} from 'react';
 import {accounting} from '@/api';
-import type {FiscalOwnerHoldingsEvidence,FiscalOwnerHoldingsRow,FiscalOwnerAtomicDryRun,FiscalOwnerReportingOpeningPlan} from '@/api/domains/accounting';
+import type {FiscalOwnerHoldingsEvidence,FiscalOwnerHoldingsRow,FiscalOwnerAtomicDryRun,FiscalOwnerReportingOpeningPlan,FiscalProgramBalanceRow} from '@/api/domains/accounting';
 import {useBranches} from '@/hooks/useBranches';
+import {OwnerProgramBalanceReview,programBalanceLabel,programNeedsNoReentry} from './OwnerProgramBalanceReview';
+import {OwnerFinalReviewBinding} from './OwnerFinalReviewBinding';
 
 type Props={branch:string;sourceClass:'selected_period_review'|'late_coordinate_review';reviewReference:string;sourceDigest:string;ar:boolean};
 type Input={mode:''|'document_candidate'|'unavailable';date:string;reference:string;amount:string;currency:string};
@@ -26,11 +28,12 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
  const [input,setInput]=useState<Record<string,Input>>({}),[dirty,setDirty]=useState<string[]>([]);
  const [dryRun,setDryRun]=useState<FiscalOwnerAtomicDryRun|null>(null);
  const dryRequest=useRef<string|null>(null);
+ const [programRows,setProgramRows]=useState<Record<string,FiscalProgramBalanceRow>>({});
  const [openingPlan,setOpeningPlan]=useState<FiscalOwnerReportingOpeningPlan|null>(null);
  const openingIntent=useRef<{digest:string;request:string}|null>(null);
  const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[saved,setSaved]=useState(false);
  const generation=useRef(0),controller=useRef<AbortController|null>(null),prepareRequest=useRef<string|null>(null),saveRequest=useRef<{id:string;payload:string}|null>(null);
- useEffect(()=>{generation.current++;controller.current?.abort();prepareRequest.current=null;saveRequest.current=null;dryRequest.current=null;setDryRun(null);openingIntent.current=null;setOpeningPlan(null);setScope(null);setPage(null);setInput({});setDirty([]);setFilterBranch('');setKind('');setOffset(0);setBusy(false);setMessage('');setSaved(false);
+ useEffect(()=>{generation.current++;controller.current?.abort();prepareRequest.current=null;saveRequest.current=null;dryRequest.current=null;setDryRun(null);openingIntent.current=null;setOpeningPlan(null);setProgramRows({});setScope(null);setPage(null);setInput({});setDirty([]);setFilterBranch('');setKind('');setOffset(0);setBusy(false);setMessage('');setSaved(false);
  return()=>{generation.current++;controller.current?.abort();};},[branch,sourceClass,reviewReference,sourceDigest]);
  function begin(){const token=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;setBusy(true);setMessage('');return{token,abort};}
  function validScope(p:FiscalOwnerHoldingsEvidence|null|undefined){
@@ -56,7 +59,7 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
  }
  async function prepare(){
   if(busy||dirty.length)return;
-  const {token,abort}=begin();setSaved(false);setDryRun(null);dryRequest.current=null;openingIntent.current=null;setOpeningPlan(null);
+  const {token,abort}=begin();setProgramRows({});setSaved(false);setDryRun(null);dryRequest.current=null;openingIntent.current=null;setOpeningPlan(null);
   const req=prepareRequest.current??crypto.randomUUID();prepareRequest.current=req;
   try{
    const r=await accounting.prepareFiscalOwnerHoldingsEvidence({p_branch_id:branch,p_source_class:sourceClass,p_review_id:reviewReference,p_source_digest:sourceDigest,p_request_id:req},abort.signal);
@@ -165,6 +168,7 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
   <p>{l('يمكن تسجيل مبلغ مستند الخزنة أو البنك وعملته فقط إن كان معروفًا. الصفر المدخل صراحة يختلف عن عدم معرفة المبلغ. لا يعتمد كرصيد افتتاحي تلقائيًا.','Enter a cash-count or bank-statement amount and currency only if known. Explicit zero is different from unknown. Neither applies an opening balance.')}</p>
   <button type="button" disabled={busy||dirty.length>0} onClick={()=>void prepare()} className="rounded border px-3 py-2">{l('تجهيز قائمة المستندات','Prepare documentary evidence checklist')}</button>
   {scope&&<p role="status" data-testid="holdings-evidence-scope">{scope.period_start} → {scope.through_date} · {l('بداية الفترة الجديدة','New period starts')} {scope.opening_date} · {l('النطاق المرصود','Observed scope')} {scope.coordinate_count} · {scope.observed_at}</p>}
+  {scope&&sourceClass==='late_coordinate_review'&&scope.scope_reference&&scope.scope_digest&&<OwnerProgramBalanceReview key={scope.scope_reference} branch={branch} scopeReference={scope.scope_reference} scopeDigest={scope.scope_digest} visibleKeys={page?.rows?.map(r=>r.key)??[]} ar={ar} disabled={busy||dirty.length>0} onRows={setProgramRows}/>}
   {page&&scope&&<>
    <div className="flex flex-wrap items-center gap-2">
     <label>{l('الفرع','Branch')} <select aria-label={l('فرع المستند','Document branch')} value={filterBranch} disabled={busy||dirty.length>0} onChange={e=>void navigate(0,e.target.value,kind)}><option value="">{l('الكل','All')}</option>{scope.branch_scope?.map(id=><option key={id} value={id}>{branches.find(b=>b.id===id)?.name??l('الفرع','Branch')}</option>)}</select></label>
@@ -172,7 +176,7 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
     <span>{l('مستندات مقترحة','Document candidates')}: {page.document_candidate_count} · {l('غير متاح','Unavailable')}: {page.unavailable_count}</span>
    </div>
    <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-sm"><thead><tr><th className="p-2 text-start">{l('النطاق','Scope')}</th><th className="p-2 text-start">{l('المستند المطلوب','Required document')}</th><th className="p-2">{l('السجلات','Records')}</th><th className="p-2">{l('الحالة','Status')}</th><th className="p-2">{l('التاريخ','Date')}</th><th className="p-2">{l('المرجع','Reference')}</th><th className="p-2">{l('مبلغ المستند (اختياري)','Document amount (optional)')}</th><th className="p-2">{l('العملة','Currency')}</th></tr></thead><tbody>
-    {(page.rows??[]).map(r=>{const v=input[r.key]??blank;const k=kinds.find(x=>x[0]===r.kind);const name=r.label??(k?l(k[1],k[2]):l('النطاق','Scope'));const d=docs[r.document_type];return <tr key={r.key} data-testid="holdings-evidence-row"><th className="p-2 text-start">{branches.find(b=>b.id===r.branch_id)?.name} · {name}</th><td className="p-2">{l(d[0],d[1])}{!r.scope_valid&&<span className="block text-red-600">{l('تعارض في النطاق','Scope issue')}</span>}</td><td className="p-2 text-center">{r.record_count??'—'}</td><td className="p-2"><select aria-label={name+' '+l('حالة المستند','document status')} value={v.mode} disabled={busy} onChange={e=>edit(r.key,{mode:e.target.value as Input['mode'],date:'',reference:'',amount:'',currency:''})}><option value="">{l('لم يحدد','Not selected')}</option>{r.scope_valid&&<option value="document_candidate">{l('مستند مرجعي','Document reference')}</option>}<option value="unavailable">{l('غير متاح','Unavailable')}</option></select></td>
+    {(page.rows??[]).map(r=>{const v=input[r.key]??blank;const k=kinds.find(x=>x[0]===r.kind);const name=r.label??(k?l(k[1],k[2]):l('النطاق','Scope'));const d=docs[r.document_type],assessment=programRows[r.key],hideReentry=programNeedsNoReentry(assessment?.status)&&!r.candidate&&!v.mode&&!dirty.includes(r.key);return <tr key={r.key} data-testid="holdings-evidence-row"><th className="p-2 text-start">{branches.find(b=>b.id===r.branch_id)?.name} · {name}</th><td className="p-2">{l(d[0],d[1])}{!r.scope_valid&&<span className="block text-red-600">{l('تعارض في النطاق','Scope issue')}</span>}</td><td className="p-2 text-center">{r.record_count??'—'}</td><td className="p-2">{assessment&&<p className="text-xs" data-testid="program-coordinate-status">{programBalanceLabel(assessment.status,ar)}{assessment.recorded_old_book_candidate!==null?' · '+assessment.recorded_old_book_candidate:''}</p>}{!hideReentry&&<select aria-label={name+' '+l('حالة المستند','document status')} value={v.mode} disabled={busy} onChange={e=>edit(r.key,{mode:e.target.value as Input['mode'],date:'',reference:'',amount:'',currency:''})}><option value="">{l('لم يحدد','Not selected')}</option>{r.scope_valid&&<option value="document_candidate">{l('مستند مرجعي','Document reference')}</option>}<option value="unavailable">{l('غير متاح','Unavailable')}</option></select>}</td>
      <td className="p-2">{v.mode==='document_candidate'&&<input type="date" aria-label={name+' '+l('تاريخ المستند','document date')} min={scope.through_date} value={v.date} disabled={busy} onChange={e=>edit(r.key,{date:e.target.value})}/>}</td>
      <td className="p-2">{v.mode==='document_candidate'&&<input maxLength={200} aria-label={name+' '+l('مرجع المستند','document reference')} value={v.reference} disabled={busy} onChange={e=>edit(r.key,{reference:e.target.value})}/>}</td>
      <td className="p-2">{monetary(r)&&v.mode==='document_candidate'&&<input inputMode="decimal" maxLength={16} aria-label={name+' '+l('مبلغ المستند','document amount')} value={v.amount} disabled={busy} onChange={e=>edit(r.key,{amount:e.target.value})}/>}</td>
@@ -200,6 +204,7 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
     <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-sm"><thead><tr><th className="p-2 text-start">{l('الفرع / الحساب','Branch / account')}</th><th className="p-2">{l('افتتاح تقارير مقترح','Prepared reporting opening')}</th><th className="p-2">{l('مصدر الاختيار','Choice source')}</th></tr></thead><tbody>{openingPlan.rows?.map((row,i)=><tr key={i} className="border-t"><td className="p-2">{branches.find(b=>b.id===row.branch_id)?.name} · {row.account_label}</td>
     <td className="p-2 text-end">{new Intl.NumberFormat(ar?'ar-EG-u-nu-latn':'en',{minimumFractionDigits:2,maximumFractionDigits:2}).format(row.amount)} {row.currency}</td><td className="p-2">{row.source_mode==='owner_document_reporting_opening'?l('مستند اختاره المالك، غير متحقق مستقلاً','Owner-selected document, not independently verified'):l('صفر اختاره المالك للتقارير فقط','Owner-selected reporting zero only')}</td></tr>)}</tbody></table></div>
     <p>{l('لم يتغير أي رصيد فعلي أو دين أو مخزون. القفل النهائي غير متاح.','No operational balance, debt or stock changed. Final close is unavailable.')}</p>
+    {openingPlan.plan_reference&&openingPlan.line_manifest_digest&&<OwnerFinalReviewBinding key={openingPlan.plan_reference} branch={branch} planReference={openingPlan.plan_reference} planDigest={openingPlan.line_manifest_digest} ar={ar} disabled={busy||dirty.length>0}/>}
    </section>}
 
   </section>}

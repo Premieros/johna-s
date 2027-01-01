@@ -124,6 +124,17 @@
       ]
     },
     {
+      "name": "bind_fiscal_owner_final_review",
+      "params": [
+        "branch_id",
+        "plan_digest",
+        "plan_id",
+        "preview_digest",
+        "request_id",
+        "reviewed"
+      ]
+    },
+    {
       "name": "bootstrap_initial_super_admin",
       "params": [
         "email",
@@ -710,6 +721,14 @@
       ]
     },
     {
+      "name": "get_fiscal_owner_final_review_preview",
+      "params": [
+        "branch_id",
+        "plan_digest",
+        "plan_id"
+      ]
+    },
+    {
       "name": "get_fiscal_owner_holdings_evidence_page",
       "params": [
         "branch_id",
@@ -728,6 +747,17 @@
         "expected_source_digest",
         "period_start",
         "through_date"
+      ]
+    },
+    {
+      "name": "get_fiscal_owner_program_balance_page",
+      "params": [
+        "branch_id",
+        "bundle_digest",
+        "bundle_id",
+        "keys",
+        "scope_digest",
+        "scope_id"
       ]
     },
     {
@@ -1414,6 +1444,15 @@
         "review_id",
         "source_class",
         "source_digest"
+      ]
+    },
+    {
+      "name": "prepare_fiscal_owner_program_balances",
+      "params": [
+        "branch_id",
+        "request_id",
+        "scope_digest",
+        "scope_id"
       ]
     },
     {

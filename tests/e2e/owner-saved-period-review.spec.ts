@@ -77,6 +77,7 @@ test('actual owner report starts a bounded saved-close review without any sealin
  await card.getByLabel('None-confirming document date').fill('2025-02-01');
  await card.getByLabel('Documented-none reference').fill('Provider none');
  await expect(saveCard).toBeDisabled();await card.getByRole('checkbox').check();await saveCard.click();
+ await expect(card.getByRole('status')).toContainText('Card evidence proposal saved; no balance changed or period sealed.');
  expect(cardProposals).toEqual([expect.objectContaining({p_scope_digest:'c'.repeat(32),p_scope_mode:'branches',p_choices:{['d'.repeat(32)]:{mode:'statements',all_providers:true,providers:[{provider_label:'QA provider',amount:5.25,document_date:'2025-01-31',reference:'Provider stmt'}]}}}),expect.objectContaining({p_scope_mode:'branches',p_choices:{['d'.repeat(32)]:{mode:'documented_none',all_providers:true,document_date:'2025-02-01',reference:'Provider none'}}})]);
  await expect(review.getByRole('button',{name:'Confirm final close (unavailable)'})).toBeDisabled();
  expect(writes).toEqual([]);
