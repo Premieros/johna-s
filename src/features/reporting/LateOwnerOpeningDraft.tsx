@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {accounting} from '@/api';
 import {useBranches} from '@/hooks/useBranches';
 import {proposedMinor} from './ProspectiveOpeningDraft';
+import {formatFinancialCurrency} from '@/lib/format';
 
 type Basis=NonNullable<Awaited<ReturnType<typeof accounting.getFiscalLateOpeningBasis>>['data']>;
 type Saved=NonNullable<Awaited<ReturnType<typeof accounting.saveFiscalLateOpeningProposal>>['data']>;
@@ -74,7 +75,7 @@ export function LateOwnerOpeningDraft({branch,archiveReference,sourceDigest,ar}:
   }catch{if(token===generation.current)setError(true);}
   finally{if(token===generation.current)setBusy(false);}
  }
- const amount=(n:number|null)=>typeof n==='number'&&Number.isFinite(n)?n.toFixed(2):label('غير مسجل','Not recorded');
+ const amount=(n:number|null)=>typeof n==='number'&&Number.isFinite(n)?formatFinancialCurrency(n,'',ar?'ar':'en').trim():label('غير مسجل','Not recorded');
  return <section data-testid="late-owner-opening-draft" className="space-y-2 rounded border border-ui-border p-3">
   <button type="button" disabled={busy} onClick={()=>void review()} className="rounded border px-3 py-2">{label('مراجعة اقتراح أرصدة الافتتاح من الأرشيف','Review opening proposals from archive')}</button>
   {error&&<p role="alert">{label('تعذر تأكيد مصدر الاقتراح أو المدخلات. لم يُفتح أي رصيد.','The proposal or its source could not be verified. No opening was applied.')}</p>}

@@ -344,6 +344,32 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
   const coverage=(await db.query<{n:number}>("SELECT count(*)::int n FROM private.fiscal_direct_rls_coverage")).rows[0].n;
   expect(coverage).toBeGreaterThanOrEqual(45);
   expect((await db.query("SELECT count(*)::int n FROM private.fiscal_direct_rls_coverage c JOIN pg_policies p ON p.schemaname='public' AND p.tablename=c.table_name AND p.policyname IN ('fiscal_direct_source_insert','fiscal_direct_source_update','fiscal_direct_source_delete') AND p.permissive='RESTRICTIVE' AND p.roles=ARRAY['authenticated']::name[]")).rows[0].n).toBe(coverage*3);
+  // Real BYPASSRLS service identity is not an undated fiscal writer.
+  async function serviceDml(sql:string,args:unknown[]){
+   await db.query('SAVEPOINT direct_service_source');
+   try{
+    await db.query('SET LOCAL ROLE service_role');
+    const result=await db.query(sql,args);return {count:result.rowCount,error:null};
+   }catch(error){return {count:0,error:String(error)};}
+   finally{await db.query('ROLLBACK TO SAVEPOINT direct_service_source');await db.query('RESET ROLE');await db.query('RELEASE SAVEPOINT direct_service_source');}
+  }
+  expect((await db.query("SELECT has_table_privilege('service_role','public.treasury_accounts','UPDATE') ok")).rows[0].ok).toBe(true);
+  for(const [query,args] of [
+   ['UPDATE public.treasury_accounts SET opening_balance=opening_balance+50 WHERE id=$1',[cashAccount]],
+   ['UPDATE public.purchases SET subtotal=subtotal WHERE id=$1',[ids.purchA]],
+   ['UPDATE public.sale_items SET quantity=quantity WHERE id=$1',[ids.rows.sale_items.own]],
+   ['DELETE FROM public.purchase_items WHERE id=$1',[ids.rows.purchase_items.own]],
+   ['UPDATE public.purchases SET branch_id=$2 WHERE id=$1',[ids.purchB,ids.branchA]],
+   ['UPDATE public.warehouse_transfers SET to_branch_id=$2,to_warehouse_id=$3 WHERE id=$1',[ids.rows.warehouse_transfers.other,ids.branchA,ids.whA]],
+   ['UPDATE public.treasury_transactions SET to_account_id=$2 WHERE id=$1',[ids.rows.treasury_transactions.other,cashAccount]]
+  ] as const){
+   const denied=await serviceDml(query,[...args]);
+   expect(denied.count,query).toBe(0);expect(denied.error,query).toContain('FISCAL_SERVICE_WRITE_REQUIRES_DATED_RPC');
+  }
+  expect(await serviceDml('UPDATE public.treasury_accounts SET opening_balance=opening_balance WHERE id=$1',[ids.treasuryBankB])).toEqual({count:1,error:null});
+  expect((await db.query("SELECT count(*)::int n FROM private.fiscal_direct_rls_coverage c JOIN pg_class rel ON rel.relname=c.table_name JOIN pg_namespace ns ON ns.oid=rel.relnamespace AND ns.nspname='public' JOIN pg_trigger t ON t.tgrelid=rel.oid WHERE t.tgname='fiscal_service_source_write_guard' AND t.tgenabled='O'")).rows[0].n).toBe(coverage);
+  expect((await db.query("SELECT has_function_privilege('service_role','private.fiscal_service_source_write_guard()','EXECUTE') ok")).rows[0].ok).toBe(false);
+  expect((await db.query("SELECT (SELECT md5(to_jsonb(s)::text) FROM public.sales s WHERE id=$1) sale,(SELECT md5(to_jsonb(p)::text) FROM public.purchases p WHERE id=$2) purchase,(SELECT md5(to_jsonb(i)::text) FROM public.sale_items i WHERE id=$3) item,(SELECT md5(to_jsonb(t)::text) FROM public.treasury_accounts t WHERE id=$4) treasury",[ids.saleA,ids.purchA,ids.rows.sale_items.own,cashAccount])).rows).toEqual(directBefore.rows);
   expect(await original()).toBe(digest);
   expect((await db.query('SELECT private.fiscal_prospective_ready($1) r',[org])).rows[0].r).toBe(false);
  });
