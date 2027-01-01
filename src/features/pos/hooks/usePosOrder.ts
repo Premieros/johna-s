@@ -21,6 +21,38 @@ import {
 
 export type { ActiveShiftInfo, UsePosOrderInput } from './usePosOrderBase';
 
+// New phase-specific diagnostics retain only known, non-identifying codes.
+// No raw errors, message text, order/customer identifiers or receipt data are added.
+function posDiagnostic(action: string, failure: unknown) {
+  const source = typeof failure === 'object' && failure !== null
+    ? (failure as { code?: unknown; error?: unknown })
+    : null;
+  const candidate = source?.code || source?.error || failure;
+  const code = typeof candidate === 'string' ? candidate : '';
+  const expected = [
+    'TARGET_TABLE_OCCUPIED', 'ORDER_CLOSED', 'ORDER_NOT_EDITABLE', 'ORDER_NOT_FOUND',
+    'SHIFT_NOT_OPEN', 'BRANCH_REQUIRED', 'FORBIDDEN', 'PERMISSION_DENIED',
+    'MANAGER_APPROVAL_REQUIRED', 'KITCHEN_WAREHOUSE_MISMATCH',
+  ];
+  if (expected.includes(code)) return { action, source: code, issueKind: 'expected' as const };
+  const technical = [
+    'NETWORK_ERROR', 'TIMEOUT_ERROR', 'TRANSACTION_FAILED', 'DATABASE_ERROR',
+    'DATA_API_ERROR', 'DISCOUNT_APPLY_FAILED', 'DISCOUNT_VERIFICATION_FAILED',
+    'PRINT_WINDOW_UNAVAILABLE',
+  ];
+  if (technical.includes(code) || /^PGRST[0-9]{3}$/.test(code)) {
+    return { action, source: code, issueKind: 'technical' as const };
+  }
+  if (['23503', '23505', '42501', '42703', '42P01', '40P01', '40001', '57014'].includes(code)) {
+    return { action, source: `SQLSTATE_${code}`, issueKind: 'technical' as const };
+  }
+  if (failure instanceof Error && ['TypeError', 'ReferenceError', 'RangeError', 'SyntaxError'].includes(failure.name)) {
+    return { action, source: `JS_${failure.name.toUpperCase()}`, issueKind: 'technical' as const };
+  }
+  return { action, source: 'CLIENT_ERROR', issueKind: 'technical' as const };
+}
+
+
 /**
  * POS wrapper for unconditional quantity sell-through.
  *
@@ -160,7 +192,7 @@ export function usePosOrder(input: UsePosOrderInput) {
 
     const result = data as { success?: boolean; error?: string; detail?: string } | null;
     if (error || !result?.success) {
-      show(error?.message || result?.detail || result?.error || (isAr ? 'تعذر حفظ الإضافات قبل التحصيل' : 'Could not save order additions before settlement'), 'error');
+      show(error?.message || result?.detail || result?.error || (isAr ? 'تعذر حفظ الإضافات قبل التحصيل' : 'Could not save order additions before settlement'), 'error', posDiagnostic('pos_settlement_additions_save', error ?? result));
       return false;
     }
 
@@ -239,7 +271,7 @@ export function usePosOrder(input: UsePosOrderInput) {
       });
 
       if (error) {
-        show(error.message, 'error');
+        show(error.message, 'error', posDiagnostic('pos_order_transfer', error));
         return false;
       }
 
@@ -248,7 +280,7 @@ export function usePosOrder(input: UsePosOrderInput) {
         const message = result?.error === 'TARGET_TABLE_OCCUPIED'
           ? (isAr ? 'الطاولة المستهدفة عليها طلب نشط بالفعل.' : 'The target table already has an active order.')
           : result?.detail || result?.error || (isAr ? 'تعذر تحويل الطلب' : 'Order transfer failed');
-        show(message, 'error');
+        show(message, 'error', posDiagnostic('pos_order_transfer', result));
         return false;
       }
 
@@ -256,7 +288,7 @@ export function usePosOrder(input: UsePosOrderInput) {
       show(isAr ? 'تم تحويل الطلب إلى الطاولة الجديدة بنجاح' : 'Order transferred successfully', 'success');
       return true;
     } catch (error) {
-      show(error instanceof Error ? error.message : (isAr ? 'تعذر تحويل الطلب' : 'Order transfer failed'), 'error');
+      show(error instanceof Error ? error.message : (isAr ? 'تعذر تحويل الطلب' : 'Order transfer failed'), 'error', posDiagnostic('pos_order_transfer', error));
       return false;
     }
   }, [base.activeOrderId, base.setTableId, isAr, show, saleMutationLockRef]);
@@ -276,12 +308,12 @@ export function usePosOrder(input: UsePosOrderInput) {
         p_approval_request_id: null,
       });
       if (saved.error || !saved.data?.success) {
-        show(saved.error?.message || saved.data?.error || 'DISCOUNT_APPLY_FAILED', 'error');
+        show(saved.error?.message || saved.data?.error || 'DISCOUNT_APPLY_FAILED', 'error', posDiagnostic('pos_settlement_discount_save', saved.error ?? saved.data ?? 'DISCOUNT_APPLY_FAILED'));
         return null;
       }
       preview = await loadSettlementPreview(false);
       if (!preview || preview.discount_amount !== intendedDiscount) {
-        show(isAr ? 'تعذر تأكيد الخصم؛ لم يتم تحصيل الطلب' : 'Discount verification failed; payment was not taken', 'error');
+        show(isAr ? 'تعذر تأكيد الخصم؛ لم يتم تحصيل الطلب' : 'Discount verification failed; payment was not taken', 'error', posDiagnostic('pos_settlement_discount_verify', 'DISCOUNT_VERIFICATION_FAILED'));
         return null;
       }
     }
@@ -564,13 +596,13 @@ export function usePosOrder(input: UsePosOrderInput) {
     try {
       const html = await buildReceiptHtml(receipt, input.effSettings, lang, isAr);
       if (!openPrintWindow(html, APPROVED_FIXED_THERMAL_WIDTH_MM)) {
-        show(isAr ? 'تعذر فتح مسار الطباعة' : 'Could not open receipt printing', 'error');
+        show(isAr ? 'تعذر فتح مسار الطباعة' : 'Could not open receipt printing', 'error', posDiagnostic('pos_paid_receipt_print', 'PRINT_WINDOW_UNAVAILABLE'));
       }
     } catch (error) {
       if (error instanceof ReceiptPrintApprovalError && error.code === 'REPRINT_APPROVAL_PENDING') {
         show(isAr ? 'إعادة الطباعة تنتظر موافقة المدير.' : 'Reprint is awaiting manager approval.', 'warning');
       } else {
-        show(error instanceof Error ? error.message : String(error), 'error');
+        show(error instanceof Error ? error.message : String(error), 'error', posDiagnostic('pos_paid_receipt_print', error));
       }
     } finally {
       printPaidReceiptBusy.current = false;
