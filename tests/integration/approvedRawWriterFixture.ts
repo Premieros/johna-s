@@ -48,6 +48,18 @@ export async function installApprovedRawWriterFixture(db: pg.Client, url: string
           definition=peeled.definition;
         }
       }
+      if(signature==='create_warehouse_transfer(uuid,uuid,uuid,jsonb,text,text)'&&definition.includes('private.fiscal_refuse_unbound_transfer_request(')){
+        const marker='  PERFORM private.fiscal_refuse_unbound_transfer_request(p_branch_id,v_to_branch_id);\n\n';
+        const original=exactReplace(definition,marker,'');
+        const insertion='  -- Resolve every line before creating a header, so invalid input cannot leave partial transfers.';
+        if(exactReplace(original,insertion,marker+insertion)!==definition)throw new Error('FISCAL_TRANSFER_REQUEST_REHEARSAL_ROUNDTRIP_DRIFT');
+        const source=(await db.query("SELECT private.fiscal_transfer_request_source_current() ok,pg_get_functiondef('private.fiscal_transfer_request_leaf(uuid,uuid,uuid,jsonb,text,text)'::regprocedure) leaf")).rows[0];
+        const acl=(await db.query("SELECT has_function_privilege('anon',$1::regprocedure,'EXECUTE') anon,has_function_privilege('authenticated',$1::regprocedure,'EXECUTE') authenticated,has_function_privilege('service_role',$1::regprocedure,'EXECUTE') service_role",[signature])).rows[0];
+        if(source.ok!==true||original!==source.leaf.replace('CREATE OR REPLACE FUNCTION private.fiscal_transfer_request_leaf(','CREATE OR REPLACE FUNCTION public.create_warehouse_transfer(')
+         ||row.prosecdef!==true||JSON.stringify(row.proconfig)!==JSON.stringify(['search_path=public, pg_temp'])||acl.anon||!acl.authenticated||!acl.service_role)
+         throw new Error('FISCAL_TRANSFER_REQUEST_REHEARSAL_ACL_OR_SOURCE_DRIFT');
+        definition=original;
+      }
       const actual=(await db.query('SELECT md5($1::text) fingerprint',[definition])).rows[0].fingerprint;
       if (actual!==fingerprint) throw new Error('APPROVED_RAW_RELEASE_BINDING_DRIFT '+signature);
     }

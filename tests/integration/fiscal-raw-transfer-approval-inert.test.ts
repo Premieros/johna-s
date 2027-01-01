@@ -89,6 +89,28 @@ describe.skipIf(!local)('Jonas actual disabled prospective raw FIFO warehouse ap
   expect(await approve(old)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_TRANSFER_REQUEST_DATE_UNKNOWN'});
   expect(await preview(old,await expected(old))).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_TRANSFER_REQUEST_DATE_UNKNOWN'});
   expect(await state()).toEqual(frozen);expect(await revision()).toBe(0);
+  await db.query('SAVEPOINT bound_pending_lifecycle');
+  try{
+   const pending=await createBound(1),original=(await expected(pending)).map(x=>({id:x.id,quantity:x.quantity})),revised=original.map(x=>({...x,quantity:2}));
+   const oldQty=await balances();
+   const basis=await call(manager(),"SELECT public.get_fiscal_transfer_pending_state($1,'revise') r",[pending]);
+   expect(basis).toMatchObject({success:true,mode:'fiscal',ready:true,business_date:today});
+   const action='SELECT public.process_fiscal_transfer_pending_action($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7) r';
+   const op=randomUUID(),args=[op,pending,today,'revise',JSON.stringify(original),JSON.stringify(revised),null];
+   const result=await call(manager(),action,args);expect(result).toMatchObject({success:true,replay:false,committed_revision:2});
+   expect(await call(manager(),action,args)).toEqual({...result,replay:true});expect(await balances()).toEqual(oldQty);
+   expect(await call(manager(),action,[...args.slice(0,5),JSON.stringify(original),null])).toMatchObject({success:false,error:'FISCAL_TRANSFER_REQUEST_OPERATION_CONFLICT'});
+   expect(await expected(pending)).toMatchObject([{id:original[0].id,quantity:2}]);
+   expect(await preview(pending,await expected(pending))).toMatchObject({success:true});expect(await revision()).toBe(3);
+   expect(await balances()).toEqual(expect.arrayContaining([{warehouse_id:ids.whA,qty:3},{warehouse_id:secondWh,qty:2}]));
+   const rejected=await createBound(1),rejArgs=[randomUUID(),rejected,today,'reject',null,null,'QA rejection'];
+   const beforeReject=await balances();
+   const rejection=await call(manager(),action,rejArgs);expect(rejection).toMatchObject({success:true,replay:false,committed_revision:5});
+   expect(await call(manager(),action,rejArgs)).toEqual({...rejection,replay:true});expect(await balances()).toEqual(beforeReject);
+   expect(await approve(rejected)).toMatchObject({success:false,error:'INVALID_STATUS'});
+   expect((await q('SELECT status FROM public.warehouse_transfers WHERE id=$1',[rejected]))[0].status).toBe('rejected');
+  }finally{await db.query('ROLLBACK TO SAVEPOINT bound_pending_lifecycle');await db.query('RELEASE SAVEPOINT bound_pending_lifecycle');}
+  expect(await state()).toEqual(frozen);expect(await revision()).toBe(0);
   const approvedPrice=await createBound(1);
   await db.query('SAVEPOINT approved_engine');
   try{

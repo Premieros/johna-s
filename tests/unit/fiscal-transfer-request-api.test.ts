@@ -31,4 +31,25 @@ describe('actual transfer API receipt-aware request routing',()=>{
   expect((await inventory.createTransfer(p)).data).toMatchObject({success:true,replay:true,transfer_id:'new'});
   expect(rpc.mock.calls[3]).toEqual(['process_fiscal_transfer_request',request]);expect(map.size).toBe(0);
  });
+ it('legacy pending revision and rejection still call their canonical RPCs',async()=>{
+  const legacy={data:{success:true,mode:'legacy'},error:null},result={data:{success:true},error:null};
+  const revise={p_transfer_id:'t',p_original_items:[{id:'i',quantity:1}],p_items:[{id:'i',quantity:2}]};
+  rpc.mockResolvedValueOnce(legacy).mockResolvedValueOnce(result);
+  expect((await inventory.revisePendingTransfer(revise)).data?.success).toBe(true);
+  expect(rpc).toHaveBeenLastCalledWith('revise_pending_warehouse_transfer',revise);
+  rpc.mockResolvedValueOnce(legacy).mockResolvedValueOnce(result);
+  expect((await inventory.rejectTransfer({p_transfer_id:'t',p_reason:'reason'})).data?.success).toBe(true);
+  expect(rpc).toHaveBeenLastCalledWith('reject_warehouse_transfer',{p_transfer_id:'t',p_reason:'reason'});
+ });
+ it('receipt pending rejection and retry bind the same original action without hidden mutation',async()=>{
+  const state={data:{success:true,mode:'fiscal',ready:true,business_date:'2027-01-01'},error:null},p={p_transfer_id:'t',p_reason:'reason'};
+  rpc.mockResolvedValueOnce(state).mockResolvedValueOnce({data:null,error:{message:'lost'}});
+  expect((await inventory.rejectTransfer(p)).error).toBeTruthy();
+  const sent=rpc.mock.calls[1];expect(sent[0]).toBe('process_fiscal_transfer_pending_action');
+  expect(sent[1]).toMatchObject({...p,p_action:'reject',p_original_items:null,p_items:null,p_business_date:'2027-01-01',p_operation_id:expect.any(String)});
+  rpc.mockResolvedValueOnce(state).mockResolvedValueOnce({data:{success:true,replay:true},error:null});
+  expect((await inventory.rejectTransfer(p)).data).toMatchObject({success:true,replay:true});
+  expect(rpc.mock.calls[3]).toEqual(sent);expect(map.size).toBe(0);
+ });
+
 });

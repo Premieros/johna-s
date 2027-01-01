@@ -329,6 +329,12 @@ export function TransfersPage() {
       NOT_ALLOWED: ['ليست لديك صلاحية اعتماد التحويل.', 'You do not have permission to approve transfers.'],
       AUTH_REQUIRED: ['انتهت الجلسة. سجل الدخول مجددًا.', 'Sign in again before approving.'],
       TRANSFER_NOT_FOUND: ['التحويل غير متاح. حدّث القائمة.', 'Transfer not found. Refresh the list.'],
+      FISCAL_TRANSFER_REQUEST_SOURCE_CHANGED: ['تغير طلب التحويل بعد توثيقه. لم تُسجل حركة مخزون.', 'The documented transfer request changed. No stock movement was posted.'],
+      FISCAL_TRANSFER_REQUEST_INTENT_REQUIRED: ['طلب التحويل غير مربوط بالفترة الجديدة. لم تُسجل حركة مخزون.', 'The transfer request is not bound to the new period. No stock movement was posted.'],
+      FISCAL_TRANSFER_REQUEST_NOT_READY: ['لم يكتمل ربط هذا المسار بالفترة الجديدة. لم تتغير البنود.', 'This path is not ready for the new period. No lines were changed.'],
+      FISCAL_TRANSFER_REQUEST_DATE_UNKNOWN: ['تاريخ يوم العمل غير مؤكد. حدّث القائمة.', 'The work date is not verified. Refresh the list.'],
+      FISCAL_TRANSFER_REQUEST_OPERATION_CONFLICT: ['توجد محاولة مختلفة سابقة. راجع سجل التحويلات.', 'A different prior attempt exists. Review transfer history.'],
+      FISCAL_TRANSFER_REQUEST_SCOPE_UNSUPPORTED: ['هذا التعديل غير متاح بعد ضمن الفترة الجديدة.', 'This revision is not supported in the new period yet.'],
     };
     if (known[code]) return known[code][lang === 'ar' ? 0 : 1];
     // Do not expose arbitrary server details; they may contain internal SQL.
@@ -378,7 +384,7 @@ export function TransfersPage() {
       if (error || !data) throw error || new Error('TRANSFER_REVISION_UNCONFIRMED');
       const result = data as RpcResult | null;
       if (!result?.success) {
-        show(lang === 'ar'
+        show(String(result?.error||'').startsWith('FISCAL_')?transferApprovalFailureMessage(result):lang === 'ar'
           ? 'تعذر حفظ التعديلات؛ ربما تغير التحويل. أعد تحميل المعاينة.'
           : 'Cannot save changes. The transfer may have changed. Reload the preview.', 'error');
         void loadApprovalPreview(approvalTarget);
@@ -448,7 +454,7 @@ export function TransfersPage() {
     const { data, error } = await api.inventory.rejectTransfer({ p_transfer_id: rejectTarget.id, p_reason: rejectReason || null });
     if (error) { show(error.message, 'error'); return; }
     const result = data as RpcResult | null;
-    if (!result?.success) { show(result?.error === 'TRANSFER_UNIT_MISMATCH' ? (lang === 'ar' ? 'وحدة الخامة مختلفة بين المصدر والوجهة. صحح التعريف قبل التحويل.' : 'Source and destination raw material units differ. Correct the definitions before transferring.') : (result?.detail || result?.error || t('error')), 'error'); return; }
+    if (!result?.success) { show(String(result?.error||'').startsWith('FISCAL_') ? transferApprovalFailureMessage(result) : result?.error === 'TRANSFER_UNIT_MISMATCH' ? (lang === 'ar' ? 'وحدة الخامة مختلفة بين المصدر والوجهة. صحح التعريف قبل التحويل.' : 'Source and destination raw material units differ. Correct the definitions before transferring.') : (result?.detail || result?.error || t('error')), 'error'); return; }
     await logAudit('update', 'warehouse_transfers', rejectTarget.id, { action: 'reject', reason: rejectReason }, rejectTarget.branch_id);
     show(t('saveSuccess'), 'success');
     setRejectTarget(null);

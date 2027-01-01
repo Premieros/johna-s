@@ -685,6 +685,13 @@
       ]
     },
     {
+      "name": "get_fiscal_transfer_pending_state",
+      "params": [
+        "action",
+        "transfer_id"
+      ]
+    },
+    {
       "name": "get_fiscal_transfer_request_state",
       "params": [
         "branch_id",
@@ -1246,6 +1253,18 @@
         "unit_cost",
         "unit_id",
         "warehouse_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_transfer_pending_action",
+      "params": [
+        "action",
+        "business_date",
+        "items",
+        "operation_id",
+        "original_items",
+        "reason",
+        "transfer_id"
       ]
     },
     {
