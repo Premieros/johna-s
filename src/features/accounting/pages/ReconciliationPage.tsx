@@ -35,6 +35,12 @@ export function ReconciliationPage() {
   const { effectiveSettings } = useSettings();
   const { branches } = useBranches();
   const isAr = lang === 'ar';
+  const reconciliationMessage=(code?:string,detailText?:string)=>({
+    STATEMENT_DATE_OUTSIDE_RECONCILIATION:isAr?'تاريخ الحركة بعد تاريخ كشف الحساب.':'The statement line is after the reconciliation date.',
+    BOOK_ENTRY_OUTSIDE_RECONCILIATION:isAr?'الحركة الدفترية ليست ضمن تاريخ كشف الحساب.':'The book entry is outside the reconciliation date.',
+    BOOK_ENTRY_ALREADY_MATCHED:isAr?'هذه الحركة الدفترية مرتبطة بالفعل بسطر آخر.':'This book entry has already been matched to another line.',
+    RECONCILIATION_CLOSED:isAr?'تم إغلاق هذه التسوية. حدّث العرض.':'This reconciliation is closed. Refresh the view.'
+  } as Record<string,string>)[code||'']||detailText||code||t('error');
 
   const [accountState,setAccountState]=useState<{branchId:string|null;status:'idle'|'loading'|'ready'|'error';rows:TreasuryAccount[]}>({branchId:null,status:'idle',rows:[]});
   const [adminBranchFilter, setAdminBranchFilter] = useState('');
@@ -119,7 +125,7 @@ export function ReconciliationPage() {
     setSaving(false);
     if (error) { show(error.message, 'error'); return; }
     const r = data as { success: boolean; error?: string; detail?: string } | null;
-    if (!r?.success) { show(r?.detail || r?.error || t('error'), 'error'); return; }
+    if (!r?.success) { show(reconciliationMessage(r?.error,r?.detail), 'error'); return; }
     setAddLineOpen(false);
     setLineForm({ statement_date: todayISO(), description: '', amount: '', reference: '' });
     if (detail?.header) openDetail(detail.header.id);
@@ -137,7 +143,7 @@ export function ReconciliationPage() {
     setSaving(false);
     if (error) { show(error.message, 'error'); return; }
     const r = data as { success: boolean; error?: string; detail?: string } | null;
-    if (!r?.success) { show(r?.detail || r?.error || t('error'), 'error'); return; }
+    if (!r?.success) { show(reconciliationMessage(r?.error,r?.detail), 'error'); return; }
     show(t('matched'), 'success');
     if (detail?.header) openDetail(detail.header.id);
   };
@@ -150,7 +156,7 @@ export function ReconciliationPage() {
     setSaving(false);
     if (error) { show(error.message, 'error'); return; }
     const r = data as { success: boolean; error?: string; detail?: string; difference?: number } | null;
-    if (!r?.success) { show(r?.detail || r?.error || t('error'), 'error'); return; }
+    if (!r?.success) { show(reconciliationMessage(r?.error,r?.detail), 'error'); return; }
     show(t('complete'), 'success');
     await logAudit('update', 'bank_reconciliations', detail.header.id, { status: 'completed' });
     setDetail(null);
@@ -342,7 +348,7 @@ export function ReconciliationPage() {
 
       <Modal open={addLineOpen && canManageReconciliation} onClose={() => setAddLineOpen(false)} title={t('addStatementLine')}>
         <div className="space-y-4">
-          <Input label={t('statementDate')} type="date" value={lineForm.statement_date} onChange={(e) => setLineForm({ ...lineForm, statement_date: e.target.value })} />
+          <Input label={t('statementDate')} type="date" max={detail?.header?.statement_date} value={lineForm.statement_date} onChange={(e) => setLineForm({ ...lineForm, statement_date: e.target.value })} />
           <Input label={t('statementDescription')} value={lineForm.description} onChange={(e) => setLineForm({ ...lineForm, description: e.target.value })} />
           <Input label={t('amount')} type="number" value={lineForm.amount} onChange={(e) => setLineForm({ ...lineForm, amount: e.target.value })} required />
           <Input label={t('reference')} value={lineForm.reference} onChange={(e) => setLineForm({ ...lineForm, reference: e.target.value })} />

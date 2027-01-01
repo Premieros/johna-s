@@ -1,10 +1,10 @@
 import { fireEvent,render,screen,within,waitFor } from '@testing-library/react';
 import { beforeEach,describe,expect,it,vi } from 'vitest';
-const state=vi.hoisted(()=>({grants:[] as string[],branch:'A',accounts:vi.fn(),detail:vi.fn(),create:vi.fn(),add:vi.fn(),match:vi.fn(),complete:vi.fn()}));
+const state=vi.hoisted(()=>({grants:[] as string[],branch:'A',accounts:vi.fn(),detail:vi.fn(),create:vi.fn(),add:vi.fn(),match:vi.fn(),complete:vi.fn(),show:vi.fn()}));
 vi.mock('@/api',()=>({accounting:{getBankReconciliation:state.detail,createBankReconciliation:state.create,addStatementLine:state.add,matchBankLine:state.match,completeBankReconciliation:state.complete}}));
 vi.mock('@/context/LanguageContext',()=>({useLanguage:()=>({lang:'en',t:(key:string)=>key})}));
 vi.mock('@/context/AuthContext',()=>({useAuth:()=>({user:{id:'u',role:'accountant'}})}));
-vi.mock('@/components/Toast',()=>({useToast:()=>({show:vi.fn()})}));
+vi.mock('@/components/Toast',()=>({useToast:()=>({show:state.show})}));
 vi.mock('@/lib/useBranchFilter',()=>({useBranchFilter:()=>state.branch}));
 vi.mock('@/lib/useHistoryAccess',()=>({useHistoryAccess:()=>({minIso:null})}));
 vi.mock('@/lib/permissions',()=>({useCan:()=> (permission:string)=>state.grants.includes(permission),isAdminRole:()=>false}));
@@ -15,7 +15,7 @@ vi.mock('@/lib/audit',()=>({logAudit:vi.fn()}));
 vi.mock('@/hooks/usePaginatedRows',()=>({usePaginatedRows:()=>({rows:[{id:'r',treasury_account:{account_name:'Bank'},statement_date:'2026-10-01',statement_balance:5,book_balance:5,difference:0,status:'open'}],loading:false,error:null,total:1,hasMore:false,loadMore:vi.fn(),refresh:vi.fn()})}));
 import { ReconciliationPage } from '@/features/accounting/pages/ReconciliationPage';
 beforeEach(()=>{
- state.grants=['accounts.view'];state.branch='A';state.accounts.mockReset().mockResolvedValue([]);state.create.mockReset();state.add.mockReset();state.match.mockReset();state.complete.mockReset();
+ state.grants=['accounts.view'];state.branch='A';state.accounts.mockReset().mockResolvedValue([]);state.create.mockReset();state.add.mockReset();state.match.mockReset();state.complete.mockReset();state.show.mockReset();
  state.detail.mockReset().mockResolvedValue({data:{success:true,header:{id:'r',status:'open',account_name:'Bank',statement_balance:5,book_balance:5,difference:0},statement_lines:[],book_candidates:[]},error:null});
 });
 describe('existing bank reconciliation action permission',()=>{
@@ -77,4 +77,15 @@ describe('actual branch bank eligibility for new reconciliation',()=>{
   expect(within(dialog.getByLabelText('accountName')).getAllByRole('option').map(o=>(o as HTMLOptionElement).value)).toEqual(['','B-only']);
   expect(state.create).not.toHaveBeenCalled();
  });
+});
+
+it('shows a meaningful committed reconciliation conflict rather than success',async()=>{
+ state.grants.push('accounting.reconciliation.manage');
+ state.complete.mockResolvedValue({data:{success:false,error:'BOOK_ENTRY_ALREADY_MATCHED'},error:null});
+ render(<ReconciliationPage/>);fireEvent.click(screen.getAllByRole('button',{name:'view'})[0]);
+ const dialog=within(await screen.findByRole('dialog'));
+ fireEvent.click(dialog.getByRole('button',{name:'complete'}));
+ await waitFor(()=>expect(state.show).toHaveBeenCalledWith('This book entry has already been matched to another line.','error'));
+ expect(state.show).not.toHaveBeenCalledWith('complete','success');
+ expect(dialog.getByRole('button',{name:'complete'})).toBeVisible();
 });
