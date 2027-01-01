@@ -1,3 +1,4 @@
+import { userFacingErrorMessage } from '@/lib/userFacingError';
 import type { PosItemTransferResult } from '../types';
 import { useMemo, useRef, useState, useCallback } from 'react';
 import { supabase, type SplitTenderInput } from '@/api';
@@ -361,7 +362,7 @@ export function usePosOrder(input: UsePosOrderInput) {
       saleMutationLockRef.current = true;
       setOfflineCompleting(true);
       try {
-        const invoiceNumber = await nextInvoiceNumber();
+        const invoiceNumber = await nextInvoiceNumber(input.branchId,input.activeShift?.id||null,base.activeOrderId||null);
         const paidAmountToUse = base.paymentMethod === 'credit' ? 0 : base.paidAmount || base.total;
         const itemsPayload = cartToItems(base.cart);
         const binding = resolveOrderBindingForSave({
@@ -462,7 +463,7 @@ export function usePosOrder(input: UsePosOrderInput) {
       const preview = retry?.preview || await loadPaymentPreview();
       if (!preview) return false;
 
-      const invoiceNumber = retry?.payload.p_invoice_number || await nextInvoiceNumber();
+      const invoiceNumber = retry?.payload.p_invoice_number || await nextInvoiceNumber(input.branchId,input.activeShift?.id||null,base.activeOrderId||null);
       if ((!retry && !isCurrentSettlementPreview(preview)) || receiptWorkspaceRef.current !== receiptWorkspace) return false;
       const paidAmountToUse = base.paymentMethod === 'credit' ? 0 : (base.paidAmount || preview.total);
       const binding = resolveOrderBindingForSave({
@@ -537,7 +538,8 @@ export function usePosOrder(input: UsePosOrderInput) {
             base.setCheckoutOpen(true);
           }
         }
-        show(error || result?.detail || result?.error || (isAr ? 'تعذر تحصيل الأصناف المرسلة' : 'Could not settle sent items'), 'error', { source: diagnostic, action: 'pos_settlement_submit', branchId: input.branchId, entityType: 'order', entityId: base.activeOrderId });
+        const saleMessage=error || result?.detail || result?.error || (isAr ? 'تعذر تحصيل الأصناف المرسلة' : 'Could not settle sent items');
+        show(saleMessage.includes('FISCAL_ONLINE_')?userFacingErrorMessage(saleMessage,isAr?'ar':'en'):saleMessage, 'error', { source: diagnostic, action: 'pos_settlement_submit', branchId: input.branchId, entityType: 'order', entityId: base.activeOrderId });
         return false;
       }
 
@@ -581,6 +583,12 @@ export function usePosOrder(input: UsePosOrderInput) {
         );
       }
       return true;
+    } catch(error) {
+      if(error instanceof Error && error.message.includes('FISCAL_ONLINE_')){
+        show(userFacingErrorMessage(error.message,isAr?'ar':'en'),'error');
+        return false;
+      }
+      throw error;
     } finally {
       saleMutationLockRef.current = false;
       setOfflineCompleting(false);

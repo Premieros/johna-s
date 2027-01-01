@@ -55,6 +55,7 @@ async function mockAuthenticatedApp(page: Page) {
     await route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
   });
 
+  await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/fiscal_legacy_report_scope_guard**`,route=>route.fulfill({status:200,contentType:'application/json',body:'true'}));
   await page.route(`${SUPABASE_ORIGIN}/auth/v1/**`, async (route) => {
     const url = route.request().url();
     if (url.includes('/auth/v1/user')) {

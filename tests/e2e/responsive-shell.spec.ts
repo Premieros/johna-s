@@ -58,6 +58,7 @@ async function mockAuthenticatedApp(page: Page) {
   });
   await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/**`, async (route) => {
     const name = new URL(route.request().url()).pathname.split('/').pop() || '';
+    if (name === 'fiscal_legacy_report_scope_guard') return route.fulfill({status:200,contentType:'application/json',body:'true'});
     if (name === 'get_login_email') {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, email: fakeSession.user.email }) });
     }

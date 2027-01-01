@@ -7,6 +7,7 @@ import {
   Settings, History as HistoryIcon, Landmark,
 } from 'lucide-react';
 import { reporting } from '@/api';
+import type { FiscalClosedDashboardSummary } from '@/api/domains/reporting';
 import { useLanguage } from '@/context/LanguageContext';
 import { useBranchFilter } from '@/lib/useBranchFilter';
 import { useSettings } from '@/context/SettingsContext';
@@ -210,6 +211,7 @@ export function DashboardDataPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<DashboardSalesSnapshot | null>(null);
+  const [closedDashboard,setClosedDashboard] = useState<FiscalClosedDashboardSummary|null>(null);
   const [sales, setSales] = useState<Sale[]>([]);
   const [previousSales, setPreviousSales] = useState<Sale[]>([]);
   const [paymentAggregates, setPaymentAggregates] = useState<PaymentMethodAggregate[]>([]);
@@ -236,6 +238,7 @@ export function DashboardDataPage() {
     setPaymentsUnavailable(false);
     setItemsUnavailable(false);
     setSnapshot(null);
+    setClosedDashboard(null);
     setSales([]);
     setPreviousSales([]);
     setItems([]);
@@ -323,6 +326,30 @@ export function DashboardDataPage() {
       setRefreshing(false);
     } catch (failure) {
       if (requestId !== loadId.current) return;
+      const reason = typeof failure === 'object' && failure !== null && 'message' in failure ? String(failure.message) : '';
+      if (reason.includes('FISCAL_PERIOD_OPERATIONAL_REPORT_REQUIRED')) {
+        setSalesUnavailable(true);
+        setComparisonUnavailable(true);
+        setPaymentsUnavailable(true);
+        setItemsUnavailable(true);
+        if (!branchFilter) {
+          setError(ar ? 'اختر فرعًا واحدًا لعرض إقفالات الفترة.' : 'Choose one branch to view recorded period closes.');
+          return;
+        }
+        try {
+          const result = await reporting.getFiscalClosedDashboardSummary({p_branch_id:branchFilter,p_from:window.from,p_to:window.to});
+          if (requestId !== loadId.current) return;
+          if (!result.error && result.data?.success===true && result.data.recorded_closed_days_only===true && result.data.complete_dashboard===false && result.data.rows && result.data.summary) {
+            setClosedDashboard(result.data);
+            setError(ar ? 'تم عرض الإقفالات المحفوظة فقط. التفاصيل المباشرة والمقارنات غير متاحة لهذه الفترة.' : 'Saved closes only. Live details and comparisons are unavailable for this period.');
+          } else {
+            setError(ar ? 'اختر أيام عمل مقفولة بالكامل داخل فترة واحدة. لا يتم جمع الفترتين.' : 'Choose fully closed business days in one period. Periods cannot be combined.');
+          }
+        } catch {
+          if (requestId===loadId.current) setError(ar ? 'تعذر قراءة الإقفالات المحفوظة للفترة.' : 'Saved period closes could not be read.');
+        }
+        return;
+      }
       const timedOut = typeof failure === 'object' && failure !== null && 'code' in failure && failure.code === '57014';
       setSalesTimedOut(timedOut);
       setSalesUnavailable(true);
@@ -518,6 +545,18 @@ export function DashboardDataPage() {
   const recent = snapshot ? snapshot.recentSales : sales.slice(0, 5);
 
   return <div dir={ar ? 'rtl' : 'ltr'} className="w-full min-w-0 bg-ui-page py-1 sm:py-2" data-testid="dashboard-surface"><div className="w-full min-w-0 space-y-3">
+    {closedDashboard?.summary && closedDashboard.rows && <section data-testid="fiscal-closed-dashboard" className="rounded-3xl border border-ui-border bg-ui-surface p-4 shadow-ui">
+      <h2 className="text-lg font-black text-ui-text">{ar ? 'ملخص الإقفالات المحفوظة' : 'Saved closing summary'}</h2>
+      <p className="text-sm text-ui-muted">{closedDashboard.from_date} — {closedDashboard.to_date} · {closedDashboard.period_side==='old'?(ar?'الفترة القديمة':'Prior period'):(ar?'الفترة الجديدة':'New period')}</p>
+      <div className="my-3 grid gap-3 grid-cols-2 sm:grid-cols-4">
+        <div><p className="text-xs text-ui-muted">{ar?'صافي المبيعات':'Net sales'}</p><b>{money(closedDashboard.summary.net_sales)}</b></div>
+        <div><p className="text-xs text-ui-muted">{ar?'عدد الفواتير':'Invoices'}</p><b>{formatNumber(closedDashboard.summary.invoice_count,0)}</b></div>
+        <div><p className="text-xs text-ui-muted">{ar?'المرتجعات':'Returns'}</p><b>{money(closedDashboard.summary.returns)}</b></div>
+        <div><p className="text-xs text-ui-muted">{ar?'المصروفات':'Expenses'}</p><b>{money(closedDashboard.summary.expenses)}</b></div>
+      </div>
+      {closedDashboard.reporting_ending && <p className="text-sm text-ui-muted">{ar?'رصيد التقرير المرحّل (ليس جردًا فعليًا)':'Reporting ending balance (not a physical count)'} · {ar?'نقدي':'Cash'} {money(closedDashboard.reporting_ending.cash)} · {ar?'بطاقة':'Card'} {money(closedDashboard.reporting_ending.card)} · {ar?'بنك':'Bank'} {money(closedDashboard.reporting_ending.bank)}</p>}
+      <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-sm"><thead><tr><th>{ar?'اليوم':'Business day'}</th><th>{ar?'صافي المبيعات':'Net sales'}</th><th>{ar?'الفواتير':'Invoices'}</th><th>{ar?'المصروفات':'Expenses'}</th><th>{ar?'صافي الكاش اليومي':'Daily net cash'}</th></tr></thead><tbody>{closedDashboard.rows.map(row=><tr key={row.business_date} className="border-t border-ui-border"><td className="p-2">{row.business_date}</td><td className="p-2">{money(row.net_sales)}</td><td className="p-2">{formatNumber(row.invoice_count,0)}</td><td className="p-2">{money(row.expenses)}</td><td className="p-2">{money(row.cash_after_outflows)}</td></tr>)}</tbody></table></div>
+    </section>}
     {canViewSales && <section data-testid="dashboard-sales-analysis" aria-busy={loading} className="ui-accent-card ui-accent-primary rounded-3xl border border-ui-border bg-ui-surface p-4 shadow-ui sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div><h1 className="flex items-center gap-2 text-lg font-black text-ui-text"><BarChart3 className="h-5 w-5 text-ui-primary" />{ar ? 'تحليل المبيعات' : 'Sales analysis'}</h1><p className="mt-1 text-xs text-ui-muted">{rangeLabels[range][ar ? 0 : 1]} · {window.from} — {window.to}</p></div>

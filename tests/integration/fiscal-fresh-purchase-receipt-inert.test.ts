@@ -1,0 +1,206 @@
+import {configureReceiptFixtureState,alternateReceiptFixtureStart} from './fiscalReceiptWorkdayFixture';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import type pg from 'pg';
+import { getDbUrl, openDb } from './db';
+import { activateApprovedRawFixture, installApprovedRawWriterFixture } from './approvedRawWriterFixture';
+
+const dbUrl = getDbUrl();
+const skip = !dbUrl || !['localhost','127.0.0.1','[::1]'].includes(new URL(dbUrl).hostname);
+
+describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive fresh purchase receipt (%s)', (engine) => {
+  let client: pg.Client;
+  const branchId = randomUUID();
+  const warehouseId = randomUUID();
+  const otherBranchId = randomUUID();
+  const otherWarehouseId = randomUUID();
+  const userId = randomUUID();
+  const manageUserId = randomUUID();
+  const viewUserId = randomUUID();
+  const otherBranchManageUserId = randomUUID();
+  const supplierId = randomUUID();
+  const gramUnitId = randomUUID();
+  const rawAId = randomUUID();
+  const rawBId = randomUUID();
+  const orgId=randomUUID(),otherOrgId=randomUUID();
+  const oldDate='2026-09-01';
+  const manageRole = `qa_purchase_manage_${randomUUID().slice(0, 8)}`;
+  const viewRole = `qa_purchase_view_${randomUUID().slice(0, 8)}`;
+
+  const q = async <T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> =>
+    (await client.query(sql, params)).rows as T[];
+
+  async function asAdmin<T>(fn: () => Promise<T>): Promise<T> {
+    await client.query(`SELECT set_config('app.user_id', $1, true)`, [userId]);
+    await client.query(`SET LOCAL ROLE service_role`);
+    try { return await fn(); }
+    finally {
+      await client.query('RESET ROLE').catch(() => {});
+      await client.query('RESET app.user_id').catch(() => {});
+    }
+  }
+
+
+  async function rawQty(rawId: string): Promise<number> {
+    const rows = await q<{ quantity: string }>(
+      `SELECT COALESCE(quantity,0)::text AS quantity
+       FROM public.raw_material_warehouse_inventory
+       WHERE raw_material_id=$1 AND branch_id=$2 AND warehouse_id=$3`,
+      [rawId, branchId, warehouseId],
+    );
+    return rows.length ? Number(rows[0].quantity) : 0;
+  }
+
+  beforeAll(async () => {
+    client = openDb(dbUrl!);
+    await client.connect();
+    await client.query("BEGIN; SET LOCAL timezone='UTC'");
+    if (engine === 'approved') await installApprovedRawWriterFixture(client, dbUrl!);
+    await client.query(`ALTER TABLE public.users DISABLE TRIGGER trg_users_role_guard`);
+    await client.query("INSERT INTO public.organizations(id,name,slug) VALUES($1::uuid,'QA return org',$1::uuid::text),($2::uuid,'QA unrelated org',$2::uuid::text)",[orgId,otherOrgId]);
+    await client.query("INSERT INTO public.branches(id,name,organization_id) VALUES($1,'QA return branch',$3),($2,'QA unrelated branch',$4)",[branchId,otherBranchId,orgId,otherOrgId]);
+    await client.query(
+      `INSERT INTO auth.users (id,email,role,aud,instance_id,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
+       VALUES ($1,$2,'authenticated','authenticated',gen_random_uuid(),'{}'::jsonb,'{}'::jsonb,now(),now())`,
+      [userId, `purchase-edit-${userId}@example.test`],
+    );
+    await client.query(
+      `INSERT INTO public.users (id,email,full_name,role,branch_id,is_active)
+       VALUES ($1,$2,'Purchase Edit Super Admin','super_admin',$3,true)`,
+      [userId, `purchase-edit-${userId}@example.test`, branchId],
+    );
+    await client.query(
+      `INSERT INTO public.roles (role,name_ar,name_en,permissions,scope,is_active) VALUES
+       ($1,'إدارة تعديل المشتريات','Purchase correction manager','["purchases.manage"]'::jsonb,'branch',true),
+       ($2,'عرض المشتريات','Purchase viewer','["purchases.view"]'::jsonb,'branch',true)`,
+      [manageRole, viewRole],
+    );
+    await client.query(
+      `INSERT INTO public.users (id,email,full_name,role,branch_id,is_active) VALUES
+       ($1,$2,'Permission Purchase Manager',$3,$4,true),
+       ($5,$6,'Purchase Viewer',$7,$4,true),
+       ($8,$9,'Other Branch Purchase Manager',$3,$10,true)`,
+      [
+        manageUserId, `${manageUserId}@example.test`, manageRole, branchId,
+        viewUserId, `${viewUserId}@example.test`, viewRole,
+        otherBranchManageUserId, `${otherBranchManageUserId}@example.test`, otherBranchId,
+      ],
+    );
+    await client.query(`INSERT INTO public.warehouses (id,name,branch_id,is_active) VALUES ($1,'Purchase Edit WH',$2,true)`, [warehouseId, branchId]);
+    await client.query(`INSERT INTO public.warehouses (id,name,branch_id,is_active) VALUES ($1,'Other WH',$2,true)`, [otherWarehouseId, otherBranchId]);
+    await client.query(`INSERT INTO public.suppliers (id,name,branch_id) VALUES ($1,'Purchase Edit Supplier',$2)`, [supplierId, branchId]);
+    await client.query(`INSERT INTO public.units (id,code,name,symbol,is_active) VALUES ($1,$2,'Gram','جم',true)`, [gramUnitId, `G-${randomUUID()}`]);
+    await client.query(
+      `INSERT INTO public.raw_materials (id,code,name,unit_id,min_stock,default_cost,is_active,branch_id)
+       VALUES ($1,$2,'Purchase Edit Raw A',$3,0,0,true,$4),($5,$6,'Purchase Edit Raw B',$3,0,0,true,$4)`,
+      [rawAId, `RM-A-${randomUUID()}`, gramUnitId, branchId, rawBId, `RM-B-${randomUUID()}`],
+    );
+    await client.query(`SELECT public.ensure_chart_of_accounts($1)`, [branchId]);
+    await client.query(`SELECT public.seed_account_mappings($1)`, [branchId]);
+    await client.query(`UPDATE public.settings SET tax_enabled=false`);
+    if (engine === 'approved') {
+      await activateApprovedRawFixture(client, branchId, warehouseId, rawAId);
+      await activateApprovedRawFixture(client, branchId, warehouseId, rawBId);
+    }
+  });
+
+  afterAll(async () => {
+    await client.query('ROLLBACK').catch(() => {});
+    await client.end().catch(() => {});
+  });
+
+
+
+
+  async function stateFor(start:string){return configureReceiptFixtureState(client,orgId,branchId,start);}
+
+  type R={success:boolean;error?:string;replay?:boolean;purchase_id?:string;journal_id?:string;ledger_ids?:string[];committed_revision?:number;result?:unknown};
+  async function issue(key:string|null,invoice:string,date:string,qty=2,actor=manageUserId){
+    await q("SELECT set_config('app.user_id',$1,true)",[actor]);
+    try{return (await q<{r:R}>("SELECT private.fiscal_execute_fresh_purchase($1,$2,$3,$4,$5,$6,$7,$8,10) r",
+      [key,branchId,date,supplierId,warehouseId,invoice,rawAId,qty]))[0].r;}
+    finally{await q('RESET app.user_id').catch(()=>{});}
+  }
+  async function legacy(invoice:string){
+    return (await asAdmin(()=>q<{r:R}>("SELECT public.process_purchase($1,$2,$3,$4,10,0,0,10,0,'credit','completed',NULL,$5::jsonb) r",
+      [invoice,supplierId,branchId,warehouseId,JSON.stringify([{raw_material_id:rawAId,unit_name:'جم',quantity:1,unit_cost:10}])])))[0].r;
+  }
+  async function snapshot(){
+    return (await q(`SELECT
+      (SELECT md5(jsonb_agg(to_jsonb(p) ORDER BY id)::text) FROM public.purchases p WHERE branch_id=$1) purchases,
+      (SELECT md5(jsonb_agg(to_jsonb(i) ORDER BY i.id)::text) FROM public.purchase_items i JOIN public.purchases p ON p.id=i.purchase_id WHERE p.branch_id=$1) items,
+      (SELECT md5(jsonb_agg(to_jsonb(l) ORDER BY id)::text) FROM public.inventory_ledger l WHERE branch_id=$1) ledger,
+      (SELECT md5(jsonb_agg(to_jsonb(j) ORDER BY id)::text) FROM public.journal_entries j WHERE branch_id=$1) journals,
+      (SELECT md5(jsonb_agg(to_jsonb(l) ORDER BY l.id)::text) FROM public.journal_entry_lines l JOIN public.journal_entries j ON j.id=l.journal_entry_id WHERE j.branch_id=$1) lines,
+      (SELECT md5(jsonb_agg(to_jsonb(b) ORDER BY id)::text) FROM public.raw_material_batches b WHERE branch_id=$1) batches,
+      (SELECT md5(jsonb_agg(to_jsonb(r) ORDER BY operation_id)::text) FROM private.fiscal_fresh_purchase_receipt r WHERE branch_id=$1) receipts,
+      (SELECT evidence_revision FROM private.fiscal_period_registry WHERE branch_id=$1) revision`, [branchId]))[0];
+  }
+  it('legacy distinct serials post twice; private disabled intent checks dates, effect, replay and rollback',async()=>{
+    const calendar=(await q<{d:string}>('SELECT CURRENT_DATE::text d'))[0].d;
+    const day=await stateFor('00:00');
+    if(day!==calendar)expect(await stateFor('23:59:59.999999')).toBe(calendar);
+    const sig='public.process_purchase(text,uuid,uuid,uuid,numeric,numeric,numeric,numeric,numeric,text,text,text,jsonb)';
+    const leaf='private.fiscal_fresh_purchase_leaf(text,uuid,uuid,uuid,numeric,numeric,numeric,numeric,numeric,text,text,text,jsonb)';
+    const corr='public.update_purchase_invoice(uuid,uuid,uuid,numeric,numeric,numeric,numeric,numeric,text,text,jsonb)';
+    const definition=async(s:string)=>(await q<{d:string}>("SELECT pg_get_functiondef($1::regprocedure) d",[s]))[0].d;
+    const original=await definition(sig),correction=await definition(corr);
+    expect((await definition(leaf)).replace('CREATE OR REPLACE FUNCTION private.fiscal_fresh_purchase_leaf(','CREATE OR REPLACE FUNCTION public.process_purchase(').replace("IF p_items IS NULL OR jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN","PERFORM private.fiscal_purchase_legacy_admission(p_branch_id);\n    IF p_items IS NULL OR jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN")).toBe(original);
+    expect((await q<{ok:boolean}>('SELECT private.fiscal_fresh_purchase_source_current() ok'))[0].ok).toBe(true);
+    expect(correction).toContain('public.process_purchase(');
+    for(const s of [leaf,'private.fiscal_execute_fresh_purchase(uuid,uuid,date,uuid,uuid,text,uuid,numeric,numeric)','private.fiscal_fresh_purchase_ready(uuid)'])
+      expect((await q("SELECT has_function_privilege('authenticated',$1,'EXECUTE') auth,has_function_privilege('anon',$1,'EXECUTE') anon,has_function_privilege('service_role',$1,'EXECUTE') service",[s]))[0]).toEqual({auth:false,anon:false,service:false});
+    const id1='QA-LEGACY-'+randomUUID(),id2='QA-LEGACY-'+randomUUID();
+    expect(await issue(randomUUID(),id1,calendar)).toMatchObject({success:false,error:'FISCAL_FRESH_PURCHASE_NOT_READY'});
+    const a=await legacy(id1),b=await legacy(id2);expect(a.success).toBe(true);expect(b.success).toBe(true);expect(a.purchase_id).not.toBe(b.purchase_id);
+    const qty=await rawQty(rawAId);expect(qty).toBeGreaterThan(0);
+    await q("INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start,evidence_revision) VALUES($1,$2,$3,0),($4,$5,$3,0)",[branchId,orgId,oldDate,otherBranchId,otherOrgId]);
+    for(const fn of ['fiscal_stage_ready','fiscal_fresh_purchase_ready'])await q("CREATE OR REPLACE FUNCTION private."+fn+"(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$ SELECT true $$");
+    const k=randomUUID(),n='QA-INTENT-'+randomUUID(),initial=await snapshot();
+    expect(await issue(null,n,calendar)).toMatchObject({success:false,error:'FISCAL_PURCHASE_INTENT_REQUIRED'});
+    expect(await issue(k,n,calendar,2,viewUserId)).toMatchObject({success:false,error:'NOT_ALLOWED'});
+    expect(await issue(k,n,calendar,2,otherBranchManageUserId)).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
+    expect(await issue(k,id1,calendar)).toMatchObject({success:false,error:'FISCAL_PURCHASE_SOURCE_UNSUPPORTED'});
+    expect(await snapshot()).toEqual(initial);
+    const first=await issue(k,n,calendar);expect(first).toMatchObject({success:true,replay:false,committed_revision:1});
+    expect(first.purchase_id).toBeTruthy();expect(first.journal_id).toBeTruthy();expect(first.ledger_ids?.length).toBeGreaterThan(0);
+    expect(await rawQty(rawAId)).toBe(qty+2);
+    const after=await snapshot();expect(await issue(k,n,calendar)).toEqual({...first,replay:true});
+    expect(await issue(k,n,calendar,3)).toMatchObject({success:false,error:'FISCAL_PURCHASE_OPERATION_CONFLICT'});
+    expect(await issue(k,n,calendar,2,userId)).toMatchObject({success:false,error:'FISCAL_PURCHASE_OPERATION_CONFLICT'});
+    expect(await snapshot()).toEqual(after);
+    await client.query('SAVEPOINT failed_receipt');
+    try{
+      await q(`CREATE FUNCTION private.qa_fresh_purchase_failure() RETURNS trigger LANGUAGE plpgsql AS $f$
+        BEGIN RAISE EXCEPTION 'QA_FRESH_PURCHASE_RECEIPT_FAILURE'; END $f$;
+        CREATE TRIGGER qa_purchase_receipt_failure BEFORE INSERT ON private.fiscal_fresh_purchase_receipt FOR EACH ROW EXECUTE FUNCTION private.qa_fresh_purchase_failure();`);
+      await expect(issue(randomUUID(),'QA-ROLLBACK-'+randomUUID(),calendar)).rejects.toThrow(/QA_FRESH_PURCHASE_RECEIPT_FAILURE/);
+    }finally{await client.query('ROLLBACK TO SAVEPOINT failed_receipt');await client.query('RELEASE SAVEPOINT failed_receipt');}
+    expect(await snapshot()).toEqual(after);
+    // Actual authenticated UI transport with a synthetic receipt, not just
+    // the private leaf. Exact dated input is replay-safe; legacy refuses.
+    await client.query('SAVEPOINT actual_purchase_entry');
+    try{
+      const through=(await q<{d:string}>('SELECT ($1::date-1)::text d',[calendar]))[0].d;
+      const capture=randomUUID(),receipt=randomUUID(),boundary={[branchId]:{confirmed_new_start:calendar}};
+      await q("INSERT INTO private.fiscal_prospective_capture(id,organization_id,request_id,owner_id,through_date,branch_revisions,boundaries) VALUES($1,$2,$3,$4,$5,$6,$7)",[capture,orgId,randomUUID(),userId,through,{[branchId]:1},boundary]);
+      await q("INSERT INTO private.fiscal_prospective_receipt(id,organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'{}','{}')",[receipt,orgId,capture,randomUUID(),userId,through,{[branchId]:1},boundary]);
+      await q("SELECT set_config('app.user_id',$1,true)",[manageUserId]);await client.query('SET LOCAL ROLE authenticated');
+      const basis=(await q<{r:{success:boolean;mode:string;ready:boolean;business_date:string;unit_name:string}}>("SELECT public.get_fiscal_purchase_admission_state($1,'raw_material',$2,'credit') r",[branchId,rawAId]))[0].r;
+      expect(basis).toMatchObject({success:true,mode:'fiscal',ready:true,business_date:calendar,unit_name:expect.any(String)});
+      const op=randomUUID(),serial='QA-PUBLIC-'+randomUUID();
+      const call=()=>q<{r:R}>("SELECT public.process_fiscal_purchase($1,$2,$3,$4,$5,NULL,$6,'raw_material',$7,NULL,2,10,'credit') r",[op,branchId,calendar,supplierId,warehouseId,serial,rawAId]);
+      const committed=(await call())[0].r;expect(committed).toMatchObject({success:true,replay:false,committed_revision:2});
+      expect((await call())[0].r).toEqual({...committed,replay:true});
+      await client.query('RESET ROLE');await client.query('RESET app.user_id');
+      expect(await rawQty(rawAId)).toBe(qty+4);
+      const unchanged=await snapshot();expect(JSON.stringify(await legacy('QA-UNBOUND-'+randomUUID()))).toContain('FISCAL_UNBOUND_WRITER_AFTER_RECEIPT');
+      expect(await snapshot()).toEqual(unchanged);
+    }finally{await client.query('ROLLBACK TO SAVEPOINT actual_purchase_entry');await client.query('RELEASE SAVEPOINT actual_purchase_entry');}
+    expect(await snapshot()).toEqual(after);
+    const mismatch=await stateFor(await alternateReceiptFixtureStart(client,branchId));
+    expect(mismatch).not.toBe(calendar);
+    expect(await issue(randomUUID(),'QA-WRONG-DATE-'+randomUUID(),calendar)).toMatchObject({success:false,error:'FISCAL_PURCHASE_DATE_UNVERIFIED'});
+    expect(await snapshot()).toEqual(after);expect(await definition(sig)).toBe(original);expect(await definition(corr)).toBe(correction);
+  });
+});

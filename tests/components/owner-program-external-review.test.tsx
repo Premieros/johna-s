@@ -1,0 +1,65 @@
+import {fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {beforeEach,describe,expect,it,vi} from 'vitest';
+const state=vi.hoisted(()=>({cardLoad:vi.fn(),cardSave:vi.fn(),program:vi.fn(),programPage:vi.fn(),preview:vi.fn(),bind:vi.fn()}));
+vi.mock('@/api',()=>({accounting:{getOwnerPeriodCardSettlementCandidates:state.cardLoad,saveOwnerPeriodCardSettlementCandidates:state.cardSave,prepareFiscalOwnerProgramBalances:state.program,getFiscalOwnerProgramBalancePage:state.programPage,getFiscalOwnerFinalReviewPreview:state.preview,bindFiscalOwnerFinalReview:state.bind}}));
+vi.mock('@/hooks/useBranches',()=>({useBranches:()=>({branches:[{id:'A',name:'QA branch'}]})}));
+import {OwnerCardSettlementCandidates} from '@/features/reporting/OwnerCardSettlementCandidates';
+import {OwnerProgramBalanceReview,programNeedsNoReentry} from '@/features/reporting/OwnerProgramBalanceReview';
+import {OwnerFinalReviewBinding} from '@/features/reporting/OwnerFinalReviewBinding';
+const a='a'.repeat(32),b='b'.repeat(32),c='c'.repeat(32),d='d'.repeat(32),e='e'.repeat(32),f='f'.repeat(32);
+const safe={proposal_only:true,operational_balance_changed:false,period_sealed:false,historically_certified:false};
+const summary={recorded_event_count:4,unresolved_event_count:1,verified_journal_count:2,verified_inventory_movement_count:1,quantity_only_movement_count:0,unresolved_core_count:1,verified_cash_groups:1,unresolved_cash_groups:0,party_count:2,reconciled_party_count:1,no_recorded_party_count:0,unresolved_party_count:1,party_scope_blockers:0,stock_coordinate_count:2,stock_quantity_known_count:2,stock_value_known_count:1,stock_scope_issue_count:0};
+beforeEach(()=>{Object.values(state).forEach(x=>x.mockReset());});
+describe('actual owner evidence and recorded source controls',()=>{
+ it('saves only documented unsettled statement data after explicit all-provider attestation; never assumes none',async()=>{
+  state.cardLoad.mockResolvedValue({data:{success:true,scope_digest:b,account_scope_digest:a,opening_date:'2025-02-01',branches:[{key:c,branch_id:'A',label:'QA branch',currency:'EGP',eligible:true}],organization_row:null,provider_population_recorded_in_system:false,...safe},error:null});
+  state.cardSave.mockResolvedValue({data:{success:true,scope_digest:b,reference:'proposal',documented_count:1,expected_count:1,scope_complete:true,...safe},error:null});
+  render(<OwnerCardSettlementCandidates branch="A" from="2025-01-01" to="2025-01-31" ar={false} accountScopeDigest={a}/>);
+  fireEvent.click(screen.getByRole('button',{name:'Load card settlement scope'}));
+  fireEvent.change(await screen.findByLabelText('Card evidence status QA branch'),{target:{value:'statements'}});
+  fireEvent.change(screen.getByLabelText('Short provider label'),{target:{value:'Provider A'}});
+  fireEvent.change(screen.getByLabelText('Unsettled amount'),{target:{value:'5.25'}});
+  fireEvent.change(screen.getByLabelText('Document date',{exact:true}),{target:{value:'2025-01-31'}});
+  fireEvent.change(screen.getByLabelText('Internal statement reference'),{target:{value:'Stmt A'}});
+  const save=screen.getByRole('button',{name:'Save card evidence proposal only'});expect(save).toBeDisabled();
+  fireEvent.click(screen.getByRole('checkbox'));expect(save).not.toBeDisabled();fireEvent.click(save);
+  expect(await screen.findByRole('status')).toHaveTextContent('Card evidence proposal saved; no balance changed or period sealed.');
+  expect(state.cardSave).toHaveBeenCalledWith(expect.objectContaining({p_scope_digest:b,p_scope_mode:'branches',p_choices:{[c]:{mode:'statements',all_providers:true,providers:[{provider_label:'Provider A',amount:5.25,document_date:'2025-01-31',reference:'Stmt A'}]}}}),expect.anything());
+  fireEvent.change(screen.getByLabelText('Card evidence status QA branch'),{target:{value:'documented_none'}});
+  fireEvent.click(screen.getByRole('checkbox'));expect(save).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('None-confirming document date'),{target:{value:'2025-02-01'}});
+  fireEvent.change(screen.getByLabelText('Documented-none reference'),{target:{value:'None ref'}});
+  expect(save).not.toBeDisabled();fireEvent.click(save);
+  await waitFor(()=>expect(state.cardSave).toHaveBeenCalledTimes(2));
+  expect(state.cardSave).toHaveBeenLastCalledWith(expect.objectContaining({p_choices:{[c]:{mode:'documented_none',all_providers:true,document_date:'2025-02-01',reference:'None ref'}}}),expect.anything());
+ });
+ it('matches actual scope keys and differentiates reconciled program records from external evidence',async()=>{
+  const onRows=vi.fn();
+  state.program.mockResolvedValue({data:{success:true,bundle_reference:'bundle',bundle_digest:b,scope_reference:'scope',scope_digest:a,summary,program_recorded_sources_prepared:true,historically_certified:false,operational_balance_changed:false,opening_applied:false,receipt_created:false,source_financial_complete:false,ready:false},error:null});
+  const rows=[{key:c,status:'recorded_book_reconciled',recorded_old_book_candidate:100,recorded_current_document_debt:70,stock_coordinates:null,stock_quantity_known:null,stock_value_known:null},{key:d,status:'external_document_required',recorded_old_book_candidate:null,recorded_current_document_debt:null,stock_coordinates:null,stock_quantity_known:null,stock_value_known:null}];
+  state.programPage.mockResolvedValue({data:{success:true,scope_reference:'scope',bundle_reference:'bundle',bundle_digest:b,rows,recorded_candidate_only:true,historically_certified:false,operational_balance_changed:false,ready:false},error:null});
+  render(<OwnerProgramBalanceReview branch="A" scopeReference="scope" scopeDigest={a} visibleKeys={[c,d]} ar={false} disabled={false} onRows={onRows}/>);
+  fireEvent.click(screen.getByRole('button',{name:'Match recorded balances'}));
+  expect(await screen.findByTestId('owner-program-balance-summary')).toHaveTextContent('Matched customers/suppliers');
+  await waitFor(()=>expect(onRows).toHaveBeenCalledWith({[c]:rows[0],[d]:rows[1]}));
+  expect(programNeedsNoReentry(rows[0].status)).toBe(true);expect(programNeedsNoReentry(rows[1].status)).toBe(false);
+ });
+ it('requires a new recorded balance match after an operational source changes',async()=>{
+  state.preview.mockResolvedValue({data:{success:false,error:'FISCAL_FINAL_REVIEW_PROGRAM_CHANGED'},error:null});
+  render(<OwnerFinalReviewBinding branch="A" planReference="plan" planDigest={a} ar={false} disabled={false}/>);
+  fireEvent.click(screen.getByRole('button',{name:'Review sources and documents before binding'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Match recorded balances again');
+  expect(screen.queryByRole('button',{name:'Save review binding only'})).toBeNull();
+ });
+ it('binds the exact reviewed plan and external document version only, leaving close unavailable',async()=>{
+  state.preview.mockResolvedValue({data:{success:true,plan_reference:'plan',plan_digest:a,preview_digest:f,program_bundle_available:true,program_bundle_reference:'bundle',program_bundle_digest:b,program_summary:summary,card_proposal_available:true,card_proposal_complete:true,card_candidate_reference:'card',card_choices_digest:c,card_scope_digest:d,card_documented_count:1,card_expected_count:1,card_choices:[{key:e,branch_id:'A',currency:'EGP',mode:'documented_none',document_date:'2025-02-01',reference:'None ref'}],can_bind_review:true,coverage_digest:d,coverage_count:8,coverage_unresolved_count:3,coverage_summary:{treasury:{total:2,covered:2,unresolved:0},stock:{total:3,covered:1,unresolved:2}},open_work_boundaries:[{branch_id:'A',available:true,old_origin_count:1,new_origin_count:4,unresolved_count:2,offline_queue_verified:false}],review_only:true,historically_certified:false,operational_balance_changed:false,ready:false,period_sealed:false,receipt_created:false},error:null});
+  state.bind.mockResolvedValue({data:{success:true,binding_reference:'binding',preview_digest:f,bound_card_candidate:'card',bound_program_bundle:'bundle',coverage_digest:d,coverage_count:8,coverage_unresolved_count:3,review_bound_only:true,ready:false,historically_certified:false,operational_balance_changed:false,period_sealed:false,receipt_created:false},error:null});
+  render(<OwnerFinalReviewBinding branch="A" planReference="plan" planDigest={a} ar={false} disabled={false}/>);
+  fireEvent.click(screen.getByRole('button',{name:'Review sources and documents before binding'}));
+  const save=await screen.findByRole('button',{name:'Save review binding only'});expect(save).toBeDisabled();
+  await screen.findByText(/Documented none unsettled/);expect(screen.getByText(/Prior 1 · New 4 · Unverified 2/)).toBeVisible();expect(screen.getByText(/Whole-scope original source coverage/)).toHaveTextContent('5/8');fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(save);
+  expect(await screen.findByRole('status')).toHaveTextContent('Review bound; no historical period or balance was approved.');
+  expect(state.bind).toHaveBeenCalledWith(expect.objectContaining({p_plan_id:'plan',p_plan_digest:a,p_preview_digest:f,p_reviewed:true}),expect.anything());
+  expect(screen.getByText('Final close unavailable until all source and movement safeguards are complete.')).toBeVisible();
+ });
+});

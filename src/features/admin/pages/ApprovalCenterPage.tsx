@@ -1,3 +1,4 @@
+import { fiscalWasteMessage } from '@/lib/fiscalWasteMessages';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, Clock3, Plus, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/Button';
@@ -74,10 +75,10 @@ export function ApprovalCenterPage() {
         approve,
         reason,
       });
-      if (!result?.success) show(result?.detail || result?.error || 'Approval failed', 'error');
+      if (!result?.success) show(row.source_type==='waste'?fiscalWasteMessage(result?.detail || result?.error || 'Approval failed',ar):result?.detail || result?.error || 'Approval failed', 'error');
       else show(approve ? (ar ? 'تمت الموافقة' : 'Approved') : (ar ? 'تم الرفض' : 'Rejected'), 'success');
     } catch (error) {
-      show(error instanceof Error ? error.message : String(error), 'error');
+      show(row.source_type==='waste'?fiscalWasteMessage(error instanceof Error?error.message:String(error),ar):error instanceof Error?error.message:String(error), 'error');
     }
     setDeciding(null);
     await load();

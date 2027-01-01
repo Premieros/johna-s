@@ -224,7 +224,7 @@ async function mockPosBackend(page: Page) {
         }),
       });
     }
-    if (name === 'next_sale_document_number') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, number: 'E2E-INV-001' }) });
+    if (name === 'next_fiscal_pos_sale_number') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, number: 'E2E-INV-001' }) });
     if (name === 'process_sale_idempotent') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, sale_id: 'e2e-sale-id', invoice_number: 'E2E-INV-001', order_completed: true, idempotent_replay: false }) });
     return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, id: ORDER_ID, order_id: ORDER_ID, order_number: 'E2E-001', sale_id: 'e2e-sale-id' }) });
   });
@@ -510,14 +510,25 @@ test.describe('POS action-level', () => {
     await expect(page.getByTestId('pos-payment-method-cash')).toBeVisible({ timeout: 10000 });
     await page.getByTestId('pos-payment-method-cash').click();
     await page.getByTestId('pos-payment-confirm').click();
-    await expect.poll(() => rpcCalls.includes('next_sale_document_number'), { timeout: 10000 }).toBe(true);
+    await expect.poll(() => rpcCalls.includes('next_fiscal_pos_sale_number'), { timeout: 10000 }).toBe(true);
     await expect.poll(() => rpcCalls.includes('process_sale_idempotent'), { timeout: 10000 }).toBe(true);
+    expect(rpcPayloads.next_fiscal_pos_sale_number?.[0]).toMatchObject({p_branch_id:BRANCH_ID,p_shift_id:SHIFT_ID,p_order_id:ORDER_ID});
+    expect(rpcCalls).not.toContain('next_sale_document_number');
     const payload = (rpcPayloads.process_sale_idempotent?.[0] || {}) as { p_client_operation_key?: string; p_status?: string; p_payment_method?: string; p_order_type?: string; p_shift_id?: string };
     expect(payload.p_status).toBe('completed');
     expect(payload.p_payment_method).toBe('cash');
     expect(payload.p_order_type).toBe('takeaway');
     expect(payload.p_shift_id).toBe(SHIFT_ID);
     expect(payload.p_client_operation_key).toMatch(/^sale:/);
+  });
+
+  test('refused original workday does not submit another financial sale',async ({page})=>{
+    await page.route('**/rest/v1/rpc/next_fiscal_pos_sale_number',r=>r.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:false,error:'FISCAL_ONLINE_RELOAD_WORKDAY'})}));
+    await page.getByTestId('pos-start-quick-order').click();await addProduct(page);await sendCurrentOrderToKitchen(page);
+    await page.getByTestId('pos-action-pay').click();await expect(page.getByTestId('pos-payment-method-cash')).toBeVisible({timeout:10000});
+    await page.getByTestId('pos-payment-method-cash').click();await page.getByTestId('pos-payment-confirm').click();
+    await expect(page.getByText(/انتهى يوم العمل الذي بدأت عليه الفاتورة|The original business day ended/)).toBeVisible({timeout:10000});
+    expect(rpcCalls).not.toContain('process_sale_idempotent');
   });
 
   test('landing actions expose tables-first direct flows and back navigation', async ({ page }) => {

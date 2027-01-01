@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   visibleColumns: null as string[] | null,
   columnOrder: undefined as string[] | undefined,
 }));
-vi.mock('@/api', () => ({ supabase: {}, costing: { getRawMaterialCostOverview: mocks.latestValuation }, reporting: { getRawMaterialConsumptionReport: mocks.materialBalances, getRawMaterialFinancialReport:mocks.rawFinancial, getSalesComponentReconciliationReport:mocks.reconciliation } }));
+vi.mock('@/api', () => ({ supabase: {}, costing: { getRawMaterialCostOverview: mocks.latestValuation }, reporting: { assertLegacyReportScope: async()=>({data:true,error:null}), getRawMaterialConsumptionReport: mocks.materialBalances, getRawMaterialFinancialReport:mocks.rawFinancial, getSalesComponentReconciliationReport:mocks.reconciliation } }));
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: mocks.userId } }) }));
 vi.mock('@/context/LanguageContext', () => ({ useLanguage: () => ({ lang: 'en', t: (key: string) => key }) }));
 vi.mock('@/lib/useBranchFilter', () => ({ useBranchFilter: () => mocks.branch }));

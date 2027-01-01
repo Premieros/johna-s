@@ -57,6 +57,9 @@ export interface DayClosingReport {
     userId: string; displayName: string; invoiceCount: number; salesTotal: number; discounts: number; returns: number;
     expenses: number; cashPurchases: number;
   }>;
+  /** Present only for an exact frozen fiscal snapshot, never live enrichment. */
+  archivedLateOriginal?:boolean;
+  frozenDetailEvidence?: { products: boolean; rawMaterials: boolean };
   productsSold: ShiftClosingSummary['productsSold'];
   rawMaterials: Array<{
     materialId: string; materialName: string; unit: string; quantity: number;
@@ -95,6 +98,35 @@ function paymentMethodLabel(method:string, isAr:boolean):string {
   return known[method]?.[isAr?0:1] ?? (method || (isAr?'غير محدد':'Unspecified'));
 }
 
+// A frozen source may contain complete detail rows, but absence/malformed
+// content is not an empty list and must never trigger a live query.
+function frozenProductRows(raw:unknown):ShiftClosingSummary['productsSold']|null {
+  if(!Array.isArray(raw))return null;
+  const rows:ShiftClosingSummary['productsSold']=[];
+  for(const v of raw){
+    if(!v||typeof v!=='object')return null;
+    const r=v as Record<string,unknown>,quantity=recordedNumber(r.quantity),total=recordedNumber(r.total);
+    if(typeof r.product_id!=='string'||!r.product_id||typeof r.product_name!=='string'||typeof r.unit_name!=='string'||quantity===null||total===null)return null;
+    rows.push({productId:r.product_id,productName:r.product_name,unitName:r.unit_name,quantity,total});
+  }
+  return rows;
+}
+function frozenRawRows(raw:unknown):DayClosingReport['rawMaterials']|null {
+  if(!Array.isArray(raw))return null;
+  const rows:DayClosingReport['rawMaterials']=[];
+  for(const v of raw){
+    if(!v||typeof v!=='object')return null;
+    const r=v as Record<string,unknown>,quantity=recordedNumber(r.consumed_quantity),actualQuantity=recordedNumber(r.actual_quantity),
+      estimatedQuantity=recordedNumber(r.estimated_quantity),actualCost=recordedNumber(r.actual_cost),
+      estimatedCost=recordedNumber(r.estimated_cost),displayedCost=recordedNumber(r.displayed_cost);
+    if(typeof r.raw_material_id!=='string'||!r.raw_material_id||typeof r.raw_material_name!=='string'||typeof r.unit_name!=='string'||
+      quantity===null||actualQuantity===null||estimatedQuantity===null||actualCost===null||estimatedCost===null||displayedCost===null)return null;
+    rows.push({materialId:r.raw_material_id,materialName:r.raw_material_name,unit:r.unit_name,quantity,actualQuantity,estimatedQuantity,actualCost,estimatedCost,displayedCost,
+      pricingBasis:r.pricing_basis==='latest_approved'?'latest_approved':undefined,priceMissing:r.price_missing===true});
+  }
+  return rows;
+}
+
 export async function fetchDayClosingReportServer(branchId: string, businessDate: string, finalCloseId?: string): Promise<DayClosingReport> {
   const { data, error } = finalCloseId
     ? await accountingApi.getBranchTreasuryFinalCloseReport({ p_branch_id: branchId, p_close_id: finalCloseId })
@@ -103,15 +135,23 @@ export async function fetchDayClosingReportServer(branchId: string, businessDate
   const raw = data as Record<string, unknown> | null;
   if (!raw?.success) throw new Error(String(raw?.detail || raw?.error || 'Could not load day closing report'));
 
+  const lateOriginal=raw.fiscal_period_side==='old'&&raw.fiscal_source==='immutable_late_archive_original'&&raw.snapshot===true;
+  const frozen=raw.fiscal_period_side==='old'&&(raw.fiscal_source==='immutable_receipt_pin'||lateOriginal)&&raw.snapshot===true;
+  // Do not manufacture the numeric summary of a partial historical pin.
+  if(frozen&&['gross_sales','discounts','taxes','returns','net_sales','expenses','cash_purchases','net_after_expenses',
+    'net_after_expenses_and_cash_purchases','cash_sales','cash_expenses','cash_after_outflows','invoice_count','shift_count'].some(key=>recordedNumber(raw[key])===null))
+    throw new Error('FISCAL_FROZEN_SUMMARY_INCOMPLETE');
+  const frozenProducts=frozen?frozenProductRows(raw.products_sold):null;
+  const frozenRaw=frozen?frozenRawRows(raw.raw_materials):null;
   const productSaleIds = Array.isArray(raw.sales_details)
     ? raw.sales_details.filter((row: Record<string, unknown>) => !['voided', 'cancelled', 'draft'].includes(String(row.status || '')))
       .map((row: Record<string, unknown>) => s(row.sale_id)).filter(Boolean)
     : [];
-  const productsSold = await loadClosingProducts(branchId, productSaleIds);
-  const rawMaterials: DayClosingReport['rawMaterials'] = [];
+  const productsSold = frozen ? (frozenProducts??[]) : await loadClosingProducts(branchId, productSaleIds);
+  const rawMaterials: DayClosingReport['rawMaterials'] = frozen ? (frozenRaw??[]) : [];
   const rawWindowStart = s(raw.window_start);
   const rawWindowEnd = s(raw.window_end);
-  if (rawWindowStart && rawWindowEnd) {
+  if (!frozen && rawWindowStart && rawWindowEnd) {
     const { data: rawCostRows, error: rawCostError } = await costingApi.getRawConsumptionCostBreakdown({
       p_branch_id: branchId,
       p_from: rawWindowStart,
@@ -138,6 +178,8 @@ export async function fetchDayClosingReportServer(branchId: string, businessDate
   const recordedPaymentMethods=recordedPaymentRows(raw.payment_methods);
   return {
     productsSold,
+    ...(lateOriginal?{archivedLateOriginal:true}:{}),
+    ...(frozen?{frozenDetailEvidence:{products:frozenProducts!==null,rawMaterials:frozenRaw!==null}}:{}),
     branchId: s(raw.branch_id),
     branchName: s(raw.branch_name),
     businessDate: s(raw.business_date || businessDate),
@@ -237,7 +279,8 @@ table{width:100%;border-collapse:collapse;margin:6px 0 16px}th,td{border:1px sol
 <div class="meta"><div>${isAr ? 'تاريخ العمل' : 'Business date'}: <b>${escapeHtml(report.businessDate)}</b></div><div>${report.snapshot ? (isAr ? 'نسخة إغلاق ثابتة' : 'Immutable closing snapshot') : (isAr ? 'معاينة مباشرة' : 'Live preview')}</div></div>
 <div class="meta"><div><b>${isAr ? 'بداية اليوم:' : 'Day start:'}</b> ${report.windowStart ? formatDateTime(report.windowStart, lang) : '-'}</div><div><b>${isAr ? 'نهاية اليوم:' : 'Day end:'}</b> ${report.windowEnd ? formatDateTime(report.windowEnd, lang) : '-'}</div></div>
 <div class="meta"><div>${isAr ? 'طريقة تحديد اليوم:' : 'Boundary mode:'} <b>${report.businessDayMode === 'shift_span' ? (isAr ? 'أول شفت ← آخر شفت' : 'First shift → last shift') : (isAr ? 'وقت ثابت' : 'Fixed time')}</b></div></div>
-${report.historicalReconciled ? `<div style="margin-top:10px;padding:10px;border:1px solid #f59e0b;border-radius:8px;background:#fffbeb">
+ ${report.archivedLateOriginal?`<p style="border:1px solid #d1d5db;padding:8px">${isAr?'أرشيف القفلة الأصلية المحفوظة؛ رصد لاحق غير مثبت تاريخيًا. لم تُعد حساب الأرقام.':'Original saved close, observed later and not historically certified. Figures were not recomputed.'}</p>`:''}
+${report.historicalReconciled && !report.archivedLateOriginal ? `<div style="margin-top:10px;padding:10px;border:1px solid #f59e0b;border-radius:8px;background:#fffbeb">
 <b>${isAr ? 'تمت مصالحة هذا الإغلاق التاريخي مع حركة الخزنة الفعلية.' : 'This historical close was reconciled to actual treasury movements.'}</b>
 <div>${isAr ? 'مصروفات الكاش المحفوظة سابقًا' : 'Stored cash expenses'}: ${money(report.snapshotCashExpenses)} → <b>${money(report.cashExpenses)}</b></div>
 <div>${isAr ? 'الكاش بعد الخارج المحفوظ سابقًا' : 'Stored cash after outflows'}: ${money(report.snapshotCashAfterOutflows)} → <b>${money(report.cashAfterOutflows)}</b></div>
@@ -276,7 +319,7 @@ ${report.historicalReconciled ? `<div style="margin-top:10px;padding:10px;border
 
 <h2>${isAr ? 'المنتجات والأصناف المباعة' : 'Products sold'}</h2>
 <table><thead><tr><th>${isAr ? 'المنتج' : 'Product'}</th><th class="num">${isAr ? 'صافي الكمية' : 'Net quantity'}</th><th class="num">${isAr ? 'صافي قيمة البنود' : 'Net line value'}</th></tr></thead>
-<tbody>${report.productsSold.length ? report.productsSold.map(p => `<tr><td>${escapeHtml(p.productName)}</td><td class="num">${p.quantity} ${escapeHtml(p.unitName)}</td><td class="num">${money(p.total)}</td></tr>`).join('') : `<tr><td colspan="3">${isAr ? 'لا توجد منتجات مباعة في فواتير هذا اليوم' : 'No sold products in this day’s invoices'}</td></tr>`}</tbody></table>
+<tbody>${report.productsSold.length ? report.productsSold.map(p => `<tr><td>${escapeHtml(p.productName)}</td><td class="num">${p.quantity} ${escapeHtml(p.unitName)}</td><td class="num">${money(p.total)}</td></tr>`).join('') : `<tr><td colspan="3">${report.frozenDetailEvidence?.products===false ? (isAr?'تفصيل الأصناف غير محفوظ في الإغلاق الأصلي':'Product detail is not recorded in the original close') : (isAr ? 'لا توجد منتجات مباعة في فواتير هذا اليوم' : 'No sold products in this day’s invoices')}</td></tr>`}</tbody></table>
 <p style="font-size:10px">${isAr ? 'الكميات وقيم البنود بعد المرتجعات المسجلة؛ إجماليات اليوم المالية معروضة في الملخص.' : 'Quantities and line values reflect recorded returns; financial day totals are shown in the summary.'}</p>
 
 ${report.rawMaterials.length > 0 ? `
@@ -297,9 +340,9 @@ ${!latestRawPricing ? `<td class="num">${x.estimatedQuantity > 0 ? money(x.estim
 </tr>`).join('')}
 </tbody></table>
 <div style="font-size:10px;color:#6b7280;margin-top:-10px;margin-bottom:16px;">
-${latestRawPricing ? (isAr ? 'التكلفة التشغيلية = الكمية المستهلكة × آخر سعر معتمد. الخامات بلا سعر تظهر غير مسعرة. لا تغيير في النقدية أو القيود المسجلة.' : 'Operational cost = consumed quantity × latest approved price. Missing prices are marked unpriced. Cash and posted journals are unchanged.') : (isAr ? 'التكلفة الفعلية لا تشمل الجزء السالب غير المسوّى؛ الجزء السالب يظهر كتقدير مستقل حتى وصول الشراء وتسوية FIFO.' : 'Actual cost excludes unsettled negative stock; negative consumption is shown separately as an estimate until a purchase settles FIFO.')}
+${report.frozenDetailEvidence ? (isAr?'التكلفة المسجلة في الإغلاق الأصلي، دون إعادة تسعير':'Cost recorded in the original close, without repricing') : latestRawPricing ? (isAr ? 'التكلفة التشغيلية = الكمية المستهلكة × آخر سعر معتمد. الخامات بلا سعر تظهر غير مسعرة. لا تغيير في النقدية أو القيود المسجلة.' : 'Operational cost = consumed quantity × latest approved price. Missing prices are marked unpriced. Cash and posted journals are unchanged.') : (isAr ? 'التكلفة الفعلية لا تشمل الجزء السالب غير المسوّى؛ الجزء السالب يظهر كتقدير مستقل حتى وصول الشراء وتسوية FIFO.' : 'Actual cost excludes unsettled negative stock; negative consumption is shown separately as an estimate until a purchase settles FIFO.')}
 </div>
-` : ''}
+` : report.frozenDetailEvidence?.rawMaterials===false ? `<h2>${isAr?'المواد الخام المستهلكة':'Raw materials consumed'}</h2><p>${isAr?'تفصيل تكلفة الخامات غير محفوظ في الإغلاق الأصلي':'Raw-material cost detail is not recorded in the original close'}</p>` : ''}
 
 <h2>${isAr ? 'المصروفات — بدون إخفاء' : 'Expenses — full detail'}</h2>
 <table><thead><tr><th>${isAr ? 'التصنيف' : 'Category'}</th><th>${isAr ? 'البيان' : 'Description'}</th><th>${isAr ? 'المستخدم' : 'User'}</th><th>${isAr ? 'الدفع' : 'Payment'}</th><th class="num">${isAr ? 'المبلغ' : 'Amount'}</th></tr></thead>

@@ -21,6 +21,7 @@ import { useDebouncedSearch } from '@/hooks/useDebouncedSearch';
 import { useSettings } from '@/context/SettingsContext';
 import type { Supplier, Product, RawMaterial, RpcResult, RfqRow, RfqComparisonRow, ProcurementLineInput, PurchaseRequestRow } from '@/lib/types';
 import { loadRfqMeta } from '../services/rfqPageData';
+import { SelectedQuotationOrderPanel } from '../components/SelectedQuotationOrderPanel';
 
 interface RfqFormItem {
   line_type: 'product' | 'raw';
@@ -79,6 +80,8 @@ export function RfqsPage() {
   const [quoteModal, setQuoteModal] = useState<RfqRow | null>(null);
   const [compareModal, setCompareModal] = useState<RfqRow | null>(null);
   const [comparison, setComparison] = useState<RfqComparisonRow[]>([]);
+  const [selectedOrderQuote, setSelectedOrderQuote] = useState<string | null>(null);
+  useEffect(() => { setSelectedOrderQuote(null); }, [branchFilter]);
   const [saving, setSaving] = useState(false);
 
   const [form, setForm] = useState({
@@ -208,10 +211,12 @@ export function RfqsPage() {
   };
 
   const openComparison = async (r: RfqRow) => {
+    setSelectedOrderQuote(null);
     setCompareModal(r);
     await loadComparison(r.id);
   };
 
+  const selectedQuotationIds=Array.from(new Set(comparison.flatMap(row=>row.quotations.filter(q=>q.status==='selected').map(q=>q.quotation_id))));
   const movementActors = useMovementActors('rfqs', items);
   const columns: Column<RfqRow>[] = [
     movementActors.column('created_by', lang === 'ar' ? 'أنشأ طلب التسعير' : 'Created by', lang === 'ar'),
@@ -228,10 +233,10 @@ export function RfqsPage() {
         {['draft', 'sent', 'received'].includes(r.status) && can('purchases.manage') && (
           <button title={t('recordQuotation')} onClick={() => openQuote(r)} className="p-1.5 rounded-md hover:bg-ui-warning-soft text-ui-warning"><Plus className="w-4 h-4" /></button>
         )}
-        {['sent', 'received'].includes(r.status) && can('purchases.manage') && (
+        {['sent', 'received', 'awarded'].includes(r.status) && can('purchases.manage') && (
           <button title={t('comparison')} onClick={() => openComparison(r)} className="p-1.5 rounded-md hover:bg-purple-50 dark:hover:bg-purple-900/20 text-purple-500"><Scale className="w-4 h-4" /></button>
         )}
-        {r.status === 'received' && can('purchases.manage') && (
+        {['received','awarded'].includes(r.status) && can('purchases.manage') && (
           <button title={t('createPurchaseOrder')} onClick={() => openComparison(r)} className="p-1.5 rounded-md hover:bg-ui-success-soft text-ui-success"><BadgeCheck className="w-4 h-4" /></button>
         )}
         {!['awarded', 'cancelled'].includes(r.status) && can('purchases.manage') && (
@@ -395,12 +400,13 @@ export function RfqsPage() {
                       {row.quotations.map((q) => (
                         <div key={q.quotation_id} className="flex items-center justify-end gap-2 mb-1">
                           <span className="text-xs text-ui-subtle">{q.supplier_name} · {formatCurrency(q.unit_cost, currency, lang)}</span>
-                          {can('purchases.manage') && compareModal.status === 'received' && q.status === 'received' && (
+                          {can('purchases.manage') && ['sent','received'].includes(compareModal.status) && q.status === 'received' && (
                             <button onClick={() => selectQuotation(q.quotation_id)} className="p-1 rounded-md hover:bg-ui-success-soft text-ui-success" title={t('selectQuotation')}>
                               <Check className="w-4 h-4" />
                             </button>
                           )}
                           {q.status === 'selected' && <BadgeCheck className="w-4 h-4 text-ui-success" />}
+                          
                         </div>
                       ))}
                     </td>
@@ -408,8 +414,11 @@ export function RfqsPage() {
                 ))}
               </tbody>
             </table>
+            {can('purchases.manage') && selectedQuotationIds.length===1 && !selectedOrderQuote && <Button data-testid="open-selected-quotation-order" size="sm" onClick={() => setSelectedOrderQuote(selectedQuotationIds[0])}>{t('createPurchaseOrder')}</Button>}
+            {selectedQuotationIds.length>1 && <p role="alert" className="text-ui-danger">{lang==='ar'?'يوجد أكثر من عرض مختار لهذا الطلب. راجع الاختيار قبل إنشاء أمر الشراء.':'There is more than one selected quotation. Review the selection before creating the order.'}</p>}
+            {selectedOrderQuote && selectedQuotationIds.length===1 && selectedQuotationIds[0]===selectedOrderQuote && can('purchases.manage') && <SelectedQuotationOrderPanel key={compareModal.branch_id+':'+selectedOrderQuote} quotationId={selectedOrderQuote} branchId={compareModal.branch_id} lang={lang} currency={currency} onCreated={refresh} />}
             <div className="flex justify-end">
-              <Button variant="secondary" onClick={() => setCompareModal(null)}>{t('close')}</Button>
+              <Button variant="secondary" onClick={() => { setSelectedOrderQuote(null); setCompareModal(null); }}>{t('close')}</Button>
             </div>
           </div>
         )}

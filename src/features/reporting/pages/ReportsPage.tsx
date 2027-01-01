@@ -64,7 +64,7 @@ import {
 } from '../numericIntegrity';
 
 const EMPTY_REPORT_ROWS: Record<string, unknown>[] = [];
-interface ReportSnapshot { purchaseView?: string; branchSummaries?: Record<string,unknown>[]; receivedAt?: string; rows: Record<string, unknown>[]; summary: { total: number; count: number }; serverPaged?: boolean; from?: string; to?: string; metrics?: Record<string, number>; }
+interface ReportSnapshot { fiscalSavedSales?: true; purchaseView?: string; branchSummaries?: Record<string,unknown>[]; receivedAt?: string; rows: Record<string, unknown>[]; summary: { total: number; count: number }; serverPaged?: boolean; from?: string; to?: string; metrics?: Record<string, number>; }
 
 type FinancialReportType = 'trial_balance' | 'ledger' | 'treasury_statement' | 'inventory_movement' | 'income' | 'balance_sheet' | 'ar_aging' | 'ap_aging' | 'aging_summary' | 'cash_flow' | 'party_statement';
 type PeriodKey = 'custom' | 'today' | 'yesterday' | 'last7' | 'last30' | 'this_month' | 'last_month' | 'this_year';
@@ -276,6 +276,16 @@ export function ReportsPage({ controlledReportType, onReportTypeChange, workspac
     if (!range && allowed.to !== to) setTo(allowed.to);
     const { startIso: fromTs, endExclusiveIso: toExclusiveTs } = reportDateRangeUtc(allowed.from, allowed.to);
 
+    // Some reports still read direct mutable catalog/transaction rows. A
+    // receipt-bearing branch must never use that legacy path, even for export
+    // or a multi-branch selection. Exact saved day range is the only exception.
+    const canonicalCore=reportType==='sales'||reportType==='purchases'||reportType==='expenses';
+    const exactDailyRange=reportType==='daily_closing_range'&&!!effectiveBranchFilter;
+    if ((!canonicalCore&&!exactDailyRange)||full) {
+      const scope=await reporting.assertLegacyReportScope({p_branch_id:effectiveBranchFilter||null,p_kind:'operational'},signal);
+      if(scope.error||scope.data!==true)throw new Error(scope.error?.message||'FISCAL_LEGACY_REPORT_SCOPE_UNVERIFIED');
+    }
+
     if (metricsOnly && (reportType === 'sales' || reportType === 'purchases' || reportType === 'expenses')) {
       const result = await reporting.getOperationalReportMetrics({ p_report_type: reportType, p_branch_id: effectiveBranchFilter || null,
         p_from_date: allowed.from, p_to_date: allowed.to, p_filters: { ...filters }, p_from_ts: fromTs, p_to_exclusive_ts: toExclusiveTs }, signal);
@@ -284,9 +294,24 @@ export function ReportsPage({ controlledReportType, onReportTypeChange, workspac
       return { rows: [], summary: { total: 0, count: 0 }, metrics: result.data };
     }
 
-    const corePage = !full && (reportType === 'sales' || reportType === 'purchases' || reportType === 'expenses')
-      ? await loadOperationalReportPage({ reportType, branchId: effectiveBranchFilter || null,
-        from: allowed.from, to: allowed.to, fromTs, toExclusiveTs, filters, page, signal }) : null;
+    let corePage:Awaited<ReturnType<typeof loadOperationalReportPage>>|null=null;
+    if (!full && (reportType === 'sales' || reportType === 'purchases' || reportType === 'expenses')) {
+      try{
+        corePage=await loadOperationalReportPage({reportType,branchId:effectiveBranchFilter||null,from:allowed.from,to:allowed.to,fromTs,toExclusiveTs,filters,page,signal});
+      }catch(failure){
+        if(!(failure instanceof Error)||!failure.message.includes('FISCAL_PERIOD_OPERATIONAL_REPORT_REQUIRED')||reportType!=='sales'||!effectiveBranchFilter
+          ||Object.values(filters).some(value=>String(value??'').trim()!==''))throw failure;
+        // Only the exact saved daily amounts are available for a receipt;
+        // never manufacture invoice detail from current mutable rows.
+        const raw=requireReportData(await reporting.getDayClosingRangeReport({p_branch_id:effectiveBranchFilter,p_from_date:allowed.from,p_to_date:allowed.to}),signal);
+        if(raw.branch_id!==effectiveBranchFilter||raw.from_date!==allowed.from||raw.to_date!==allowed.to||!Array.isArray(raw.rows))
+          throw new Error('FISCAL_SAVED_SALES_SCOPE_UNVERIFIED');
+        const rows=raw.rows as Record<string,unknown>[];
+        if(rows.some(r=>typeof r.business_date!=='string'||r.snapshot!==true||['gross_sales','discounts','taxes','returns','net_sales','invoice_count'].some(k=>typeof r[k]!=='number'||!Number.isFinite(r[k]))))
+          throw new Error('FISCAL_SAVED_SALES_SOURCE_UNVERIFIED');
+        return {fiscalSavedSales:true,rows,summary:{total:rows.reduce((n,r)=>n+Number(r.net_sales),0),count:rows.reduce((n,r)=>n+Number(r.invoice_count),0)},from:allowed.from,to:allowed.to};
+      }
+    }
 
     if (reportType === 'sales_by_station' || reportType === 'sales_costs') {
       if (!canStationView) throw new Error('PERMISSION_DENIED:reports.view');
@@ -1355,7 +1380,7 @@ export function ReportsPage({ controlledReportType, onReportTypeChange, workspac
   };
 
   const exportComplete = async (kind: 'excel' | 'csv' | 'print') => {
-    if (exportingRef.current || loading || reportError || columns.length === 0) return;
+    if (exportingRef.current || loading || reportError || snapshot?.fiscalSavedSales || columns.length === 0) return;
     const reservedWindow = kind === 'print' && snapshot?.serverPaged
       ? window.open('', '_blank', 'width=960,height=680') : undefined;
     if (kind === 'print' && snapshot?.serverPaged && !reservedWindow) {
@@ -1395,9 +1420,9 @@ export function ReportsPage({ controlledReportType, onReportTypeChange, workspac
             lang={lang}
             hiddenCount={hiddenCount}
           />
-          {can('reports.export') && <Button variant="outline" size="sm" onClick={() => void exportComplete('excel')} disabled={!snapshot || loading || exporting || !!reportError || columns.length === 0}><Download className="w-4 h-4" /> {t('exportExcel')}</Button>}
-          {can('reports.export') && <Button variant="outline" size="sm" onClick={() => void exportComplete('csv')} disabled={!snapshot || loading || exporting || !!reportError || columns.length === 0}><FileDown className="w-4 h-4" /> {t('exportCsv')}</Button>}
-          {can('reports.print') && <Button variant="outline" size="sm" onClick={() => void exportComplete('print')} disabled={!snapshot || loading || exporting || !!reportError || columns.length === 0}><Printer className="w-4 h-4" /> {t('print')}</Button>}
+          {can('reports.export') && <Button variant="outline" size="sm" onClick={() => void exportComplete('excel')} disabled={!snapshot || loading || exporting || !!reportError || !!snapshot?.fiscalSavedSales || columns.length === 0}><Download className="w-4 h-4" /> {t('exportExcel')}</Button>}
+          {can('reports.export') && <Button variant="outline" size="sm" onClick={() => void exportComplete('csv')} disabled={!snapshot || loading || exporting || !!reportError || !!snapshot?.fiscalSavedSales || columns.length === 0}><FileDown className="w-4 h-4" /> {t('exportCsv')}</Button>}
+          {can('reports.print') && <Button variant="outline" size="sm" onClick={() => void exportComplete('print')} disabled={!snapshot || loading || exporting || !!reportError || !!snapshot?.fiscalSavedSales || columns.length === 0}><Printer className="w-4 h-4" /> {t('print')}</Button>}
         </div>
       } /></div>
 
@@ -1469,7 +1494,7 @@ export function ReportsPage({ controlledReportType, onReportTypeChange, workspac
         onReportTypeChange={handleReportTypeSelect}
         onRunReport={() => runReport()}
         loading={loading}
-        unavailable={!snapshot || !!reportError}
+        unavailable={!snapshot || !!reportError || !!snapshot?.fiscalSavedSales}
         pendingChanges={filtersDirty}
       />
 
@@ -1493,20 +1518,29 @@ export function ReportsPage({ controlledReportType, onReportTypeChange, workspac
       <div className="flex flex-wrap items-center gap-2 text-xs"><Button size="sm" variant="outline" disabled={loading} onClick={() => runReport(true)}>{lang === 'ar' ? 'تحديث التقرير' : 'Refresh report'}</Button>
       <details className="text-xs text-ui-muted"><summary className="cursor-pointer">{lang === 'ar' ? 'معلومات التحديث' : 'Refresh details'}</summary><p>{lang === 'ar' ? 'تتشارك الصفحات النتائج المتطابقة لمدة دقيقة. اضغط تحديث التقرير لطلب أحدث البيانات.' : 'Identical results are shared for up to one minute. Refresh report requests the latest data.'}</p></details></div>
       <ReportWorkbench type={reportType} lang={lang} scope={reportReader} userId={user?.id || ''}
-        rows={data} complete={!snapshot?.serverPaged} unavailable={!snapshot || loading || !!reportError}
+        rows={data} complete={!snapshot?.serverPaged} unavailable={!snapshot || loading || !!reportError || !!snapshot?.fiscalSavedSales}
         currency={currency} moneyKeys={moneyKeys} canExport={can('reports.export')} canPrint={can('reports.print')}
         loadRows={async () => { if (snapshot?.serverPaged && snapshot.summary.count > MAX_REPORT_SOURCE_ROWS) throw new Error('REPORT_SOURCE_LIMIT'); return (await reportSource.read()).rows; }}
         period={snapshot?.from && snapshot?.to && reportType !== 'inventory_as_of' && DATE_DRIVEN_REPORTS.has(reportType) ? { from: snapshot.from, to: snapshot.to } : undefined}
         loadComparisonMetrics={['sales', 'purchases', 'expenses'].includes(reportType) ? async range => (await metricSource.read(range)).metrics! : undefined}
         loadComparison={async range => (await reportSource.read(range)).rows}
         onOpen={open => setWorkbenchScope(() => open ? reportReader : null)} />
-      {!workbenchActive && (<Card className="p-0 border-ui-border bg-ui-surface shadow-ui">
+      {(!workbenchActive || snapshot?.fiscalSavedSales) && (<Card className="p-0 border-ui-border bg-ui-surface shadow-ui">
         {loading ? (
           <div className="flex items-center justify-center py-12"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-brand-600" /></div>
         ) : reportError ? (
           <div role="alert" className="space-y-3 py-12 text-center">
-            <p>{userFacingErrorMessage(reportError, lang, { operation: 'read' })}</p>
+            <p>{reportError instanceof Error&&reportError.message.includes('FISCAL_PERIOD_OPERATIONAL_REPORT_REQUIRED')?(lang==='ar'?'لا يمكن جمع حركات الفترتين أو إعادة بناء تفاصيل غير محفوظة. اختر فرعًا وفترة واحدة، أو اعرض الإقفالات الأصلية.':'Mixed periods and unsaved detail cannot be reconstructed. Choose one branch and period, or read original saved closings.'):userFacingErrorMessage(reportError, lang, { operation: 'read' })}</p>
+            {reportError instanceof Error&&reportError.message.includes('FISCAL_PERIOD_OPERATIONAL_REPORT_REQUIRED')&&<Button variant="outline" onClick={()=>handleReportTypeSelect('daily_closing_range')}>{lang==='ar'?'الإقفالات الأصلية المحفوظة':'Original saved closings'}</Button>}
             <Button variant="outline" onClick={() => { void retryReport(); }}>{lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}</Button>
+          </div>
+        ) : snapshot?.fiscalSavedSales ? (
+          <div data-testid="fiscal-saved-sales-report" className="p-4 space-y-2">
+            <p className="font-semibold">{lang==='ar'?'المبيعات من إقفالات الأيام المحفوظة فقط':'Sales from saved daily closings only'}</p>
+            <p>{lang==='ar'?'هذه ملخصات الإغلاق الأصلية؛ تفاصيل الفواتير غير المحفوظة لا يعاد حسابها.':'These are original closing summaries, not reconstructed invoice detail.'}</p>
+            <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-sm"><thead><tr>{(lang==='ar'?['التاريخ','المبيعات','الخصومات','الضريبة','المرتجعات','صافي المبيعات','الفواتير']:['Date','Sales','Discounts','Tax','Returns','Net sales','Invoices']).map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>
+              {data.map((r,i)=><tr key={i}><td>{String(r.business_date)}</td>{['gross_sales','discounts','taxes','returns','net_sales'].map(k=><td key={k}>{formatFinancialCurrency(Number(r[k]),currency,lang)}</td>)}<td>{Number(r.invoice_count)}</td></tr>)}
+            </tbody></table></div>
           </div>
         ) : data.length === 0 ? (
           <div className="text-center py-12 text-ui-subtle text-sm">{snapshot ? t('noData') : (lang === 'ar' ? 'اختر الفترة واضغط عرض التقرير' : 'Choose filters and run the report.')}</div>

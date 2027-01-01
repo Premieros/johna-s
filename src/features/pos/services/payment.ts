@@ -213,14 +213,14 @@ export async function processSplitSaleForOrder(p: ProcessSplitSalePayload): Prom
   }
 }
 
-export async function nextInvoiceNumber(): Promise<string> {
+export async function nextInvoiceNumber(branchId:string,shiftId:string|null,orderId:string|null): Promise<string> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     return `INV-OFF-${dateStr}-${createOfflineToken()}`;
   }
 
   try {
-    const { data, error } = await posApi.nextDocumentNumber({ p_type: 'sale' });
+    const { data, error } = await posApi.nextFiscalSaleNumber({p_branch_id:branchId,p_shift_id:shiftId,p_order_id:orderId});
     const number = !error && data?.success ? (data as { number?: string }).number : null;
     if (number) return number;
     throw new Error(error?.message || (data as RpcResult | null)?.detail || (data as RpcResult | null)?.error || 'Could not allocate sale invoice number');

@@ -3,7 +3,7 @@ import { createHash,randomUUID } from 'node:crypto';
 import {readFileSync,readdirSync} from 'node:fs';
 import type pg from 'pg';
 import { getDbUrl, openDb } from './db';
-import { activateApprovedRawFixture, installApprovedRawWriterFixture } from './approvedRawWriterFixture';
+import { activateApprovedRawFixture, installApprovedRawWriterFixture, peelFiscalTransferApprovalBinding, applyFiscalTransferApprovalBinding } from './approvedRawWriterFixture';
 
 const dbUrl = getDbUrl();
 const skip = !dbUrl;
@@ -326,10 +326,24 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('cross-branch invento
     const before=(await read()).rows;expect(before).toHaveLength(3);
     await client.query('SAVEPOINT destination_price_rollback');
     try {
+      const approved=before.find(row=>row.proname==='approve_warehouse_transfer')!;
+      const staged=peelFiscalTransferApprovalBinding(approved.definition);
+      if(staged.present)await client.query(staged.definition);
+      const createdBefore=before.find(row=>row.proname==='create_warehouse_transfer')!;
+      const requestMarker='  PERFORM private.fiscal_refuse_unbound_transfer_request(p_branch_id,v_to_branch_id);\n\n';
+      const requestWrapped=createdBefore.definition.includes(requestMarker);
+      if(requestWrapped){
+        expect(createdBefore.definition.split(requestMarker)).toHaveLength(2);
+        const leaf=(await client.query("SELECT pg_get_functiondef('private.fiscal_transfer_request_leaf(uuid,uuid,uuid,jsonb,text,text)'::regprocedure) d")).rows[0].d;
+        expect(createdBefore.definition.replace(requestMarker,'')).toBe(leaf.replace('CREATE OR REPLACE FUNCTION private.fiscal_transfer_request_leaf(','CREATE OR REPLACE FUNCTION public.create_warehouse_transfer('));
+        await client.query(createdBefore.definition.replace(requestMarker,''));
+      }
+      const unwrapped=before.map(row=>row.proname==='approve_warehouse_transfer'?{...row,definition:staged.definition}:row.proname==='create_warehouse_transfer'&&requestWrapped?{...row,definition:row.definition.replace(requestMarker,'')}:row);
+      expect((await read()).rows).toEqual(unwrapped);
       // Reconstruct only the older price-reader call before its immutable
       // rollback rehearsal, retaining current transfer authority and stock code.
-      const operational=before.some(r=>r.definition.includes('private.stock_count_raw_price('));
-      if (operational) for (const row of before.filter(r=>r.proname!=='_fifo_adjust_warehouse_transfer_delta')) {
+      const operational=unwrapped.some(r=>r.definition.includes('private.stock_count_raw_price('));
+      if (operational) for (const row of unwrapped.filter(r=>r.proname!=='_fifo_adjust_warehouse_transfer_delta')) {
         await client.query(row.definition.replace('private.stock_count_raw_price(','private.latest_approved_raw_prices('));
       }
       await client.query(readFileSync('scripts/rollback/destination_raw_transfer_price_20261029.sql','utf8').replace(/^BEGIN;$/m,'').replace(/^COMMIT;$/m,''));
@@ -337,6 +351,17 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('cross-branch invento
       const migration=readdirSync('supabase/migrations').find(p=>p.endsWith('_destination_raw_transfer_price.sql'))!;
       await client.query(readFileSync(`supabase/migrations/${migration}`,'utf8').replace(/^BEGIN;$/m,'').replace(/^COMMIT;$/m,''));
       if (operational) await client.query(readFileSync('scripts/db/candidates/raw_last_price_transfer_context_20261104.sql','utf8'));
+      expect((await read()).rows).toEqual(unwrapped);
+      if(staged.present){
+        const restored=(await read()).rows.find(row=>row.proname==='approve_warehouse_transfer')!;
+        await client.query(applyFiscalTransferApprovalBinding(restored.definition));
+      }
+      if(requestWrapped){
+        const restored=(await read()).rows.find(row=>row.proname==='create_warehouse_transfer')!;
+        const marker='  -- Resolve every line before creating a header, so invalid input cannot leave partial transfers.';
+        expect(restored.definition.split(marker)).toHaveLength(2);
+        await client.query(restored.definition.replace(marker,()=>requestMarker+marker));
+      }
       expect((await read()).rows).toEqual(before);
       expect(Number((await client.query('SELECT unit_cost FROM public.warehouse_transfer_items WHERE transfer_id=$1',[created.transfer_id])).rows[0].unit_cost)).toBe(7.123456);
     } finally {await client.query('ROLLBACK TO SAVEPOINT destination_price_rollback');}

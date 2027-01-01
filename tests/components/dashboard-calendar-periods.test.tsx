@@ -2,8 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DashboardDataPage } from '@/features/dashboard/pages/DashboardDataPage';
-const mocks = vi.hoisted(() => ({ snapshot: vi.fn(), income: vi.fn(), ops: vi.fn(), stock: vi.fn(), fallback: vi.fn(), permissions: ['sales.view','reports.financial','purchases.view','expenses.view'], branch: 'a', unlimited: false, branches: [{ id: 'a', name: 'A' }] }));
-vi.mock('@/api', () => ({ reporting: { getIncomeStatement: mocks.income } }));
+const mocks = vi.hoisted(() => ({ snapshot: vi.fn(), closed: vi.fn(), income: vi.fn(), ops: vi.fn(), stock: vi.fn(), fallback: vi.fn(), permissions: ['sales.view','reports.financial','purchases.view','expenses.view'], branch: 'a', unlimited: false, branches: [{ id: 'a', name: 'A' }] }));
+vi.mock('@/api', () => ({ reporting: { getIncomeStatement: mocks.income, getFiscalClosedDashboardSummary: mocks.closed } }));
 vi.mock('@/context/LanguageContext', () => ({ useLanguage: () => ({ lang: 'en' }) }));
 vi.mock('@/lib/useBranchFilter', () => ({ useBranchFilter: () => mocks.branch }));
 vi.mock('@/lib/useHistoryAccess', () => ({ useHistoryAccess: () => ({ unlimited: mocks.unlimited }) }));
@@ -18,6 +18,7 @@ beforeEach(() => {
   mocks.unlimited = false; mocks.branch = 'a';
   mocks.branches = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
   mocks.permissions = ['sales.view','reports.financial','purchases.view','expenses.view'];
+  mocks.closed.mockReset().mockResolvedValue({data:{success:false,error:'FISCAL_DASHBOARD_SAVED_DAYS_REQUIRED'},error:null});
   mocks.stock.mockReset().mockResolvedValue({ rawMasters: [], rawBalances: [], unitMasters: [], unitBatches: [], failed: false });
   mocks.fallback.mockReset().mockResolvedValue({ currentRows: [], previousRows: [], itemRows: [], currentErrorMessage: null, previousErrorMessage: null, itemErrorMessage: null });
   mocks.snapshot.mockReset().mockResolvedValue({ current: totals, previous: totals, currentSeries: [], previousSeries: [], orderTypes: [], branches: [], recentSales: [], topProducts: [], paymentMethods: [], previousPaymentMethods: [] });
@@ -25,6 +26,19 @@ beforeEach(() => {
   mocks.ops.mockReset().mockResolvedValue({ orders: [], purchases: [], expenses: [] });
 });
 describe('live dashboard period selection', () => {
+  it('uses the actual receipt-bounded closed summary instead of a legacy fallback', async()=>{
+    mocks.snapshot.mockRejectedValue({message:'FISCAL_PERIOD_OPERATIONAL_REPORT_REQUIRED',code:'P0001'});
+    const row={business_date:'2026-12-31',net_sales:10003,invoice_count:1,discounts:0,returns:0,expenses:2,cash_after_outflows:10000};
+    mocks.closed.mockResolvedValue({data:{success:true,recorded_closed_days_only:true,complete_dashboard:false,period_side:'old',from_date:row.business_date,to_date:row.business_date,rows:[row],summary:row,reporting_ending:null},error:null});
+    render(<MemoryRouter><DashboardDataPage/></MemoryRouter>);
+    expect(await screen.findByTestId('fiscal-closed-dashboard')).toHaveTextContent('10,003.00');
+    expect(screen.getByTestId('fiscal-closed-dashboard')).toHaveTextContent('Prior period');
+    expect(screen.getByTestId('fiscal-closed-dashboard')).not.toHaveTextContent('Reporting ending balance');
+    expect(mocks.closed).toHaveBeenCalledWith(expect.objectContaining({p_branch_id:'a'}));
+    expect(mocks.fallback).not.toHaveBeenCalled();
+    expect(screen.getByTestId('analysis-net-sales')).toHaveTextContent('—');
+  });
+
   it('shows sales analysis in the first card using the existing snapshot exactly once', async () => {
     render(<MemoryRouter><DashboardDataPage /></MemoryRouter>);
     const card = screen.getByTestId('dashboard-sales-analysis');

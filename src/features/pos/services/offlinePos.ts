@@ -4,6 +4,7 @@
  * and background / on-demand syncing when internet connection is restored.
  */
 import { pos as posApi } from '@/api';
+import { FISCAL_OFFLINE_DATE_REQUIRED, isFiscalOfflineDateRequired } from '@/core/offline/fiscalOfflineBoundary';
 import type { ProcessSalePayload } from '../services/payment';
 import type { Product, Category } from '@/lib/types';
 
@@ -113,18 +114,44 @@ export const offlinePosManager = {
 
     for (let i = 0; i < pending.length; i++) {
       const item = pending[i];
+      // A legacy localStorage outbox can contain previously refused sales.
+      // Its original invoice is eligible only for the server's read-only,
+      // cashier-scoped reconciliation, never another financial submission.
+      if (isFiscalOfflineDateRequired(item.syncError)) {
+        try {
+          const replayPayload={...item.payload,p_client_operation_key:item.payload.p_client_operation_key?.trim()||item.localId};
+          const exact=await posApi.processOfflineSaleIdempotent({...replayPayload,p_reconcile_only:true} as Parameters<typeof posApi.processOfflineSaleIdempotent>[0]);
+          let result=exact.data as {success?:boolean;sale_id?:string;error?:string}|null;
+          let confirmed=!exact.error&&result?.success===true&&!!result.sale_id;
+          if(!confirmed&&!exact.error&&isFiscalOfflineDateRequired(result?.error)&&item.payload.p_invoice_number.startsWith('INV-OFF-')){
+            const legacy=await posApi.reconcileOfflineSale({p_invoice_number:item.payload.p_invoice_number,p_branch_id:item.payload.p_branch_id,p_paid_amount:item.payload.p_paid_amount,p_payment_method:item.payload.p_payment_method});
+            result=legacy.data as {success?:boolean;sale_id?:string}|null;
+            confirmed=!legacy.error&&result?.success===true&&!!result.sale_id;
+          }
+          if(confirmed){
+            item.synced=true;delete item.syncError;successCount++;
+          }else{
+            item.syncError=FISCAL_OFFLINE_DATE_REQUIRED;failedCount++;errors.push(item.syncError);
+          }
+        }catch{
+          item.syncError=FISCAL_OFFLINE_DATE_REQUIRED;failedCount++;errors.push(item.syncError);
+        }
+        if(onProgress)onProgress(i+1,pending.length);
+        continue;
+      }
       try {
         const replayPayload = {
           ...item.payload,
           p_client_operation_key: item.payload.p_client_operation_key?.trim() || item.localId,
         };
-        const { data, error } = await posApi.processSaleIdempotent(replayPayload as Parameters<typeof posApi.processSaleIdempotent>[0]);
-        if (!error && (data as { success?: boolean })?.success) {
+        const { data, error } = await posApi.processOfflineSaleIdempotent({...replayPayload,p_reconcile_only:false} as Parameters<typeof posApi.processOfflineSaleIdempotent>[0]);
+        const result=data as { success?: boolean; sale_id?:string; error?:string; detail?:string }|null;
+        if (!error && result?.success===true && result.sale_id) {
           item.synced = true;
           delete item.syncError;
           successCount++;
         } else {
-          item.syncError = error?.message || (data as { error?: string })?.error || 'Sync failed';
+          item.syncError = [error?.message,result?.error,result?.detail].some(isFiscalOfflineDateRequired)?FISCAL_OFFLINE_DATE_REQUIRED:error?.message || result?.error || 'Sync failed';
           failedCount++;
           errors.push(item.syncError);
         }
