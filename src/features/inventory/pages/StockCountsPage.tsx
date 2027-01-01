@@ -22,7 +22,7 @@ import { exportToExcelAdvanced, importFromExcel } from '@/lib/excel';
 import { usePaginatedRows } from '@/hooks/usePaginatedRows';
 import { useDebouncedSearch } from '@/hooks/useDebouncedSearch';
 import type { StockCount, StockCountItem, Branch, Warehouse, Product, RawMaterial } from '@/lib/types';
-import { loadRawMaterialWarehouseSnapshot, loadStockCountMetadata, loadStockCountReviewPrices } from '../services/stockCountData';
+import { loadRawMaterialWarehouseSnapshot, loadStockCountMetadata, loadStockCountReviewPrices, loadStockCountForReview } from '../services/stockCountData';
 import { buildStockCountExcelRows, parseStockCountExcelRows, stockCountExcelColumns } from '../utils/stockCountExcel';
 
 interface EditLine {
@@ -36,13 +36,14 @@ type HandoffDraft = { request: RawAdjustmentHandoff; target: RawAdjustmentTarget
 
 // Preserve the existing month rule; only the UX of the blocker changes.
 function isActiveWarehouseCount(count: StockCount): boolean {
-  if (count.status === 'draft' || count.status === 'submitted') return true;
-  if (count.status !== 'approved') return false;
-  const created = new Date(count.created_at);
-  const now = new Date();
-  return !Number.isNaN(created.getTime())
-    && created.getFullYear() === now.getFullYear()
-    && created.getMonth() === now.getMonth();
+  return count.status === 'draft' || count.status === 'submitted'
+    || (count.status === 'approved' && (() => {
+      const created = new Date(count.created_at);
+      const now = new Date();
+      return !Number.isNaN(created.getTime())
+        && created.getFullYear() === now.getFullYear()
+        && created.getMonth() === now.getMonth();
+    })());
 }
 
 export function StockCountsPage() {
@@ -371,12 +372,9 @@ export function StockCountsPage() {
     try {
       // Exact selected document/branch/warehouse; RLS still authorizes the read.
       // A stale list row is not opened without confirming its current status.
-      const { data, error: readError } = await api.supabase.from('stock_counts')
-        .select('*, items:stock_count_items(*, product:products(*), raw_material:raw_materials(*))')
-        .eq('id', requested.id).eq('branch_id', requestedForm.branch_id)
-        .eq('warehouse_id', requestedForm.warehouse_id).maybeSingle();
+      const { count: current, error: readError } = await loadStockCountForReview(
+        requested.id, requestedForm.branch_id, requestedForm.warehouse_id);
       if (!isCurrent()) return;
-      const current = data as unknown as StockCount | null;
       if (readError || !current || current.id !== requested.id
         || current.branch_id !== requestedForm.branch_id || current.warehouse_id !== requestedForm.warehouse_id
         || !isActiveWarehouseCount(current)) {
