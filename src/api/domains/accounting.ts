@@ -97,6 +97,7 @@ export const accounting = {
   getTreasuryBalances(p: { p_branch_id: string | null }): ApiResult<TreasuryBalance[]> { return rpc('get_treasury_balances', p); },
   getAccessibleTreasuryAccounts(p: { p_branch_id: string }): ApiResult<TreasurySource[]> { return rpc('get_accessible_treasury_accounts', p); },
   canReviewFiscalPeriod(p: { p_branch_id: string }, signal?: AbortSignal): ApiResult<boolean> { return rpc('can_review_fiscal_period', p, signal); },
+  previewFiscalOwnerOpening(p: { p_branch_id: string; p_through_date: string; p_expected_digest: string | null; p_choices: Record<string, unknown> }, signal?: AbortSignal): ApiResult<{ success: boolean; error?: string; through_date?: string; source_digest?: string; proposals?: Record<string, Record<string, { historical_amount: null; whole_category_assessed: boolean; known_evidence_protected: boolean; proposal: unknown; applied: boolean }>>; ready?: boolean; owner_confirmation_available?: boolean; opening_applied?: boolean; receipt_created?: boolean }> { return rpc('preview_fiscal_owner_opening', p, signal); },
   getBranchTreasuryFinalCloses(p: { p_branch_id: string; p_limit: number }): ApiResult<{
     success: boolean;
     branch_id?: string;
