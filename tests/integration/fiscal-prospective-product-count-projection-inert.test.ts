@@ -99,8 +99,7 @@ describe.skipIf(skip)('Jonas inactive prospective selected product count project
   expect(await proj()).toEqual(opening);
   await db.query('SAVEPOINT workday_conflict');
   try{
-   await q(`WITH c AS (SELECT (now() AT TIME ZONE 'Africa/Cairo')::time t)
-    UPDATE public.branch_settings bs SET business_day_start=c.t+(time '24:00'-c.t)/2,business_day_end=c.t+(time '24:00'-c.t)/4 FROM c WHERE bs.branch_id=$1`,[branch]);
+   // The new direct settings fence refuses cutoff edits. A corrupted work-day state still must not be shown as valid.
    await q(`UPDATE public.business_day_state s SET business_date=$2,started_at=($2::date+(SELECT business_day_start FROM public.branch_settings WHERE branch_id=$1)) AT TIME ZONE 'Africa/Cairo' WHERE s.branch_id=$1`,[branch,through]);
    expect(await proj()).toMatchObject({success:false,error:'FISCAL_PRODUCT_REPORT_POSTING_DATE_CONFLICT'});
   }finally{await db.query('ROLLBACK TO SAVEPOINT workday_conflict');await db.query('RELEASE SAVEPOINT workday_conflict');}

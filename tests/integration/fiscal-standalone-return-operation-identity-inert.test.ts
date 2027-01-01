@@ -278,7 +278,15 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('QA prospective stand
     }finally{await client.query('ROLLBACK TO SAVEPOINT failed_receipt');await client.query('RELEASE SAVEPOINT failed_receipt');}
     expect(await returned(p)).toEqual(beforeFailure);expect(await returnJournals(p)).toEqual(journalsBeforeFailure);expect(await rawQty(rawAId)).toBe(500);
     expect(await snapshot()).toEqual(oldSnapshot);
-    const mismatch=await setStart((await q<{d:string}>("SELECT private.current_fixed_business_date($1,now())::text d",[branchId]))[0].d===period.calendar?'23:59:59.999999':'00:00');
+    const mismatchStart=(await q<{d:string}>("SELECT private.current_fixed_business_date($1,now())::text d",[branchId]))[0].d===period.calendar?'23:59:59.999999':'00:00';
+    await client.query('SAVEPOINT direct_config_refused');
+    try{await expect(setStart(mismatchStart)).rejects.toThrow(/FISCAL_BUSINESS_DAY_CONFIG_VERSION_REQUIRED/);}
+    finally{await client.query('ROLLBACK TO SAVEPOINT direct_config_refused');await client.query('RELEASE SAVEPOINT direct_config_refused');}
+    // Disposable corruption fixture only: the direct trigger stays installed,
+    // and the native writer must independently reject a contradictory date.
+    await client.query('ALTER TABLE public.branch_settings DISABLE TRIGGER fiscal_direct_business_settings_guard');
+    const mismatch=await setStart(mismatchStart);
+    await client.query('ALTER TABLE public.branch_settings ENABLE TRIGGER fiscal_direct_business_settings_guard');
     expect(mismatch.d).not.toBe(calendar);
     const pending=await returned(p);expect(await issue(p,randomUUID(),.25)).toMatchObject({success:false,error:'QA_RETURN_DATE_UNVERIFIED'});
     expect(await returned(p)).toEqual(pending);expect(await rawQty(rawAId)).toBe(500);

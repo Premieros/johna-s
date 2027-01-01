@@ -69,6 +69,7 @@ export interface ConsumptionLatestResult {
 }
 
 export const reporting = {
+  assertLegacyReportScope(p: { p_branch_id: string | null; p_kind: 'operational' | 'financial' }, signal?: AbortSignal): ApiResult<boolean> { return rpc('fiscal_legacy_report_scope_guard', p, signal); },
   getRecordedConsumptionReport(p: { p_branch_id: string | null; p_from_date: string; p_to_date: string; p_search: string; p_page: number; p_page_size: number }, signal?: AbortSignal): ApiResult<ConsumptionLatestResult> { return rpc('get_recorded_consumption_report', p, signal); },
   getRecordedConsumptionBreakdown(p: { p_branch_id: string | null; p_from_date: string; p_to_date: string; p_group_by: 'product' | 'unit'; p_search: string; p_page: number; p_page_size: number }, signal?: AbortSignal): ApiResult<ConsumptionLatestResult> { return rpc('get_recorded_consumption_breakdown', p, signal); },
   getSoldRecipeConsumptionReport(p: { p_branch_id: string | null; p_from_date: string; p_to_date: string; p_group_by: 'material' | 'product' | 'unit'; p_search: string; p_page: number; p_page_size: number }, signal?: AbortSignal): ApiResult<ConsumptionLatestResult> { return rpc('get_sold_recipe_consumption_report', p, signal); },

@@ -276,6 +276,16 @@ export function ReportsPage({ controlledReportType, onReportTypeChange, workspac
     if (!range && allowed.to !== to) setTo(allowed.to);
     const { startIso: fromTs, endExclusiveIso: toExclusiveTs } = reportDateRangeUtc(allowed.from, allowed.to);
 
+    // Some reports still read direct mutable catalog/transaction rows. A
+    // receipt-bearing branch must never use that legacy path, even for export
+    // or a multi-branch selection. Exact saved day range is the only exception.
+    const canonicalCore=reportType==='sales'||reportType==='purchases'||reportType==='expenses';
+    const exactDailyRange=reportType==='daily_closing_range'&&!!effectiveBranchFilter;
+    if ((!canonicalCore&&!exactDailyRange)||full) {
+      const scope=await reporting.assertLegacyReportScope({p_branch_id:effectiveBranchFilter||null,p_kind:'operational'},signal);
+      if(scope.error||scope.data!==true)throw new Error(scope.error?.message||'FISCAL_LEGACY_REPORT_SCOPE_UNVERIFIED');
+    }
+
     if (metricsOnly && (reportType === 'sales' || reportType === 'purchases' || reportType === 'expenses')) {
       const result = await reporting.getOperationalReportMetrics({ p_report_type: reportType, p_branch_id: effectiveBranchFilter || null,
         p_from_date: allowed.from, p_to_date: allowed.to, p_filters: { ...filters }, p_from_ts: fromTs, p_to_exclusive_ts: toExclusiveTs }, signal);

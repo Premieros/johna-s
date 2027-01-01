@@ -60,6 +60,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
    return route.fulfill({json:{success:true,branch_id:branch,period_side:'old',mode:'ledger',period_start:p.p_from,period_end:p.p_to,
     archive_available:true,complete:false,posting_dates_only:true,date_conflicts:0,rows:[{entry_date:'2026-12-31',entry_number:'QA-ARCHIVED',account_code:'1000',account_name:'Cash',debit:20,credit:0}]}});
   }
+  if(path.endsWith('/rpc/fiscal_legacy_report_scope_guard'))return receiptMode?route.fulfill({status:400,json:{message:'FISCAL_PERIOD_OPERATIONAL_REPORT_REQUIRED'}}):route.fulfill({json:true});
   if(path.endsWith('/rpc/get_operational_report_page'))return route.fulfill({status:400,json:{message:'FISCAL_PERIOD_OPERATIONAL_REPORT_REQUIRED'}});
   if(path.endsWith('/rpc/get_day_closing_range_report')){
    const p=route.request().postDataJSON();savedSalesReads.push(p);
@@ -163,5 +164,9 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await expect(sales).toContainText('30,005.00');
  await expect(sales).toContainText('not reconstructed invoice detail');
  expect(savedSalesReads).toEqual([{p_branch_id:branch,p_from_date:'2026-12-31',p_to_date:'2026-12-31'}]);
+ await page.evaluate(()=>{window.location.hash='/reports?type=sales_by_station&from=2026-12-31&to=2026-12-31';});
+ await page.getByTestId('run-report-button').click();
+ await expect(page.getByText(/Mixed periods and unsaved detail cannot be reconstructed/)).toBeVisible();
+ expect(frozenEnrichment).toEqual([]);
  expect(mutations).toEqual([]);
 });

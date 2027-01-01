@@ -241,6 +241,68 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
   }finally{await db.query('ROLLBACK TO SAVEPOINT offline_origin_unbound');await db.query('RELEASE SAVEPOINT offline_origin_unbound');}
   expect((await db.query('SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) d FROM public.sales x WHERE branch_id=$1',[ids.branchA])).rows[0].d).toBe(salesBefore);
 
+  // The existing scheduled worker must not bypass the exact receipt route,
+  // and topology/settings inputs cannot invalidate immutable prior scope.
+  await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['branches.manage','approvals.override','shifts.close','shifts.close_with_open_orders','shifts.manage'])]);
+  const branchState=async()=>(await db.query("SELECT (SELECT md5(jsonb_agg(to_jsonb(b) ORDER BY id)::text) FROM public.branches b WHERE organization_id=$1) branches,(SELECT md5(to_jsonb(bs)::text) FROM public.branch_settings bs WHERE branch_id=$2) settings",[org,ids.branchA])).rows[0];
+  const beforeTopology=await branchState();
+  for(const [query,args] of [
+   ['SELECT public.create_organization_branch($1,\'QA blocked\',NULL,NULL,NULL) r',[org]],
+   ['SELECT public.update_branch($1,NULL,NULL,NULL,NULL,false) r',[ids.branchA]],
+   ['SELECT public.deactivate_branch($1) r',[ids.branchA]],
+   ['SELECT public.delete_branch_cascade($1) r',[ids.branchA]]
+  ] as const){
+   const result=await as<Record<string,unknown>>(ids.users.super_admin,query,[...args]);
+   expect(result,query).toMatchObject({success:false,error:'FISCAL_TOPOLOGY_VERSION_REQUIRED'});
+  }
+  for(const [query,args,error] of [
+    ['UPDATE public.branches SET is_active=false WHERE id=$1',[ids.branchA],'FISCAL_TOPOLOGY_VERSION_REQUIRED'],
+    ["UPDATE public.branch_settings SET business_day_end='03:00' WHERE branch_id=$1",[ids.branchA],'FISCAL_BUSINESS_DAY_CONFIG_VERSION_REQUIRED']
+  ] as const){
+   await db.query('SAVEPOINT direct_scope_after_receipt');
+   try{await expect(db.query(query,[...args])).rejects.toThrow(new RegExp(error));}
+   finally{await db.query('ROLLBACK TO SAVEPOINT direct_scope_after_receipt');await db.query('RELEASE SAVEPOINT direct_scope_after_receipt');}
+  }
+  expect(await branchState()).toEqual(beforeTopology);
+  await db.query('SAVEPOINT actual_existing_scheduler');
+  try{
+    const result=(await db.query<{r:{errors:{branch_id:string;error:string}[]}}>("SELECT private.run_due_business_day_closes() r")).rows[0].r;
+    expect(result.errors).toEqual(expect.arrayContaining([expect.objectContaining({branch_id:ids.branchA,error:'FISCAL_SCHEDULER_NOT_READY'})]));
+    expect(await original()).toBe(digest);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT actual_existing_scheduler');await db.query('RELEASE SAVEPOINT actual_existing_scheduler');}
+  for(const [query,args] of [
+    ['SELECT public.force_close_shift($1,0,NULL) r',[ids.shiftA]],
+    ['SELECT public.close_shift_with_open_orders($1,0,NULL) r',[ids.shiftA]]
+  ] as const){
+   await db.query('SAVEPOINT shift_override_after_receipt');
+   try{
+    await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.super_admin]);
+    let result:unknown;try{result=(await db.query<{r:unknown}>(query,[...args])).rows[0].r;}catch(e){result=String(e);}
+    expect(JSON.stringify(result),query).toContain('FISCAL_UNBOUND_WRITER_AFTER_RECEIPT');
+   }finally{await db.query('ROLLBACK TO SAVEPOINT shift_override_after_receipt');await db.query('RELEASE SAVEPOINT shift_override_after_receipt');}
+  }
+  await db.query('SAVEPOINT auto_shift_after_receipt');
+  try{
+    await db.query('UPDATE public.branch_settings SET auto_close_shift_at_day_end=true WHERE branch_id=$1',[ids.branchA]);
+    const result=await as<Record<string,unknown>>(ids.users.super_admin,'SELECT public.try_auto_close_branch_shift($1) r',[ids.branchA]);
+    expect(result).toMatchObject({success:false,error:'FISCAL_UNBOUND_WRITER_AFTER_RECEIPT'});
+  }finally{await db.query('ROLLBACK TO SAVEPOINT auto_shift_after_receipt');await db.query('RELEASE SAVEPOINT auto_shift_after_receipt');}
+  expect(await branchState()).toEqual(beforeTopology);
+  await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['reports.view','reports.costing','reports.financial'])]);
+  for(const [query,args] of [
+   ['SELECT public.get_period_close_raw_report($1,$2,$2) r',[ids.branchA,through]],
+   ['SELECT public.get_period_close_raw_movements($1,$2,$2,\'all\',NULL,0,50) r',[ids.branchA,through]],
+   ['SELECT public.get_raw_material_consumption_report($1,$2,$2) r',[ids.branchA,through]],
+   ['SELECT public.get_recorded_consumption_report($1,$2,$2,\'\',0,50) r',[ids.branchA,through]],
+   ['SELECT public.get_recorded_consumption_breakdown($1,$2,$2,\'product\',\'\',0,50) r',[ids.branchA,through]]
+  ] as const){
+   await db.query('SAVEPOINT unbound_historic_raw_report');
+   try{
+    await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
+    await expect(db.query(query,[...args])).rejects.toThrow(/FISCAL_PERIOD_OPERATIONAL_REPORT_REQUIRED/);
+   }finally{await db.query('ROLLBACK TO SAVEPOINT unbound_historic_raw_report');await db.query('RELEASE SAVEPOINT unbound_historic_raw_report');}
+  }
+  expect(await original()).toBe(digest);
   const shiftsBefore=(await db.query('SELECT md5(jsonb_agg(to_jsonb(s) ORDER BY s.id)::text) d FROM public.shifts s WHERE branch_id=$1',[ids.branchA])).rows[0].d;
   for(const [query,args] of [
    ['SELECT public.open_shift($1,0,NULL) r',[ids.branchA]],

@@ -382,6 +382,13 @@
       ]
     },
     {
+      "name": "fiscal_legacy_report_scope_guard",
+      "params": [
+        "branch_id",
+        "kind"
+      ]
+    },
+    {
       "name": "floor_plan_add_table",
       "params": [
         "area_id",
