@@ -24,7 +24,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const evidenceScopes=new Map<string,ReturnType<typeof evidenceScope>>();
  const evidenceChoices=new Map<string,Record<string,{mode:string;document_date?:string;reference?:string;verified?:boolean;document_date_class?:string;document_amount?:string;document_currency?:string;amount_status?:string}>>();
  const consulted:unknown[]=[],planReads:unknown[]=[],periodReads:unknown[]=[],mutations:string[]=[],sourcePlanReads:Array<{p_request_id:string;p_branch_id:string;p_period_start:string;p_through_date:string;p_limit:number}>=[];
- const obligationReads:unknown[]=[],archiveReads:unknown[]=[],savedSalesReads:unknown[]=[];let receiptMode=false,lateMode=false,lateReceiptMode=false;const lateDateReports:unknown[]=[];const lateArchiveRequests:unknown[]=[],lateBasisRequests:unknown[]=[],lateProposalRequests:unknown[]=[];const frozenEnrichment:string[]=[];const coordinateCaptures:unknown[]=[],coordinateProposals:unknown[]=[];const cashKey='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',bankKey='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+ const obligationReads:unknown[]=[],archiveReads:unknown[]=[],savedSalesReads:unknown[]=[];let receiptMode=false,lateMode=false,lateReceiptMode=false;const lateDateReports:unknown[]=[];const lateArchiveRequests:unknown[]=[],lateBasisRequests:unknown[]=[],lateProposalRequests:unknown[]=[];const frozenEnrichment:string[]=[];const coordinateCaptures:unknown[]=[],coordinateProposals:unknown[]=[],savedCandidateImports:unknown[]=[];let monthlyImported=false;const cashKey='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',bankKey='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
  await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
  await page.addInitScript(()=>{
   const w=window as unknown as {__frozenPrinted?:string;open:typeof window.open};
@@ -120,20 +120,23 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
    return route.fulfill({json:{success:true,requested_period_start:payload.p_period_start,selected_start_bound:true,historical_range_certified:false,ready:false,scan_complete:done,candidate_count:21,processed:done?21:20,verified_selected_sources:done?9:8,unresolved_sources:12,coverage_available:done,whole_holdings_assessed:false,opening_applied:false,receipt_created:false}});
   }
   if(path.endsWith('/rpc/get_fiscal_late_opening_basis')){
-   lateBasisRequests.push(route.request().postDataJSON());
-   return route.fulfill({json:{success:true,archive_class:'late_observed_saved_closes',archive_reference:'qa-late-archive',source_digest:'qa-late-digest',opening_date:'2027-01-01',branches:{[branch]:{expected_days:365,consistent_days:100,missing_days:263,unresolved_days:2,terminal_status:'recorded_consistent',recorded_terminal_cash_net:125,recorded_terminal_card_sales:50,historical_holdings_assessed:false,operational_obligations_protected:true}},previous_proposal_digest:null,previous_choices:null,ready:false,owner_confirmation_available:false,historically_certified:false,whole_holdings_assessed:false,opening_applied:false,receipt_created:false}});
+   const payload=route.request().postDataJSON();lateBasisRequests.push(payload);
+   return route.fulfill({json:{success:true,archive_class:'late_observed_saved_closes',archive_reference:payload.p_archive_id,source_digest:payload.p_source_digest,opening_date:'2027-01-01',branches:{[branch]:{expected_days:payload.p_archive_id==='qa-late-month-archive'?31:365,consistent_days:payload.p_archive_id==='qa-late-month-archive'?20:100,missing_days:payload.p_archive_id==='qa-late-month-archive'?9:263,unresolved_days:2,terminal_status:'recorded_consistent',recorded_terminal_cash_net:125,recorded_terminal_card_sales:50,historical_holdings_assessed:false,operational_obligations_protected:true}},previous_proposal_digest:null,previous_choices:null,ready:false,owner_confirmation_available:false,historically_certified:false,whole_holdings_assessed:false,opening_applied:false,receipt_created:false}});
   }
   if(path.endsWith('/rpc/save_fiscal_late_opening_proposal')){
    lateProposalRequests.push(route.request().postDataJSON());
    return route.fulfill({json:{success:true,proposal_digest:'qa-draft',submitted_at:'2027-01-01T06:03:00Z',opening_date:'2027-01-01',document_candidates:1,deferred_unknown:1,preserve_known:1,explicit_reporting_zero_candidates:0,operational_obligations_protected:true,owner_document_candidates_verified:false,ready:false,historically_certified:false,whole_holdings_assessed:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false}});
   }
   if(path.endsWith('/rpc/capture_fiscal_late_coordinate_review')||path.endsWith('/rpc/get_fiscal_late_coordinate_review')){
-   coordinateCaptures.push(route.request().postDataJSON());
-   return route.fulfill({json:{success:true,available:true,review_reference:'qa-coordinate-review',manifest_digest:'qa-coordinate-digest',archive_reference:'qa-late-archive',archive_digest:'qa-late-digest',base_proposal_digest:'qa-draft',observed_at:'2027-01-01T06:04:00Z',opening_date:'2027-01-01',
+   const payload=route.request().postDataJSON();coordinateCaptures.push(payload);const mo=payload.p_archive_id==='qa-late-month-archive';
+   return route.fulfill({json:{success:true,available:true,review_reference:mo?'qa-month-coordinate-review':'qa-coordinate-review',manifest_digest:mo?'qa-month-coordinate-digest':'qa-coordinate-digest',archive_reference:payload.p_archive_id,archive_digest:payload.p_source_digest,
+    ...(mo&&monthlyImported?{previous_proposal_digest:'qa-imported-proposal',previous_choices:{accounts:{[cashKey]:{mode:'owner_document_candidate',amount:18.45,reference:'QA saved count'},[bankKey]:{mode:'defer_unverified'}}}}:{}),base_proposal_digest:'qa-draft',observed_at:'2027-01-01T06:04:00Z',opening_date:'2027-01-01',
     accounts:[{key:cashKey,branch_id:branch,label:'QA Cash',type:'cash',scope_valid:true,physical_amount_known:false,reporting_zero_candidate_available:false},{key:bankKey,branch_id:branch,label:'QA Bank',type:'bank',scope_valid:true,physical_amount_known:false,reporting_zero_candidate_available:false}],
     branch_summary:{[branch]:{treasury_accounts:2,gl_records:3,settlement_records:4,party_records:8,stock_records:17,open_work_records:1,scope_conflicts:0}},
     observation_class:'current_recorded_sources_after_cutoff',record_counts_not_balances:true,historically_certified:false,physical_holdings_assessed:false,whole_holdings_assessed:false,owner_confirmation_available:false,ready:false,receipt_created:false}});
   }
+  if(path.endsWith('/rpc/get_fiscal_owner_saved_opening_import_preview'))return route.fulfill({json:{success:true,candidate_reference:'qa-saved-opening',review_reference:'qa-month-coordinate-review',manifest_digest:'qa-month-coordinate-digest',opening_date:'2027-01-01',count:1,import_only:true,owner_documents_verified:false,historically_certified:false,opening_applied:false,receipt_created:false,ready:false}});
+  if(path.endsWith('/rpc/import_fiscal_owner_saved_opening_candidates')){savedCandidateImports.push(route.request().postDataJSON());monthlyImported=true;return route.fulfill({json:{success:true,import_reference:'qa-import',candidate_reference:'qa-saved-opening',review_reference:'qa-month-coordinate-review',manifest_digest:'qa-month-coordinate-digest',proposal_digest:'qa-imported-proposal',scope_reference:'qa-import-scope',submission_digest:'qa-import-evidence',imported_count:1,owner_documents_verified:false,historically_certified:false,opening_applied:false,receipt_created:false,ready:false}});}
   if(path.endsWith('/rpc/save_fiscal_late_coordinate_proposal')){
    coordinateProposals.push(route.request().postDataJSON());
    return route.fulfill({json:{success:true,proposal_digest:'qa-coordinate-proposal',submitted_at:'2027-01-01T06:05:00Z',opening_date:'2027-01-01',owner_document_candidates:1,explicit_reporting_zero_candidates:0,carry_recorded_candidates:1,deferred_unknown:0,known_obligations_preserved:true,supersedes_branch_proposal_detail:true,ready:false,historically_certified:false,whole_holdings_assessed:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false}});
@@ -356,6 +359,19 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await monthlyBound.getByRole('button',{name:'Save original closings observed now'}).click();
  await expect(monthlyBound.getByTestId('fiscal-late-observed-archive')).toContainText('20 / 31');
  expect(lateArchiveRequests[lateArchiveRequests.length-1]).toEqual({p_branch_id:branch,p_period_start:'2026-12-01',p_through_date:'2026-12-31',p_request_id:expect.any(String)});
+ const monthlyLate=monthlyBound.getByTestId('late-owner-opening-draft');
+ await monthlyLate.getByRole('button',{name:'Review opening proposals from archive'}).click();
+ const monthlyCoord=monthlyLate.getByTestId('late-owner-coordinate-draft');
+ await monthlyCoord.getByRole('button',{name:'Inspect current accounts and obligations'}).click();
+ const importPanel=monthlyCoord.getByTestId('saved-opening-candidate-import');
+ await importPanel.getByRole('button',{name:'Inspect saved opening proposal'}).click();
+ await expect(importPanel).toContainText('Saved owner choices: 1');
+ await expect(importPanel.getByRole('button',{name:'Link saved proposals without approval'})).toBeDisabled();
+ await monthlyCoord.getByRole('checkbox',{name:'Preserve all recorded debts, stock, settlements and open work unchanged'}).check();
+ await importPanel.getByRole('button',{name:'Link saved proposals without approval'}).click();
+ await expect(monthlyCoord.getByTestId('saved-opening-candidate-imported')).toContainText('without re-entry, approval or sealing');
+ await expect(monthlyCoord.getByLabel('QA Cash proposed amount')).toHaveValue('18.45');
+ expect(savedCandidateImports).toEqual([{p_branch_id:branch,p_archive_id:'qa-late-month-archive',p_source_digest:'qa-late-month-digest',p_review_id:'qa-month-coordinate-review',p_manifest_digest:'qa-month-coordinate-digest',p_candidate_id:'qa-saved-opening',p_request_id:expect.any(String)}]);
  receiptMode=true;
  await page.evaluate(()=>{window.location.hash='/treasury';});
  const period=page.getByTestId('fiscal-treasury-period-review');

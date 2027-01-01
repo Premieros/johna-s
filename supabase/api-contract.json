@@ -731,6 +731,16 @@
       ]
     },
     {
+      "name": "get_fiscal_owner_saved_opening_import_preview",
+      "params": [
+        "archive_id",
+        "branch_id",
+        "manifest_digest",
+        "review_id",
+        "source_digest"
+      ]
+    },
+    {
       "name": "get_fiscal_owner_saved_period_review",
       "params": [
         "branch_id",
@@ -986,6 +996,14 @@
         "branch_id",
         "from",
         "to"
+      ]
+    },
+    {
+      "name": "get_owner_period_opening_candidates",
+      "params": [
+        "branch_id",
+        "from_date",
+        "to_date"
       ]
     },
     {
@@ -1246,6 +1264,18 @@
         "from",
         "limit",
         "to"
+      ]
+    },
+    {
+      "name": "import_fiscal_owner_saved_opening_candidates",
+      "params": [
+        "archive_id",
+        "branch_id",
+        "candidate_id",
+        "manifest_digest",
+        "request_id",
+        "review_id",
+        "source_digest"
       ]
     },
     {
@@ -1916,6 +1946,17 @@
         "period_start",
         "request_id",
         "through_date"
+      ]
+    },
+    {
+      "name": "save_owner_period_opening_candidates",
+      "params": [
+        "branch_id",
+        "choices",
+        "from_date",
+        "request_id",
+        "scope_digest",
+        "to_date"
       ]
     },
     {

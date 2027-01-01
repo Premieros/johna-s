@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {accounting} from '@/api';
-import type {FiscalLateCoordinateReview,FiscalLateCoordinateProposal} from '@/api/domains/accounting';
+import type {FiscalLateCoordinateReview,FiscalLateCoordinateProposal,FiscalSavedOpeningImportPreview,FiscalSavedOpeningImportResult} from '@/api/domains/accounting';
 import {useBranches} from '@/hooks/useBranches';
 import {OwnerHoldingsEvidenceDraft} from './OwnerHoldingsEvidenceDraft';
 import {proposedMinor} from './ProspectiveOpeningDraft';
@@ -13,10 +13,12 @@ const preserveGroups={gl:'preserve_known',settlements:'preserve_known',parties:'
 export function LateOwnerCoordinateDraft({branch,archiveReference,sourceDigest,ar}:{branch:string;archiveReference:string;sourceDigest:string;ar:boolean}){
  const {branches}=useBranches();
  const [review,setReview]=useState<FiscalLateCoordinateReview|null>(null),[saved,setSaved]=useState<FiscalLateCoordinateProposal|null>(null);
+ const [importPreview,setImportPreview]=useState<FiscalSavedOpeningImportPreview|null>(null),[imported,setImported]=useState<FiscalSavedOpeningImportResult|null>(null);
+ const importIntent=useRef<string|null>(null);
  const [input,setInput]=useState<Record<string,Row>>({}),[preserve,setPreserve]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const generation=useRef(0),controller=useRef<AbortController|null>(null),captureIntent=useRef<string|null>(null),saveIntent=useRef<{id:string;payload:string}|null>(null);
  const label=(a:string,b:string)=>ar?a:b;
- useEffect(()=>{generation.current++;controller.current?.abort();captureIntent.current=null;saveIntent.current=null;setReview(null);setInput({});setSaved(null);setPreserve(false);setBusy(false);setError('');
+ useEffect(()=>{generation.current++;controller.current?.abort();captureIntent.current=null;saveIntent.current=null;setReview(null);setInput({});setSaved(null);setPreserve(false);setBusy(false);setError('');setImportPreview(null);setImported(null);importIntent.current=null;
  return()=>{generation.current++;controller.current?.abort();};},[branch,archiveReference,sourceDigest]);
  function start(){const token=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;setBusy(true);setError('');setSaved(null);return{token,abort};}
  function accept(p:FiscalLateCoordinateReview|null|undefined){
@@ -30,7 +32,7 @@ export function LateOwnerCoordinateDraft({branch,archiveReference,sourceDigest,a
   setInput(next);setPreserve(Boolean(p.previous_proposal_digest));setReview(p);saveIntent.current=null;return true;
  }
  async function load(capture:boolean){
-  if(busy)return;const {token,abort}=start();setReview(null);setInput({});setPreserve(false);
+  if(busy)return;const {token,abort}=start();setReview(null);setInput({});setPreserve(false);setImportPreview(null);setImported(null);importIntent.current=null;
   try{
    const args={p_branch_id:branch,p_archive_id:archiveReference,p_source_digest:sourceDigest};
    if(capture&&!captureIntent.current)captureIntent.current=crypto.randomUUID();
@@ -43,7 +45,36 @@ export function LateOwnerCoordinateDraft({branch,archiveReference,sourceDigest,a
   }catch{if(token===generation.current)setError('transport');}
   finally{if(token===generation.current)setBusy(false);}
  }
- function edit(key:string,patch:Partial<Row>){setSaved(null);setError('');setInput(old=>({...old,[key]:{...(old[key]??blank),...patch}}));}
+ function edit(key:string,patch:Partial<Row>){setImportPreview(null);importIntent.current=null;setSaved(null);setError('');setInput(old=>({...old,[key]:{...(old[key]??blank),...patch}}));}
+ const canImport=!!review?.review_reference&&!!review?.manifest_digest&&!review.previous_proposal_digest&&!imported&&Object.values(input).every(x=>x.mode==='defer_unverified');
+ function importSafe(p:FiscalSavedOpeningImportPreview|FiscalSavedOpeningImportResult|null|undefined){
+  return p?.success===true&&p.review_reference===review?.review_reference&&p.manifest_digest===review?.manifest_digest&&p.owner_documents_verified===false&&p.historically_certified===false&&p.opening_applied===false&&p.receipt_created===false&&p.ready===false;
+ }
+ async function inspectSaved(){
+  if(busy||!canImport||!review?.review_reference||!review.manifest_digest)return;
+  const {token,abort}=start();setImportPreview(null);importIntent.current=null;
+  try{
+   const p=(await accounting.getFiscalOwnerSavedOpeningImportPreview({p_branch_id:branch,p_archive_id:archiveReference,p_source_digest:sourceDigest,p_review_id:review.review_reference,p_manifest_digest:review.manifest_digest},abort.signal)).data;
+   if(token!==generation.current)return;
+   if(!importSafe(p)||p?.import_only!==true||!p.candidate_reference||p.opening_date!==review.opening_date||!Number.isInteger(p.count)||p.count!<1||p.count!>50){setError(p?.error||'invalid');return;}
+   setImportPreview(p);
+  }catch{if(token===generation.current)setError('transport');}
+  finally{if(token===generation.current)setBusy(false);}
+ }
+ async function importSaved(){
+  if(busy||!canImport||!preserve||!review?.review_reference||!review.manifest_digest||!importPreview?.candidate_reference)return;
+  const {token,abort}=start();const request=importIntent.current??crypto.randomUUID();importIntent.current=request;
+  try{
+   const response=await accounting.importFiscalOwnerSavedOpeningCandidates({p_branch_id:branch,p_archive_id:archiveReference,p_source_digest:sourceDigest,p_review_id:review.review_reference,p_manifest_digest:review.manifest_digest,p_candidate_id:importPreview.candidate_reference,p_request_id:request},abort.signal);
+   if(token!==generation.current)return;const p=response.data;
+   if(response.error||!importSafe(p)||p?.candidate_reference!==importPreview.candidate_reference||!p.import_reference||!p.proposal_digest||!p.scope_reference||!p.submission_digest||p.imported_count!==importPreview.count){setError(p?.error||'invalid');return;}
+   setImported(p);setImportPreview(null);
+   const reloaded=await accounting.getFiscalLateCoordinateReview({p_branch_id:branch,p_archive_id:archiveReference,p_source_digest:sourceDigest},abort.signal);
+   if(token!==generation.current)return;
+   if(reloaded.error||reloaded.data?.previous_proposal_digest!==p.proposal_digest||!accept(reloaded.data))setError('invalid');
+  }catch{if(token===generation.current)setError('transport');}
+  finally{if(token===generation.current)setBusy(false);}
+ }
  async function submit(){
   if(busy||!preserve||!review?.accounts||!review.branch_summary||!review.review_reference||!review.manifest_digest||!review.opening_date)return;
   const accounts:Record<string,unknown>={},branchChoices:Record<string,unknown>={};
@@ -90,6 +121,13 @@ export function LateOwnerCoordinateDraft({branch,archiveReference,sourceDigest,a
    </tbody></table></div>
    {review.base_proposal_digest&&<p className="text-sm">{label('تفصّل هذه المراجعة اقتراح أرصدة الفرع السابق دون اعتماده؛ أي تغيير فيه يستلزم فحصًا جديدًا.','This review details the previous branch proposal without approving it; changing that proposal requires a fresh review.')}</p>}
    <p>{label('هذه أعداد السجلات وليست أرصدة أو مبالغ. المخزون والديون والتسويات والعمليات القائمة تظل محفوظة.','These are record counts, not balances or amounts. Existing stock, debts, settlements and open work remain preserved.')}</p>
+   {canImport&&<div className="space-y-2 rounded border p-3" data-testid="saved-opening-candidate-import">
+    <p>{label('استخدم المقترح الذي حفظته من شاشة مراجعة الفترة؛ لا تعِد كتابة المستندات.','Use your saved proposal from the period review; no document re-entry.')}</p>
+    <button type="button" disabled={busy} onClick={()=>void inspectSaved()}>{label('قراءة المقترح المحفوظ','Inspect saved opening proposal')}</button>
+    {importPreview&&<><p>{label('عدد قرارات المالك المحفوظة','Saved owner choices')}: {importPreview.count} · {importPreview.opening_date}</p>
+     <button type="button" disabled={busy||!preserve} onClick={()=>void importSaved()}>{label('ربط المقترحات بالمراجعة دون اعتماد','Link saved proposals without approval')}</button></>}
+   </div>}
+   {imported&&<p role="status" data-testid="saved-opening-candidate-imported">{label('تم ربط المقترح ومستنداته دون إدخال مكرر أو اعتماد أو إغلاق.','Saved proposal and its evidence linked without re-entry, approval or sealing.')} · {imported.imported_count}</p>}
    <div className="overflow-x-auto"><table className="min-w-max w-full whitespace-nowrap text-sm"><tbody>{review.accounts?.map(a=>{
     const c=input[a.key]??blank,name=a.label??label('حساب غير مثبت النطاق','Account with unverified scope');
     return <tr key={a.key} data-testid="late-coordinate-account-row"><th scope="row" className="p-2 text-start">{name} · {branches.find(b=>b.id===a.branch_id)?.name??label('الفرع','Branch')}</th>
@@ -105,7 +143,7 @@ export function LateOwnerCoordinateDraft({branch,archiveReference,sourceDigest,a
    <label className="flex items-center gap-2"><input type="checkbox" disabled={busy} checked={preserve} onChange={e=>{setPreserve(e.target.checked);setSaved(null);}}/>{label('الاحتفاظ بكل المديونيات والمخزون والتسويات والحركات القائمة دون تعديل','Preserve all recorded debts, stock, settlements and open work unchanged')}</label>
    <button type="button" disabled={busy||!preserve} onClick={()=>void submit()} className="rounded border px-3 py-2">{label('حفظ مراجعة الحسابات فقط','Save account review only')}</button>
    {saved&&<p role="status" data-testid="late-coordinate-proposal-saved">{label('حُفظت المراجعة فقط. لم يُعتمد افتتاح أو يُغلق النظام.','Account review saved only. No opening was approved and no period was sealed.')}</p>}
-   {review.review_reference&&review.manifest_digest&&<OwnerHoldingsEvidenceDraft key={review.review_reference} branch={branch} sourceClass="late_coordinate_review" reviewReference={review.review_reference} sourceDigest={review.manifest_digest} ar={ar}/>} 
+   {review.review_reference&&review.manifest_digest&&<OwnerHoldingsEvidenceDraft key={review.review_reference+':'+(imported?.import_reference??'manual')} branch={branch} sourceClass="late_coordinate_review" reviewReference={review.review_reference} sourceDigest={review.manifest_digest} ar={ar}/>} 
   </>}
  </section>;
 }
