@@ -184,7 +184,7 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
   // Actual guarded legacy backoffice endpoints share the same receipt boundary.
   // No business row may change even when the requested legacy input would
   // otherwise be accepted. All fixtures are disposable and transaction-scoped.
-  await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['inventory.adjust','inventory.transfer.approve','inventory.transfer.create','production.manage','waste.create','waste.approve','accounting.journal.post','accounting.reconciliation.manage','suppliers.opening_balance.manage','purchases.manage'])]);
+  await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['inventory.adjust','inventory.transfer.approve','inventory.transfer.create','production.manage','waste.create','waste.approve','accounting.journal.post','accounting.reconciliation.manage','suppliers.opening_balance.manage','purchases.manage','purchases.delete'])]);
   const backofficeState=async()=>(await db.query(`SELECT
    (SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) FROM public.purchases x WHERE branch_id=$1) purchases,
    (SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) FROM public.inventory x WHERE branch_id=$1) inventory,

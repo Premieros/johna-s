@@ -5,7 +5,7 @@ CREATE FUNCTION private.fiscal_refuse_unbound_backoffice_branch(p_branch uuid,p_
 RETURNS void LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE v_org uuid;
 BEGIN
- IF p_branch IS NULL OR auth.uid() IS NULL OR NOT (CASE WHEN p_permission='__admin__' THEN public.is_pos_admin() ELSE public.can_permission(p_permission) END) OR NOT public.user_may_access_branch(p_branch) THEN RETURN; END IF;
+ IF p_branch IS NULL OR auth.uid() IS NULL OR NOT (CASE WHEN p_permission='__opening__' THEN (public.is_pos_admin() OR public.can_permission('accounts.manage')) ELSE public.can_permission(p_permission) END) OR NOT public.user_may_access_branch(p_branch) THEN RETURN; END IF;
  SELECT organization_id INTO v_org FROM public.branches WHERE id=p_branch AND is_active;
  PERFORM private.fiscal_refuse_unbound_stage_after_receipt(v_org,p_branch);
 END; $$;
@@ -83,7 +83,7 @@ BEGIN
  ('public.receive_purchase_order(uuid,jsonb)','(SELECT branch_id FROM public.purchases WHERE id=p_purchase_id)','purchases.manage'),
  ('public.create_purchase_order(uuid,uuid,uuid,text,text,jsonb,uuid)','p_branch_id','purchases.manage'),
  ('public.update_purchase_order_status(uuid,text)','(SELECT branch_id FROM public.purchases WHERE id=p_purchase_id)','purchases.manage'),
- ('public.delete_purchase_invoice(uuid)','(SELECT branch_id FROM public.purchases WHERE id=p_purchase_id)','purchases.manage'),
+ ('public.delete_purchase_invoice(uuid)','(SELECT branch_id FROM public.purchases WHERE id=p_purchase_id)','purchases.delete'),
  ('public.add_inventory_batch(uuid,uuid,uuid,numeric,numeric,text,date,date,text,text)','p_branch_id','inventory.adjust'),
  ('public.post_manual_journal(uuid,text,jsonb)','p_branch_id','accounting.journal.post'),
  ('public.create_bank_reconciliation(uuid,uuid,date,numeric)','p_branch_id','accounting.reconciliation.manage'),
@@ -91,14 +91,14 @@ BEGIN
  ('public.match_bank_line(uuid,uuid)','(SELECT r.branch_id FROM public.bank_statement_lines l JOIN public.bank_reconciliations r ON r.id=l.reconciliation_id WHERE l.id=p_line_id)','accounting.reconciliation.manage'),
  ('public.complete_bank_reconciliation(uuid)','(SELECT branch_id FROM public.bank_reconciliations WHERE id=p_reconciliation_id)','accounting.reconciliation.manage'),
  ('public.set_supplier_opening_balance(uuid,uuid,numeric,date,text)','p_branch_id','suppliers.opening_balance.manage'),
- ('public.seed_opening_balances(uuid)','p_branch_id','__admin__'),
+ ('public.seed_opening_balances(uuid)','p_branch_id','__opening__'),
  ('public.create_production_order(uuid,uuid,uuid,numeric,text,date,text)','p_branch_id','production.manage'),
  ('public.start_production_order(uuid)','(SELECT branch_id FROM public.production_orders WHERE id=p_order_id)','production.manage'),
  ('public.complete_production_order(uuid,jsonb)','(SELECT branch_id FROM public.production_orders WHERE id=p_order_id)','production.manage'),
  ('public.cancel_production_order(uuid,text)','(SELECT branch_id FROM public.production_orders WHERE id=p_order_id)','production.manage')
  ) a(sig,scope,permission) LOOP
   SELECT pg_get_functiondef(p.oid),p.prosrc INTO d,body FROM pg_proc p WHERE p.oid=i.sig::regprocedure AND p.prosecdef;
-  IF NOT FOUND OR cardinality(string_to_array(body,marker))<>2 OR position((CASE WHEN i.permission='__admin__' THEN 'is_pos_admin()' ELSE quote_literal(i.permission) END) IN body)=0
+  IF NOT FOUND OR cardinality(string_to_array(body,marker))<>2 OR position((CASE WHEN i.permission='__opening__' THEN quote_literal('accounts.manage') ELSE quote_literal(i.permission) END) IN body)=0
   THEN RAISE EXCEPTION 'FISCAL_BACKOFFICE_SOURCE_DRIFT: %',i.sig; END IF;
   code:=' PERFORM private.fiscal_refuse_unbound_backoffice_branch('||i.scope||','||quote_literal(i.permission)||');'||chr(10);
   EXECUTE replace(d,marker,marker||code);
