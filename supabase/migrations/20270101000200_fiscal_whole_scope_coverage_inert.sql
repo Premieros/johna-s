@@ -23,7 +23,7 @@ CREATE TRIGGER fiscal_whole_scope_coverage_immutable BEFORE UPDATE OR DELETE ON 
 
 CREATE FUNCTION private.fiscal_materialize_whole_scope_coverage(p_org uuid,p_through date,p_request uuid,p_capture uuid,p_revisions jsonb,p_expected_observation text)
 RETURNS jsonb LANGUAGE plpgsql SET search_path=pg_catalog AS $$
-DECLARE scope uuid[]; revisions jsonb; observation jsonb; sources jsonb; coords jsonb;
+DECLARE v_scope uuid[]; revisions jsonb; observation jsonb; sources jsonb; coords jsonb;
  n bigint; summary jsonb; digest text; current_obs text; prior private.fiscal_whole_scope_coverage%ROWTYPE; snapshot_id uuid;
 BEGIN
  IF NOT private.fiscal_stage_owner(p_org) THEN RETURN jsonb_build_object('success',false,'error','FISCAL_OWNER_REQUIRED'); END IF;
@@ -31,14 +31,14 @@ BEGIN
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_COVERAGE_REQUEST_INVALID'); END IF;
  PERFORM 1 FROM public.organizations WHERE id=p_org AND is_active FOR UPDATE;
  IF NOT FOUND OR NOT private.fiscal_stage_owner(p_org) THEN RETURN jsonb_build_object('success',false,'error','FISCAL_OWNER_REQUIRED'); END IF;
- SELECT array_agg(id ORDER BY id) INTO scope FROM public.branches WHERE organization_id=p_org;
- IF scope IS NULL OR cardinality(scope)>64 OR EXISTS(SELECT 1 FROM public.branches WHERE organization_id=p_org AND is_active IS DISTINCT FROM true)
- OR EXISTS(SELECT 1 FROM unnest(scope) b(id) WHERE NOT public.can_review_fiscal_period(b.id)) THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SCOPE_UNKNOWN'); END IF;
+ SELECT array_agg(id ORDER BY id) INTO v_scope FROM public.branches WHERE organization_id=p_org;
+ IF v_scope IS NULL OR cardinality(v_scope)>64 OR EXISTS(SELECT 1 FROM public.branches WHERE organization_id=p_org AND is_active IS DISTINCT FROM true)
+ OR EXISTS(SELECT 1 FROM unnest(v_scope) b(id) WHERE NOT public.can_review_fiscal_period(b.id)) THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SCOPE_UNKNOWN'); END IF;
  IF p_capture IS NOT NULL AND NOT EXISTS(SELECT 1 FROM private.fiscal_prospective_capture c
  WHERE c.id=p_capture AND c.organization_id=p_org AND c.owner_id=auth.uid() AND c.through_date=p_through
- AND (SELECT array_agg(key::uuid ORDER BY key::uuid) FROM jsonb_object_keys(c.boundaries) t(key))=scope)
+ AND (SELECT array_agg(key::uuid ORDER BY key::uuid) FROM jsonb_object_keys(c.boundaries) t(key))=v_scope)
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_CAPTURE_UNKNOWN'); END IF;
- revisions:=private.fiscal_scope_revisions(p_org,scope);
+ revisions:=private.fiscal_scope_revisions(p_org,v_scope);
  IF revisions IS NULL OR revisions IS DISTINCT FROM p_revisions THEN RETURN jsonb_build_object('success',false,'error','FISCAL_COVERAGE_STALE'); END IF;
  IF EXISTS(SELECT 1 FROM private.fiscal_period_registry WHERE organization_id=p_org AND sealed_through IS NOT NULL)
  OR EXISTS(SELECT 1 FROM private.fiscal_prospective_receipt WHERE organization_id=p_org)
@@ -56,33 +56,33 @@ BEGIN
  WHEN t.account_type='bank' AND (SELECT count(*) FROM public.bank_reconciliations r WHERE r.branch_id=t.branch_id AND r.treasury_account_id=t.id AND r.statement_date=p_through AND r.status='completed' AND r.difference=0 AND r.closed_at IS NOT NULL)<>1 THEN 'BANK_STATEMENT_RECONCILIATION_MISSING_OR_AMBIGUOUS'
  WHEN t.account_type='bank' THEN 'BANK_SETTLEMENT_EXTERNAL_EVIDENCE_REQUIRED'
  ELSE 'PHYSICAL_OR_SETTLEMENT_EVIDENCE_REQUIRED' END blocker
- FROM public.treasury_accounts t LEFT JOIN public.chart_of_accounts g ON g.id=t.account_id AND g.branch_id=t.branch_id WHERE t.branch_id=ANY(scope)
- UNION ALL SELECT 'gl_account',g.id::text,g.branch_id,md5(to_jsonb(g)::text),'GL_HISTORIC_OPENING_UNVERIFIED' FROM public.chart_of_accounts g WHERE g.branch_id=ANY(scope)
- UNION ALL SELECT 'customer',c.id::text,c.branch_id,md5(to_jsonb(c)::text),'PARTY_HISTORIC_ALLOCATION_UNVERIFIED' FROM public.customers c WHERE c.branch_id=ANY(scope)
- UNION ALL SELECT 'supplier',s.id::text,s.branch_id,md5(to_jsonb(s)::text),'PARTY_HISTORIC_ALLOCATION_UNVERIFIED' FROM public.suppliers s WHERE s.branch_id=ANY(scope)
- UNION ALL SELECT 'warehouse',w.id::text,w.branch_id,md5(to_jsonb(w)::text),'WAREHOUSE_PHYSICAL_COUNT_REQUIRED' FROM public.warehouses w WHERE w.branch_id=ANY(scope)
- UNION ALL SELECT 'product',p.id::text,p.branch_id,md5(to_jsonb(p)::text),'PRODUCT_HOLDINGS_UNVERIFIED' FROM public.products p WHERE p.branch_id=ANY(scope)
- UNION ALL SELECT 'raw_material',r.id::text,r.branch_id,md5(to_jsonb(r)::text),CASE WHEN r.unit_id IS NULL THEN 'RAW_MEASUREMENT_UNIT_MISSING' ELSE 'RAW_HOLDINGS_UNVERIFIED' END FROM public.raw_materials r WHERE r.branch_id=ANY(scope)
- UNION ALL SELECT 'inventory_unit',u.id::text,u.branch_id,md5(to_jsonb(u)::text),'UNIT_HOLDINGS_UNVERIFIED' FROM public.inventory_units u WHERE u.branch_id=ANY(scope)
+ FROM public.treasury_accounts t LEFT JOIN public.chart_of_accounts g ON g.id=t.account_id AND g.branch_id=t.branch_id WHERE t.branch_id=ANY(v_scope)
+ UNION ALL SELECT 'gl_account',g.id::text,g.branch_id,md5(to_jsonb(g)::text),'GL_HISTORIC_OPENING_UNVERIFIED' FROM public.chart_of_accounts g WHERE g.branch_id=ANY(v_scope)
+ UNION ALL SELECT 'customer',c.id::text,c.branch_id,md5(to_jsonb(c)::text),'PARTY_HISTORIC_ALLOCATION_UNVERIFIED' FROM public.customers c WHERE c.branch_id=ANY(v_scope)
+ UNION ALL SELECT 'supplier',s.id::text,s.branch_id,md5(to_jsonb(s)::text),'PARTY_HISTORIC_ALLOCATION_UNVERIFIED' FROM public.suppliers s WHERE s.branch_id=ANY(v_scope)
+ UNION ALL SELECT 'warehouse',w.id::text,w.branch_id,md5(to_jsonb(w)::text),'WAREHOUSE_PHYSICAL_COUNT_REQUIRED' FROM public.warehouses w WHERE w.branch_id=ANY(v_scope)
+ UNION ALL SELECT 'product',p.id::text,p.branch_id,md5(to_jsonb(p)::text),'PRODUCT_HOLDINGS_UNVERIFIED' FROM public.products p WHERE p.branch_id=ANY(v_scope)
+ UNION ALL SELECT 'raw_material',r.id::text,r.branch_id,md5(to_jsonb(r)::text),CASE WHEN r.unit_id IS NULL THEN 'RAW_MEASUREMENT_UNIT_MISSING' ELSE 'RAW_HOLDINGS_UNVERIFIED' END FROM public.raw_materials r WHERE r.branch_id=ANY(v_scope)
+ UNION ALL SELECT 'inventory_unit',u.id::text,u.branch_id,md5(to_jsonb(u)::text),'UNIT_HOLDINGS_UNVERIFIED' FROM public.inventory_units u WHERE u.branch_id=ANY(v_scope)
  UNION ALL SELECT 'bank_reconciliation',r.id::text,r.branch_id,md5(to_jsonb(r)::text),CASE WHEN t.id IS NULL THEN 'BANK_RECONCILIATION_ACCOUNT_CONTRADICTION'
  WHEN r.status<>'completed' OR r.difference<>0 OR r.closed_at IS NULL THEN 'BANK_RECONCILIATION_INCOMPLETE'
  ELSE 'BANK_SETTLEMENT_EXTERNAL_EVIDENCE_REQUIRED' END
  FROM public.bank_reconciliations r LEFT JOIN public.treasury_accounts t ON t.id=r.treasury_account_id AND t.branch_id=r.branch_id AND t.organization_id=p_org AND t.account_type='bank'
- WHERE r.branch_id=ANY(scope) AND r.statement_date<=p_through
+ WHERE r.branch_id=ANY(v_scope) AND r.statement_date<=p_through
  UNION ALL SELECT 'bank_statement_line',l.id::text,r.branch_id,md5(to_jsonb(l)::text),
  CASE WHEN l.matched_journal_entry_id IS NOT NULL AND j.id IS NULL THEN 'BANK_STATEMENT_JOURNAL_CONTRADICTION'
  WHEN j.id IS NULL THEN 'BANK_STATEMENT_LINE_UNMATCHED'
  ELSE 'BANK_SETTLEMENT_EXTERNAL_EVIDENCE_REQUIRED' END
  FROM public.bank_statement_lines l JOIN public.bank_reconciliations r ON r.id=l.reconciliation_id
  LEFT JOIN public.journal_entries j ON j.id=l.matched_journal_entry_id AND j.branch_id=r.branch_id
- WHERE r.branch_id=ANY(scope) AND r.statement_date<=p_through
+ WHERE r.branch_id=ANY(v_scope) AND r.statement_date<=p_through
  ), bounded AS (SELECT * FROM raw_coords LIMIT 20001)
  SELECT count(*),CASE WHEN count(*)<=20000 THEN COALESCE(jsonb_agg(jsonb_build_object('kind',kind,'id',id,'branch_id',branch_id,'digest',row_digest,'blocker',blocker) ORDER BY kind,branch_id,id),'[]'::jsonb) END INTO n,coords FROM bounded;
  IF n>20000 THEN RETURN jsonb_build_object('success',false,'error','FISCAL_COVERAGE_LIMIT_REQUIRES_REVIEW'); END IF;
  -- Do not assume catalogue entries with no observed activity have zero holdings;
  -- count uncovered candidate records, not outstanding debt/stock quantities.
  SELECT jsonb_build_object(
- 'branch_count',cardinality(scope),'coordinate_count',n,
+ 'branch_count',cardinality(v_scope),'coordinate_count',n,
  'coordinates_by_kind',(SELECT COALESCE(jsonb_object_agg(kind,cnt),'{}') FROM (SELECT x->>'kind' kind,count(*) cnt FROM jsonb_array_elements(coords) x GROUP BY 1) q),
  'coordinate_blockers',(SELECT COALESCE(jsonb_object_agg(code,cnt),'{}') FROM (SELECT x->>'blocker' code,count(*) cnt FROM jsonb_array_elements(coords) x GROUP BY 1) q),
  'saved_missing_dates',(SELECT COALESCE(sum(jsonb_array_length(x.value->'missing_dates')),0) FROM jsonb_each(sources->'saved_closes'->'branches') x),
@@ -100,7 +100,7 @@ BEGIN
   AND NOT EXISTS(SELECT 1 FROM private.fiscal_selected_inventory_holding_manifest m WHERE m.capture_id=p_capture AND m.branch_id::text=x->>'branch_id' AND m.lot_id::text=x->>'id' AND m.kind=CASE x->>'kind' WHEN 'product_lot' THEN 'product' WHEN 'raw_lot' THEN 'raw' ELSE 'unit' END)),
  'physical_cash_verified',false,'bank_settlement_verified',false,'card_merchant_verified',false,'physical_stock_verified',false,'whole_holdings_assessed',false,'archive_complete',false,'committed_fence_complete',false
  ) INTO summary;
- digest:=md5(jsonb_build_object('scope',scope,'revisions',revisions,'through',p_through,'capture_id',p_capture,'observation_digest',current_obs,'coordinates',coords,'summary',summary)::text);
+ digest:=md5(jsonb_build_object('scope',v_scope,'revisions',revisions,'through',p_through,'capture_id',p_capture,'observation_digest',current_obs,'coordinates',coords,'summary',summary)::text);
  SELECT * INTO prior FROM private.fiscal_whole_scope_coverage WHERE organization_id=p_org AND request_id=p_request;
  IF FOUND THEN
   IF prior.owner_id=auth.uid() AND prior.coverage_digest=digest AND prior.capture_id IS NOT DISTINCT FROM p_capture AND prior.through_date=p_through THEN
