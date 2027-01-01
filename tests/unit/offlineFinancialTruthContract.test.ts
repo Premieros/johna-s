@@ -49,9 +49,17 @@ describe('offline financial truth contract', () => {
     expect(sync).toContain('await scheduleOfflineSaleRetry(item.id, errorMsg)');
 
     const confirmGuard = sync.indexOf('if (!confirmed)');
-    const remove = sync.indexOf('await removeOfflineSale(item.id)');
+    const remove = sync.lastIndexOf('await removeOfflineSale(item.id)');
     expect(confirmGuard).toBeGreaterThanOrEqual(0);
     expect(remove).toBeGreaterThan(confirmGuard);
+    // Fiscal-held original invoices have a distinct read-only path.
+    const fiscalGuard = sync.indexOf('if (isFiscalOfflineDateRequired(item.error)) {');
+    const fiscalConfirmed = sync.indexOf('if (reconciled?.success && reconciled.sale_id)', fiscalGuard);
+    const fiscalRemove = sync.indexOf('await removeOfflineSale(item.id)', fiscalGuard);
+    expect(fiscalGuard).toBeGreaterThanOrEqual(0);
+    expect(fiscalConfirmed).toBeGreaterThan(fiscalGuard);
+    expect(fiscalRemove).toBeGreaterThan(fiscalConfirmed);
+    expect(fiscalRemove).toBeLessThan(confirmGuard);
   });
 
   it('keeps deferred, blocked and dead-letter sales visible in the pending counter', () => {

@@ -57,9 +57,11 @@ describe('POS financial safety hardening contract', () => {
 
     expect(payment).toContain('posApi.processSaleIdempotent(settlementPayload)');
     expect(payment).toContain('posApi.processSaleSplitIdempotent(payload)');
-    expect(sync).toContain('posApi.processSaleIdempotent(replayPayload)');
+    expect(sync).toContain('posApi.processOfflineSaleIdempotent({...replayPayload,p_reconcile_only:false})');
     expect(sync).toContain('item.payload.p_client_operation_key || item.client_id || item.id');
-    expect(legacy).toContain('posApi.processSaleIdempotent');
+    expect(legacy).toContain('posApi.processOfflineSaleIdempotent');
+    expect(legacy).toContain('p_reconcile_only:false');
+    expect(sync).toContain('p_reconcile_only:true');
   });
 
   it('uses a private server ledger, advisory transaction lock and payload mismatch guard', () => {

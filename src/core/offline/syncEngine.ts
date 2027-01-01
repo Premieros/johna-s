@@ -5,6 +5,7 @@
  */
 
 import { pos as posApi, supabase } from '@/api';
+import { FISCAL_OFFLINE_DATE_REQUIRED, isFiscalOfflineDateRequired } from './fiscalOfflineBoundary';
 import {
   getAllOfflineSales,
   updateOfflineSaleStatus,
@@ -162,13 +163,29 @@ class OfflineSyncEngine {
     }
   }
 
-  private async reconcileCommittedSale(item: OfflineSaleQueueItem): Promise<SaleSyncResponse | null> {
+  private async reconcileCommittedSale(item: OfflineSaleQueueItem, replay?: Parameters<typeof posApi.processSaleIdempotent>[0]): Promise<SaleSyncResponse | null> {
     const branchId = String(item.payload.p_branch_id || '');
     const paidAmount = Number(item.payload.p_paid_amount);
     const paymentMethod = String(item.payload.p_payment_method || '');
     const invoiceNumber = String(item.payload.p_invoice_number || item.invoice_number || '');
 
-    if (!branchId || !invoiceNumber.startsWith('INV-OFF-') || !Number.isFinite(paidAmount) || !paymentMethod) {
+    if (!branchId || !Number.isFinite(paidAmount) || !paymentMethod) return null;
+    try {
+      let original=replay;
+      if(!original){
+        const warehouseId=await this.resolveReplayWarehouse(item);
+        if(warehouseId)original={...item.payload,p_warehouse_id:warehouseId,p_client_operation_key:String(item.payload.p_client_operation_key||item.client_id||item.id)} as Parameters<typeof posApi.processSaleIdempotent>[0];
+      }
+      if(original){
+        const {data,error}=await posApi.processOfflineSaleIdempotent({...original,p_reconcile_only:true});
+        const exact=data as SaleSyncResponse|null;
+        if(!error&&exact?.success===true&&exact.sale_id)return exact;
+        // Only an absent original key may fall back to the legacy
+        // cashier-scoped invoice reader, never a conflicting or unknown key.
+        if(error||!isFiscalOfflineDateRequired(exact?.error))return null;
+      }
+    }catch{return null;}
+    if (!invoiceNumber.startsWith('INV-OFF-')) {
       return null;
     }
 
@@ -247,10 +264,26 @@ class OfflineSyncEngine {
         const ownerError = originatingUserId ? 'OFFLINE_SALE_OWNER_MISMATCH' : 'OFFLINE_SALE_OWNER_MISSING';
         failedCount++;
         this.lastError = ownerError;
-        await blockOfflineSale(item.id, ownerError);
+        if (isFiscalOfflineDateRequired(item.error)) await blockOfflineSale(item.id, FISCAL_OFFLINE_DATE_REQUIRED);
+        else await blockOfflineSale(item.id, ownerError);
         continue;
       }
 
+      // A manual/reconnect check is read-only after a fiscal date refusal.
+      // The original authenticated cashier and durable sale ID still apply.
+      if (isFiscalOfflineDateRequired(item.error)) {
+        const reconciled = await this.reconcileCommittedSale(item);
+        if (reconciled?.success && reconciled.sale_id) {
+          await removeOfflineSale(item.id);
+          successCount++;
+          this.syncedRecentlyCount++;
+        } else {
+          failedCount++;
+          this.lastError = FISCAL_OFFLINE_DATE_REQUIRED;
+          await blockOfflineSale(item.id, FISCAL_OFFLINE_DATE_REQUIRED);
+        }
+        continue;
+      }
       try {
         await updateOfflineSaleStatus(item.id, 'syncing');
 
@@ -271,19 +304,20 @@ class OfflineSyncEngine {
         // Call the authoritative sale RPC. A sync is confirmed only by an
         // explicit success=true plus a durable sale_id; null/undefined data is
         // never treated as success.
-        const { data, error } = await posApi.processSaleIdempotent(replayPayload);
+        const { data, error } = await posApi.processOfflineSaleIdempotent({...replayPayload,p_reconcile_only:false});
         const res = data as SaleSyncResponse | null;
 
         let confirmed = !error && res?.success === true && Boolean(res.sale_id);
         if (!confirmed) {
           // If the response was lost after COMMIT (or a retry hit the unique
           // invoice guard), reconcile by the offline invoice key before retrying.
-          const reconciled = await this.reconcileCommittedSale(item);
+          const reconciled = await this.reconcileCommittedSale(item,replayPayload);
           confirmed = Boolean(reconciled?.success && reconciled.sale_id);
         }
 
         if (!confirmed) {
-          const message = error?.message || res?.detail || res?.error || 'Offline sale was not confirmed by the server';
+          const fiscalRefusal = [error?.message,res?.detail,res?.error].some(isFiscalOfflineDateRequired);
+          const message = fiscalRefusal ? FISCAL_OFFLINE_DATE_REQUIRED : error?.message || res?.detail || res?.error || 'Offline sale was not confirmed by the server';
           throw new Error(message);
         }
 
@@ -296,7 +330,11 @@ class OfflineSyncEngine {
         console.warn('[OfflineSyncEngine] Failed syncing item:', item.id, err);
         failedCount++;
         this.lastError = errorMsg;
-        await scheduleOfflineSaleRetry(item.id, errorMsg);
+        if (isFiscalOfflineDateRequired(errorMsg)) {
+          await blockOfflineSale(item.id, FISCAL_OFFLINE_DATE_REQUIRED);
+        } else {
+          await scheduleOfflineSaleRetry(item.id, errorMsg);
+        }
       }
     }
 

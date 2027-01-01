@@ -89,6 +89,44 @@ describe.skipIf(skip)('POS durable sale idempotency', () => {
     return (result.rows[0]?.r || {}) as SaleResult;
   }
 
+  async function offlineReplay(
+    client: pg.Client,
+    operationKey: string,
+    invoice: string,
+    total = 100,
+    linkedOrderId: string | null = null,
+    reconcileOnly=false,
+  ): Promise<SaleResult> {
+    const result = await client.query(
+      `SELECT public.process_offline_sale_idempotent(
+         p_client_operation_key := $1,
+         p_invoice_number := $2,
+         p_branch_id := $3,
+         p_warehouse_id := $4,
+         p_customer_id := NULL,
+         p_salesperson_id := NULL,
+         p_subtotal := $5,
+         p_discount_amount := 0,
+         p_discount_type := 'amount',
+         p_tax_amount := 0,
+         p_bonus_amount := 0,
+         p_total := $5,
+         p_paid_amount := $5,
+         p_payment_method := 'cash',
+         p_status := 'completed',
+         p_items := $6::jsonb,
+         p_shift_id := $7,
+         p_order_type := 'takeaway',
+         p_table_id := NULL,
+         p_order_id := $8,
+         p_guest_count := NULL,
+         p_reconcile_only := $9
+       ) AS r`,
+      [operationKey, invoice, branchId, warehouseId, total, items, shiftId, linkedOrderId,reconcileOnly],
+    );
+    return (result.rows[0]?.r || {}) as SaleResult;
+  }
+
   async function splitSale(
     client: pg.Client,
     operationKey: string,
@@ -426,4 +464,36 @@ describe.skipIf(skip)('POS durable sale idempotency', () => {
       await sessionB.query('ROLLBACK');
     }
   });
+  it('explicit offline replay refuses a new regular-number sale across a prospective receipt and reads only the exact existing cashier-owned operation',async ctx=>{
+    if(!dbUrl||!['localhost','127.0.0.1','[::1]'].includes(new URL(dbUrl).hostname))return ctx.skip();
+    const signature='public.process_offline_sale_idempotent(text,text,uuid,uuid,uuid,uuid,numeric,numeric,text,numeric,numeric,numeric,numeric,text,text,jsonb,uuid,text,uuid,uuid,integer,boolean)';
+    expect((await admin.query("SELECT has_function_privilege('anon',$1,'EXECUTE') anon,has_function_privilege('authenticated',$1,'EXECUTE') authorized,has_function_privilege('service_role',$1,'EXECUTE') service",[signature])).rows[0]).toEqual({anon:false,authorized:true,service:false});
+    // Ordinary no-receipt behavior remains the native canonical sale, rolled back here.
+    await beginAsCashier(sessionA);
+    try{
+      const ordinary=await offlineReplay(sessionA,`offline:${randomUUID()}`,`REGULAR-${randomUUID()}`);
+      expect(ordinary.success,JSON.stringify(ordinary)).toBe(true);
+    }finally{await sessionA.query('ROLLBACK');}
+    const before=(await admin.query("SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) digest FROM public.sales x WHERE branch_id=$1",[branchId])).rows[0].digest;
+    await admin.query('BEGIN');
+    try{
+      // A disposable structural receipt for guard testing, not an owner's actual seal.
+      const cap=(await admin.query("INSERT INTO private.fiscal_prospective_capture(organization_id,request_id,owner_id,through_date,branch_revisions,boundaries) VALUES($1,$2,$3,CURRENT_DATE-1,'{}','{}') RETURNING id",[orgId,randomUUID(),cashierId])).rows[0].id;
+      await admin.query("INSERT INTO private.fiscal_prospective_receipt(organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings) VALUES($1,$2,$3,$4,CURRENT_DATE-1,'{}','{}','{}','{}')",[orgId,cap,randomUUID(),cashierId]);
+      await admin.query("SELECT set_config('app.user_id',$1,true)",[cashierId]);
+      await admin.query('SET LOCAL ROLE authenticated');
+      const unbound=await offlineReplay(admin,`offline:${randomUUID()}`,`REGULAR-${randomUUID()}`);
+      expect(unbound).toMatchObject({success:false,error:'FISCAL_OFFLINE_ORIGINAL_DATE_REQUIRED'});
+      const readOnly=await offlineReplay(admin,`offline:${randomUUID()}`,`REGULAR-${randomUUID()}`,100,null,true);
+      expect(readOnly).toMatchObject({success:false,error:'FISCAL_OFFLINE_ORIGINAL_DATE_REQUIRED'});
+      const replay=await offlineReplay(admin,normalOperationKey,'REGULAR-DISPLAY-RETRY',100,null,true);
+      expect(replay,JSON.stringify(replay)).toMatchObject({success:true,sale_id:normalSaleId,idempotent_replay:true,reconciled:true});
+      expect(await offlineReplay(admin,normalOperationKey,'REGULAR-DISPLAY-RETRY',101,null,true)).toMatchObject({success:false,error:'IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD'});
+      await admin.query("SELECT set_config('app.user_id',$1,true)",[secondCaptainId]);
+      expect(await offlineReplay(admin,normalOperationKey,'REGULAR-DISPLAY-RETRY',100,null,true)).toMatchObject({success:false,error:'IDEMPOTENCY_KEY_OWNER_MISMATCH'});
+      await admin.query('RESET ROLE');
+      expect((await admin.query("SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) digest FROM public.sales x WHERE branch_id=$1",[branchId])).rows[0].digest).toBe(before);
+    }finally{await admin.query('ROLLBACK');}
+  });
+
 });

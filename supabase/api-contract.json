@@ -1,5 +1,5 @@
 {
-  "generated_at": "2027-01-01T05:30:18.103Z",
+  "generated_at": "2027-01-01T21:13:05.895Z",
   "source": "scripts/db/gen-contract.js (extracted from src/api/domains + src)",
   "rpcs": [
     {
@@ -1631,6 +1631,32 @@
         "operation_id",
         "reason",
         "to_warehouse_id"
+      ]
+    },
+    {
+      "name": "process_offline_sale_idempotent",
+      "params": [
+        "bonus_amount",
+        "branch_id",
+        "client_operation_key",
+        "customer_id",
+        "discount_amount",
+        "discount_type",
+        "guest_count",
+        "invoice_number",
+        "items",
+        "order_id",
+        "order_type",
+        "paid_amount",
+        "payment_method",
+        "salesperson_id",
+        "shift_id",
+        "status",
+        "subtotal",
+        "table_id",
+        "tax_amount",
+        "total",
+        "warehouse_id"
       ]
     },
     {
