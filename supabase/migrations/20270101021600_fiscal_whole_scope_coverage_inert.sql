@@ -12,6 +12,7 @@ CREATE TABLE private.fiscal_whole_scope_coverage (
  observation_digest text NOT NULL CHECK(observation_digest ~ '^[0-9a-f]{32}$'),
  coverage_digest text NOT NULL CHECK(coverage_digest ~ '^[0-9a-f]{32}$'),
  coordinate_manifest jsonb NOT NULL CHECK(jsonb_typeof(coordinate_manifest)='array'),
+ party_source_manifest jsonb NOT NULL CHECK(jsonb_typeof(party_source_manifest)='array'),
  summary jsonb NOT NULL CHECK(jsonb_typeof(summary)='object'),
  created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
  UNIQUE(organization_id,request_id)
@@ -23,7 +24,7 @@ CREATE TRIGGER fiscal_whole_scope_coverage_immutable BEFORE UPDATE OR DELETE ON 
 
 CREATE FUNCTION private.fiscal_materialize_whole_scope_coverage(p_org uuid,p_through date,p_request uuid,p_capture uuid,p_revisions jsonb,p_expected_observation text)
 RETURNS jsonb LANGUAGE plpgsql SET search_path=pg_catalog AS $$
-DECLARE v_scope uuid[]; revisions jsonb; observation jsonb; sources jsonb; coords jsonb;
+DECLARE v_scope uuid[]; revisions jsonb; observation jsonb; sources jsonb; coords jsonb; party_coords jsonb;
  n bigint; summary jsonb; digest text; current_obs text; prior private.fiscal_whole_scope_coverage%ROWTYPE; snapshot_id uuid;
 BEGIN
  IF NOT private.fiscal_stage_owner(p_org) THEN RETURN jsonb_build_object('success',false,'error','FISCAL_OWNER_REQUIRED'); END IF;
@@ -79,6 +80,11 @@ BEGIN
  ), bounded AS (SELECT * FROM raw_coords LIMIT 20001)
  SELECT count(*),CASE WHEN count(*)<=20000 THEN COALESCE(jsonb_agg(jsonb_build_object('kind',kind,'id',id,'branch_id',branch_id,'digest',row_digest,'blocker',blocker) ORDER BY kind,branch_id,id),'[]'::jsonb) END INTO n,coords FROM bounded;
  IF n>20000 THEN RETURN jsonb_build_object('success',false,'error','FISCAL_COVERAGE_LIMIT_REQUIRES_REVIEW'); END IF;
+ -- Retain the exact bounded document/event census from the observed source,
+ -- not the amount/identity payload. It is immutable and included in digest.
+ SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',x->>'kind','id',x->>'id','branch_id',x->>'branch_id',
+ 'digest',x->>'digest','blocker',x->>'blocker') ORDER BY x->>'kind',x->>'branch_id',x->>'id'),'[]')
+ INTO party_coords FROM jsonb_array_elements(sources->'party'->'sources') x;
  -- Do not assume catalogue entries with no observed activity have zero holdings;
  -- count uncovered candidate records, not outstanding debt/stock quantities.
  SELECT jsonb_build_object(
@@ -100,7 +106,7 @@ BEGIN
   AND NOT EXISTS(SELECT 1 FROM private.fiscal_selected_inventory_holding_manifest m WHERE m.capture_id=p_capture AND m.branch_id::text=x->>'branch_id' AND m.lot_id::text=x->>'id' AND m.kind=CASE x->>'kind' WHEN 'product_lot' THEN 'product' WHEN 'raw_lot' THEN 'raw' ELSE 'unit' END)),
  'physical_cash_verified',false,'bank_settlement_verified',false,'card_merchant_verified',false,'physical_stock_verified',false,'whole_holdings_assessed',false,'archive_complete',false,'committed_fence_complete',false
  ) INTO summary;
- digest:=md5(jsonb_build_object('scope',v_scope,'revisions',revisions,'through',p_through,'capture_id',p_capture,'observation_digest',current_obs,'coordinates',coords,'summary',summary)::text);
+ digest:=md5(jsonb_build_object('scope',v_scope,'revisions',revisions,'through',p_through,'capture_id',p_capture,'observation_digest',current_obs,'coordinates',coords,'party_source_manifest',party_coords,'summary',summary)::text);
  SELECT * INTO prior FROM private.fiscal_whole_scope_coverage WHERE organization_id=p_org AND request_id=p_request;
  IF FOUND THEN
   IF prior.owner_id=auth.uid() AND prior.coverage_digest=digest AND prior.capture_id IS NOT DISTINCT FROM p_capture AND prior.through_date=p_through THEN
@@ -108,8 +114,8 @@ BEGIN
   END IF;
   RETURN jsonb_build_object('success',false,'error','FISCAL_COVERAGE_REQUEST_CONFLICT');
  END IF;
- INSERT INTO private.fiscal_whole_scope_coverage(organization_id,owner_id,through_date,request_id,capture_id,revisions,observation_digest,coverage_digest,coordinate_manifest,summary)
- VALUES(p_org,auth.uid(),p_through,p_request,p_capture,revisions,current_obs,digest,coords,summary) RETURNING id INTO snapshot_id;
+ INSERT INTO private.fiscal_whole_scope_coverage(organization_id,owner_id,through_date,request_id,capture_id,revisions,observation_digest,coverage_digest,coordinate_manifest,party_source_manifest,summary)
+ VALUES(p_org,auth.uid(),p_through,p_request,p_capture,revisions,current_obs,digest,coords,party_coords,summary) RETURNING id INTO snapshot_id;
  RETURN jsonb_build_object('success',true,'ready',false,'coverage_id',snapshot_id,'coverage_digest',digest,'summary',summary,'replay',false);
 END; $$;
 REVOKE ALL ON FUNCTION private.fiscal_materialize_whole_scope_coverage(uuid,date,uuid,uuid,jsonb,text) FROM PUBLIC,anon,authenticated,service_role;

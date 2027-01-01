@@ -10,6 +10,7 @@ import { APP_ROUTES } from '@/core/navigation/routes';
 import { useCan } from '@/lib/permissions';
 import { Scale, BookOpen, TrendingUp, PieChart, Clock, Download, BadgeCheck, BadgeAlert, Landmark, ArrowLeftRight, Receipt, WalletCards, PackageSearch } from 'lucide-react';
 import * as api from '@/api';
+import type { FiscalObligationReport } from '@/api/domains/reporting';
 import { useLanguage } from '@/context/LanguageContext';
 import { DesignSurface, DesignPageHeader, DesignPanel } from '@/components/design';
 import { Card } from '@/components/PageHeader';
@@ -84,6 +85,7 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
   const readController = useRef<AbortController | null>(null);
   const readGeneration = useRef(0);
   const [reportError, setReportError] = useState<unknown>(null);
+  const [fiscalReview,setFiscalReview] = useState<FiscalObligationReport|null>(null);
   const [loadedReportScope, setLoadedReportScope] = useState('');
   const permissionVersion = useReportPermissionVersion();
   const reportScope = JSON.stringify([permissionVersion, user?.id, branchFilter, view, from, to, accountId, partySide, partyId, treasuryId, inventoryItemType, inventoryItemId, warehouseId, history.unlimited]);
@@ -176,7 +178,7 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
       if (generation !== readGeneration.current) throw new DOMException('Stale report', 'AbortError');
       return requireReportData(result, signal);
     };
-    setReportError(null);
+    setReportError(null); setFiscalReview(null);
     if (!effectiveBranchFilter) {
       setTb([]); setTbSummary(null); setGl([]); setIncome(null); setSheet(null);
       setArAging([]); setApAging([]); setAgingSummary(null); setCashFlow([]); setPartyStmt(null); setTreasuryStmt(null); setInventoryStmt(null);
@@ -279,14 +281,27 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
         setPartyStmt((data as PartyStatementResult) || null);
       }
     } catch (failure) {
-      if (!signal.aborted && generation === readGeneration.current) setReportError(failure);
+      if (!signal.aborted && generation === readGeneration.current) {
+        if (failure instanceof Error && failure.message.includes('FISCAL_PERIOD_OBLIGATION_REPORT_REQUIRED') &&
+            (view==='ar_aging'||view==='ap_aging'||view==='aging_summary')) {
+          try {
+            const p_side=view==='ar_aging'?'ar':view==='ap_aging'?'ap':'both';
+            const scoped=read(await api.reporting.getFiscalObligationReport({p_branch_id:effectiveBranchFilter,p_as_of:history.clampRange(from,to).to,p_side},signal));
+            if(scoped.receipt_exists!==true||scoped.branch_id!==effectiveBranchFilter||scoped.as_of!==history.clampRange(from,to).to||
+                scoped.complete!==false||!scoped.accounts||
+                (p_side!=='ap'&&scoped.accounts.ar?.whole_scope_certified!==false)||
+                (p_side!=='ar'&&scoped.accounts.ap?.whole_scope_certified!==false))throw new Error('FISCAL_OBLIGATION_SCOPE_UNVERIFIED');
+            setFiscalReview(scoped);
+          } catch(e) { if(!signal.aborted&&generation===readGeneration.current)setReportError(e); }
+        } else setReportError(failure);
+      }
     } finally {
       if (generation === readGeneration.current) { setLoadedReportScope(reportScope); setLoading(false); }
     }
   }, [reportScope, effectiveBranchFilter, view, to, accountId, from, partySide, partyId, treasuryId, inventoryItemType, inventoryItemId, warehouseId, history.unlimited, loadedSelectorContextKey, selectorContextKey]);
 
   const cancelRead = useCallback(() => { readGeneration.current++; readController.current?.abort(); }, []);
-  useEffect(() => { cancelRead(); setLoading(false); setReportError(null); return cancelRead; }, [reportScope, cancelRead]);
+  useEffect(() => { cancelRead(); setLoading(false); setReportError(null); setFiscalReview(null); return cancelRead; }, [reportScope, cancelRead]);
 
   const views: { key: View; label: string; icon: React.ReactNode }[] = [
     { key: 'trial_balance', label: t('trialBalance'), icon: <Scale className="w-4 h-4" /> },
@@ -545,7 +560,7 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
 
   return (
     <DesignSurface testId="financial-reports-page">
-      <div className={hideViewPicker ? 'report-actions-only' : undefined}><DesignPageHeader title={t('financialReports')} actions={<Button variant="outline" size="sm" disabled={loading || !!reportError || loadedReportScope !== reportScope} onClick={exportData}><Download className="w-4 h-4" /> {t('exportExcel')}</Button>} /></div>
+      <div className={hideViewPicker ? 'report-actions-only' : undefined}><DesignPageHeader title={t('financialReports')} actions={<Button variant="outline" size="sm" disabled={loading || !!reportError || !!fiscalReview || loadedReportScope !== reportScope} onClick={exportData}><Download className="w-4 h-4" /> {t('exportExcel')}</Button>} /></div>
 
       {!history.unlimited && (
         <div className="mb-3 rounded-xl border border-ui-warning/30 bg-ui-warning-soft px-4 py-3 text-sm text-ui-warning">
@@ -637,6 +652,19 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
         <DesignPanel testId="financial-reports-loading"><div className="flex items-center justify-center py-12"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-brand-600" /></div></DesignPanel>
       ) : !effectiveBranchFilter ? (
         <DesignPanel testId="financial-reports-placeholder"><div className="text-center py-12 text-ui-subtle text-sm">{t('filterByBranch')}</div></DesignPanel>
+      ) : fiscalReview ? (
+        <DesignPanel testId="fiscal-obligation-review">
+          <p className="font-semibold">{isAr?'مديونيات الفترة من المصادر المرتبطة بالإغلاق فقط':'Period obligations from bound closing sources only'}</p>
+          <p role="status">{isAr?'الأرقام أدناه تخص المستندات التي أمكن إثباتها فقط، وليست إجمالي المديونية. لم تُفترض أصفار ولم تُجمع الفترتان.':'Amounts below cover only proved documents, not the full outstanding balance. No zero is inferred and periods are not combined.'}</p>
+          <table className="w-full text-sm"><thead><tr><th>{isAr?'النوع':'Side'}</th><th>{isAr?'مستندات مرشحة':'Candidate records'}</th><th>{isAr?'غير مغطاة':'Not covered'}</th><th>{isAr?'مستحق سابق مثبت جزئيًا':'Known selected old due'}</th><th>{isAr?'مستحق جديد مثبت جزئيًا':'Known selected new due'}</th><th>{isAr?'الإجمالي الكامل':'Full outstanding'}</th></tr></thead>
+            <tbody>{(['ar','ap'] as const).map(side=>{const a=fiscalReview.accounts?.[side];if(!a)return null;
+              const amount=(n:number|null)=>n===null?'—':formatCurrency(n,currency,lang);
+              return <tr key={side}><td>{side==='ar'?(isAr?'العملاء':'Customers'):(isAr?'الموردون':'Suppliers')}</td>
+                <td>{a.candidate_records??'—'}</td><td>{a.candidate_records_without_selected_proof??'—'}</td><td>{amount(a.known_selected_old_due)}</td>
+                <td>{amount(a.known_selected_new_due)}</td><td>{isAr?'لم يكتمل التحقق':'Not fully verified'}</td></tr>;
+            })}</tbody>
+          </table>
+        </DesignPanel>
       ) : view === 'trial_balance' ? (
         <Card className="p-4">
           <div className="flex items-center gap-2 mb-6">

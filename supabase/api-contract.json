@@ -631,6 +631,14 @@
       ]
     },
     {
+      "name": "get_fiscal_obligation_report",
+      "params": [
+        "as_of",
+        "branch_id",
+        "side"
+      ]
+    },
+    {
       "name": "get_fiscal_period_treasury_report",
       "params": [
         "branch_id",

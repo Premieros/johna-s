@@ -195,5 +195,39 @@ describe.skipIf(!enabled)('private selected actual employee/AP obligation source
   expect((await observer.query('SELECT count(*)::int n FROM private.fiscal_prospective_opening_evidence WHERE capture_id=$1',[cap])).rows[0].n).toBe(0);
   expect((await observer.query('SELECT sealed_through FROM private.fiscal_period_registry WHERE branch_id=$1',[ids.branchA])).rows[0].sealed_through).toBeNull();
   expect((await observer.query('SELECT private.fiscal_prospective_ready($1) ready',[org])).rows[0].ready).toBe(false);
+  // Actual source census was captured before the synthetic receipt. Bind it
+  // explicitly to that receipt; this does not execute the disabled owner seal.
+  await a.query('BEGIN');
+  const coverage=await actor(a,ids.users.owner,'SELECT private.fiscal_materialize_whole_scope_coverage($1,$2,$3,$4,$5,NULL) r',[org,day,randomUUID(),cap,{[ids.branchA]:4}]) as Result&{coverage_id?:string;coverage_digest?:string};
+  expect(coverage,JSON.stringify(coverage)).toMatchObject({success:true,ready:false,coverage_id:expect.any(String),coverage_digest:expect.any(String)});
+  const terminal=(await a.query<{report_snapshot:{window_start:string;window_end:string}}>('SELECT report_snapshot FROM public.daily_closes WHERE id=$1',[close.daily_close_id])).rows[0].report_snapshot;
+  await a.query(`INSERT INTO private.fiscal_prospective_receipt(organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings,coverage_id,coverage_digest)
+    VALUES($1,$2,$3,$4,$5,$6,$7,'{}','{}',$8,$9)`,
+   [org,cap,randomUUID(),ids.users.owner,day,{[ids.branchA]:4},{[ids.branchA]:{daily_close_id:close.daily_close_id,digest:originals[0].closed,window_start:terminal.window_start,window_end:terminal.window_end,confirmed_new_start:next}},coverage.coverage_id,coverage.coverage_digest]);
+  const report=(date:string,who=ids.users.owner,branch=ids.branchA)=>actor(a,who,'SELECT public.get_fiscal_obligation_report($1,$2,$3) r',[branch,date,'both']);
+  expect(await report(day)).toMatchObject({success:true,receipt_exists:true,period_side:'old',coverage_bound:true,complete:false,
+   accounts:{ar:{candidate_records:expect.any(Number),known_selected_documents:1,known_selected_old_due:15,full_ending_due:null},
+             ap:{candidate_records:expect.any(Number),known_selected_documents:1,known_selected_old_due:60,full_ending_due:null}}});
+  expect(await report(next)).toMatchObject({success:true,period_side:'new',complete:false,
+   accounts:{ar:{known_selected_old_due:15,verified_new_documents:0,known_selected_new_due:null,full_ending_due:null},
+             ap:{known_selected_old_due:60,verified_new_documents:0,known_selected_new_due:null,full_ending_due:null}}});
+  expect(await report(day,ids.users.super_admin)).toMatchObject({success:false,error:'FISCAL_OBLIGATION_OWNER_REQUIRED'});
+  expect(await report(day,ids.users.owner,ids.branchB)).toMatchObject({success:false,error:'FISCAL_OBLIGATION_ACCESS_REQUIRED'});
+  for(const fn of ['get_ar_aging','get_ap_aging','get_aging_summary']){
+   await a.query('SAVEPOINT report_block');
+   try{await expect(actor(a,ids.users.owner,'SELECT public.'+fn+'($1,$2) r',[ids.branchA,day])).rejects.toThrow('FISCAL_PERIOD_OBLIGATION_REPORT_REQUIRED');}
+   finally{await a.query('ROLLBACK TO SAVEPOINT report_block');await a.query('RELEASE SAVEPOINT report_block');}
+  }
+  for(const [query,args] of [
+    ["SELECT public.receive_payment($1,$2,15,'cash',$3,NULL) r",[employeeCustomer,ids.branchA,oldCreditSale]],
+    ["SELECT public.pay_supplier($1,$2,60,'cash',$3,NULL) r",[supplierCustomer,ids.branchA,oldCreditPurchase]]
+  ] as const){
+   await a.query('SAVEPOINT blocked_writer');
+   try{let result:unknown;try{result=await actor(a,ids.users.super_admin,query,[...args]);}catch(e){result=String(e);}
+    expect(JSON.stringify(result)).toContain('FISCAL_UNBOUND_WRITER_AFTER_RECEIPT');
+   }finally{await a.query('ROLLBACK TO SAVEPOINT blocked_writer');await a.query('RELEASE SAVEPOINT blocked_writer');}
+  }
+  await a.query('ROLLBACK');expect(await receipts()).toBe(0);expect(await state()).toEqual(originals);
+
  },55000);
 });

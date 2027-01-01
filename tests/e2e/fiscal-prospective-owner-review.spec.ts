@@ -12,7 +12,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const branchRow={id:branch,name:'QA owner branch',name_en:'QA owner branch',organization_id:org,is_active:true};
  const config={branch_id:branch,business_day_mode:'fixed_time',business_day_start:'08:00:00',business_day_end:'03:00:00',auto_close_shift_at_day_end:false,currency:'EGP'};
  const consulted:unknown[]=[],planReads:unknown[]=[],periodReads:unknown[]=[],mutations:string[]=[];
- let receiptMode=false;const frozenEnrichment:string[]=[];
+ const obligationReads:unknown[]=[];let receiptMode=false;const frozenEnrichment:string[]=[];
  await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
  await page.addInitScript(()=>{
   const w=window as unknown as {__frozenPrinted?:string;open:typeof window.open};
@@ -53,6 +53,11 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
    payment_methods:[{method:'cash',invoice_count:1,sales_total:10005},{method:'card',invoice_count:1,sales_total:20000}],
    sales_details:[{sale_id:'qa-sale',status:'completed'}]
   }});
+  if(path.endsWith('/rpc/get_ar_aging'))return route.fulfill({json:{success:false,error:'FISCAL_PERIOD_OBLIGATION_REPORT_REQUIRED'}});
+  if(path.endsWith('/rpc/get_fiscal_obligation_report')){
+   const p=route.request().postDataJSON();obligationReads.push(p);
+   return route.fulfill({json:{success:true,receipt_exists:true,branch_id:branch,through_date:'2026-12-31',next_start:'2027-01-01',period_side:'old',as_of:p.p_as_of,coverage_bound:true,complete:false,accounts:{ar:{candidate_records:9,candidate_records_without_selected_proof:8,selected_documents:1,known_selected_documents:1,known_selected_old_due:15,verified_new_documents:null,known_selected_new_movement:null,known_selected_new_due:null,full_ending_due:null,whole_scope_certified:false}}}});
+  }
   if(path.endsWith('/rpc/get_fiscal_period_treasury_report')){
    const p=route.request().postDataJSON();periodReads.push(p);const older=p.p_to==='2026-12-31';
    return route.fulfill({json:{success:true,branch_id:branch,through_date:'2026-12-31',next_start:'2027-01-01',period_side:older?'old':'new',period_start:p.p_from,period_end:p.p_to,
@@ -126,5 +131,12 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await expect(period.getByTestId('fiscal-reporting-ending')).toContainText('125.00');
  await expect(period).not.toContainText('10,000.00');
  expect(periodReads).toEqual([{p_branch_id:branch,p_from:'2026-12-31',p_to:'2026-12-31'},{p_branch_id:branch,p_from:'2027-01-01',p_to:'2027-01-01'}]);
+ await page.evaluate(()=>{window.location.hash='/reports?view=ar_aging&section=financial&from=2026-12-31&to=2026-12-31';});
+ await page.getByTestId('financial-run-report').click();
+ const obligations=page.getByTestId('fiscal-obligation-review');
+ await expect(obligations).toContainText('15.00');
+ await expect(obligations).toContainText('Not fully verified');
+ await expect(obligations).toContainText('not the full outstanding balance');
+ expect(obligationReads).toEqual([{p_branch_id:branch,p_as_of:'2026-12-31',p_side:'ar'}]);
  expect(mutations).toEqual([]);
 });

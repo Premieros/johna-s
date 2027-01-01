@@ -2,6 +2,18 @@ import type { ApiResult } from '../types';
 import type { TrialBalanceRow, TrialBalanceSummary, GeneralLedgerRow, IncomeStatementResult, BalanceSheetResult, ArAgingRow, ApAgingRow, AgingSummaryResult, CashFlowRow, PartyStatementResult, TreasuryStatementResult, InventoryItemStatementResult } from '@/lib/types';
 import { rpc } from '../rpc';
 
+export type FiscalObligationSummary = {
+ candidate_records:number|null; candidate_records_without_selected_proof:number|null;
+ selected_documents:number; known_selected_documents:number; known_selected_old_due:number|null;
+ verified_new_documents:number|null; known_selected_new_movement:number|null; known_selected_new_due:number|null;
+ full_ending_due:null; whole_scope_certified:false;
+};
+export type FiscalObligationReport = {
+ success:boolean; error?:string; receipt_exists?:boolean; branch_id?:string; through_date?:string; next_start?:string;
+ period_side?:'old'|'new'; as_of?:string; coverage_bound?:boolean; complete?:boolean;
+ accounts?:Partial<Record<'ar'|'ap',FiscalObligationSummary>>;
+};
+
 export type OperationalReportPage = {
   rows: Record<string, unknown>[];
   summary: { total: number; count: number };
@@ -65,6 +77,7 @@ export const reporting = {
   getGeneralLedger(p: { p_branch_id: string | null; p_account_id: string | null; p_from_date: string | null; p_to_date: string | null }, signal?: AbortSignal): ApiResult<GeneralLedgerRow[]> { return rpc('get_general_ledger', p, signal); },
   getIncomeStatement(p: { p_branch_id: string | null; p_from_date: string; p_to_date: string }, signal?: AbortSignal): ApiResult<IncomeStatementResult> { return rpc('get_income_statement', p, signal); },
   getBalanceSheet(p: { p_branch_id: string | null; p_as_of: string }, signal?: AbortSignal): ApiResult<BalanceSheetResult> { return rpc('get_balance_sheet', p, signal); },
+  getFiscalObligationReport(p: {p_branch_id:string;p_as_of:string;p_side:'ar'|'ap'|'both'},signal?:AbortSignal):ApiResult<FiscalObligationReport> { return rpc('get_fiscal_obligation_report',p,signal); },
   getArAging(p: { p_branch_id: string | null; p_as_of: string }, signal?: AbortSignal): ApiResult<ArAgingRow[]> { return rpc('get_ar_aging', p, signal); },
   getApAging(p: { p_branch_id: string | null; p_as_of: string }, signal?: AbortSignal): ApiResult<ApAgingRow[]> { return rpc('get_ap_aging', p, signal); },
   getAgingSummary(p: { p_branch_id: string | null; p_as_of: string }, signal?: AbortSignal): ApiResult<AgingSummaryResult> { return rpc('get_aging_summary', p, signal); },
