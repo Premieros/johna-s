@@ -42,7 +42,7 @@ export function OwnerOpeningCandidates({branch,from,to,ar}:{branch:string;from:s
   for(const row of scope?.rows??[]){
    const x=draft[row.key];if(!x?.mode)continue;
    if(x.mode==='document_candidate'){
-    if(!/^-?\d+(\.\d{1,2})?$/.test(x.amount)||!Number.isFinite(Number(x.amount))||Math.abs(Number(x.amount))>999999999999.99||row.account_type==='cash'&&Number(x.amount)<0||![to,scope?.opening_date].includes(x.date)||!x.reference.trim()||x.reference.trim().length>80||/[@\u0000-\u001f\u007f]/.test(x.reference)||x.reference.includes('://')||/\d{10,}/.test(x.reference.replace(/[\s-]/g,'')))return null;
+    if(!/^-?\d+(\.\d{1,2})?$/.test(x.amount)||!Number.isFinite(Number(x.amount))||Math.abs(Number(x.amount))>999999999999.99||row.account_type==='cash'&&Number(x.amount)<0||![to,scope?.opening_date].includes(x.date)||!x.reference.trim()||x.reference.trim().length>80||(x.reference.includes('@')||Array.from(x.reference).some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127))||x.reference.includes('://')||/\d{10,}/.test(x.reference.replace(/[\s-]/g,'')))return null;
     out[row.key]={mode:x.mode,amount:Number(x.amount),document_date:x.date,reference:x.reference.trim()};
    }else if(x.mode==='unavailable')out[row.key]={mode:x.mode};
    else if(x.mode==='new_reporting_zero'&&row.zero_eligible)out[row.key]={mode:x.mode};
