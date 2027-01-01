@@ -631,6 +631,14 @@
       ]
     },
     {
+      "name": "get_fiscal_period_treasury_report",
+      "params": [
+        "branch_id",
+        "from",
+        "to"
+      ]
+    },
+    {
       "name": "get_general_ledger",
       "params": [
         "account_id",
