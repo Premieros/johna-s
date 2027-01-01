@@ -1,5 +1,5 @@
 import { supabase } from '@/api';
-import type { Branch, Product, RawMaterial, Warehouse } from '@/lib/types';
+import type { Branch, Product, RawMaterial, StockCount, Warehouse } from '@/lib/types';
 import { fetchAllReportRows } from '@/features/reporting/fetchAllReportRows';
 
 export async function loadStockCountMetadata(): Promise<{
@@ -69,4 +69,12 @@ export async function loadStockCountReviewPrices(
     };
   }
   return prices;
+}
+
+/** Read only the selected count under its exact branch/warehouse and existing RLS. */
+export async function loadStockCountForReview(countId: string, branchId: string, warehouseId: string): Promise<{ count: StockCount | null; error: unknown }> {
+  const { data, error } = await supabase.from('stock_counts')
+    .select('*, items:stock_count_items(*, product:products(*), raw_material:raw_materials(*))')
+    .eq('id', countId).eq('branch_id', branchId).eq('warehouse_id', warehouseId).maybeSingle();
+  return { count: data as unknown as StockCount | null, error };
 }

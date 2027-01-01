@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import type pg from 'pg';
 import {getDbUrl,openDb} from './db';
-import {canImpersonate,seedRlsFixture,type RlsIds} from './rls';
+import {canImpersonate,runAs,seedRlsFixture,type RlsIds} from './rls';
 const url=getDbUrl();
 const local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname);
 describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
@@ -317,6 +317,33 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
   }
   expect((await db.query('SELECT md5(jsonb_agg(to_jsonb(s) ORDER BY s.id)::text) d FROM public.shifts s WHERE branch_id=$1',[ids.branchA])).rows[0].d).toBe(shiftsBefore);
   expect((await db.query('SELECT count(*)::int n FROM public.treasury_transactions WHERE branch_id=$1',[ids.branchA])).rows[0].n).toBe(movementBefore);
+  // Actual direct PostgREST-role DML cannot bypass the canonical dated writers.
+  // Existing grants and RLS remain in force; no permission has been broadened.
+  const directBefore=await db.query("SELECT (SELECT md5(to_jsonb(s)::text) FROM public.sales s WHERE id=$1) sale,(SELECT md5(to_jsonb(p)::text) FROM public.purchases p WHERE id=$2) purchase,(SELECT md5(to_jsonb(i)::text) FROM public.sale_items i WHERE id=$3) item,(SELECT md5(to_jsonb(t)::text) FROM public.treasury_accounts t WHERE id=$4) treasury",[ids.saleA,ids.purchA,ids.rows.sale_items.own,cashAccount]);
+  const guard=(await runAs(db,ids.users.super_admin,'SELECT public.fiscal_direct_source_write_allowed($1) r',[ids.branchA]));
+  expect(guard.error).toContain('FISCAL_DIRECT_WRITE_REQUIRES_DATED_RPC');
+  for(const [query,args] of [
+   ['UPDATE public.sales SET subtotal=subtotal WHERE id=$1',[ids.saleA]],
+   ['UPDATE public.purchases SET subtotal=subtotal WHERE id=$1',[ids.purchA]],
+   ['UPDATE public.sale_items SET quantity=quantity WHERE id=$1',[ids.rows.sale_items.own]],
+   ['DELETE FROM public.purchase_items WHERE id=$1',[ids.rows.purchase_items.own]],
+   ['UPDATE public.treasury_accounts SET opening_balance=opening_balance+100 WHERE id=$1',[cashAccount]],
+   ['INSERT INTO public.sale_items(sale_id,product_id,unit_name,quantity,unit_price,total) VALUES($1,$2,\'piece\',1,20,20)',[ids.saleA,ids.prodA]]
+  ] as const){
+   const denied=await runAs(db,ids.users.super_admin,query,[...args]);
+   expect(denied.rowCount,query).toBe(0);
+   if(denied.error)expect(denied.error,query).toMatch(/FISCAL_DIRECT_WRITE_REQUIRES_DATED_RPC|row-level security|permission denied/i);
+  }
+  expect((await db.query("SELECT (SELECT md5(to_jsonb(s)::text) FROM public.sales s WHERE id=$1) sale,(SELECT md5(to_jsonb(p)::text) FROM public.purchases p WHERE id=$2) purchase,(SELECT md5(to_jsonb(i)::text) FROM public.sale_items i WHERE id=$3) item,(SELECT md5(to_jsonb(t)::text) FROM public.treasury_accounts t WHERE id=$4) treasury",[ids.saleA,ids.purchA,ids.rows.sale_items.own,cashAccount])).rows).toEqual(directBefore.rows);
+  const foreign=await runAs(db,ids.users.cashier_b,'SELECT public.fiscal_direct_source_write_allowed($1) r',[ids.branchA]);
+  expect(foreign).toMatchObject({rowCount:1,rows:[{r:false}]});expect(foreign.error).toBeUndefined();
+  const ordinary=await runAs(db,ids.users.super_admin,'SELECT public.fiscal_direct_source_write_allowed($1) r',[ids.branchB]);
+  expect(ordinary).toMatchObject({rowCount:1,rows:[{r:true}]});
+  const ordinaryWrite=await runAs(db,ids.users.super_admin,'UPDATE public.treasury_accounts SET opening_balance=opening_balance WHERE id=$1',[ids.treasuryBankB]);
+  expect(ordinaryWrite.error).toBeUndefined();expect(ordinaryWrite.rowCount).toBe(1);
+  const coverage=(await db.query<{n:number}>("SELECT count(*)::int n FROM private.fiscal_direct_rls_coverage")).rows[0].n;
+  expect(coverage).toBeGreaterThanOrEqual(45);
+  expect((await db.query("SELECT count(*)::int n FROM private.fiscal_direct_rls_coverage c JOIN pg_policies p ON p.schemaname='public' AND p.tablename=c.table_name AND p.policyname IN ('fiscal_direct_source_insert','fiscal_direct_source_update','fiscal_direct_source_delete') AND p.permissive='RESTRICTIVE' AND p.roles=ARRAY['authenticated']::name[]")).rows[0].n).toBe(coverage*3);
   expect(await original()).toBe(digest);
   expect((await db.query('SELECT private.fiscal_prospective_ready($1) r',[org])).rows[0].r).toBe(false);
  });

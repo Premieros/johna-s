@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-30T07:23:59.552Z",
+  "generated_at": "2027-01-01T05:30:18.103Z",
   "source": "scripts/db/gen-contract.js (extracted from src/api/domains + src)",
   "rpcs": [
     {
@@ -1806,6 +1806,7 @@
     "settings",
     "shift_operations",
     "shifts",
+    "stock_counts",
     "stock_transactions",
     "suppliers",
     "system_settings",
