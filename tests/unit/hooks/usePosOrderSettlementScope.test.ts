@@ -1,13 +1,22 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks=vi.hoisted(()=>({permissions:{canEditOrder:false,canDiscount:false},discount:vi.fn(),fetch:vi.fn(),invoice:vi.fn(),pay:vi.fn(),show:vi.fn(),base:{activeOrderId:'a',activeTable:null,orderType:'takeaway',tableId:null,cart:[],discountType:'amount' as 'amount'|'percent',discountAmount:0,paidAmount:0,paymentMethod:'cash',checkoutOpen:false,resetWorkspace:vi.fn(),setCheckoutOpen:vi.fn(),setPaidAmount:vi.fn(),setDiscountType:vi.fn(),setDiscountAmount:vi.fn()}}));
-vi.mock('@/api',()=>({supabase:{},floorPlan:{setCheckoutDiscount:mocks.discount}}));
+const mocks=vi.hoisted(()=>({permissions:{canEditOrder:false,canDiscount:false,canPrint:true},discount:vi.fn(),transfer:vi.fn(),fetch:vi.fn(),invoice:vi.fn(),pay:vi.fn(),show:vi.fn(),receiptHtml:vi.fn(),printWindow:vi.fn(),base:{activeOrderId:'a' as string | null,activeTable:null,orderType:'takeaway',tableId:null,cart:[],discountType:'amount' as 'amount'|'percent',discountAmount:0,paidAmount:0,paymentMethod:'cash',checkoutOpen:false,receiptSaleId:null as string | null,resetWorkspace:vi.fn(),setCheckoutOpen:vi.fn(),setPaidAmount:vi.fn(),setDiscountType:vi.fn(),setDiscountAmount:vi.fn(),printReceipt:vi.fn(),closeReceipt:vi.fn()}}));
+vi.mock('@/api',()=>({supabase:{rpc:mocks.transfer},floorPlan:{setCheckoutDiscount:mocks.discount}}));
 vi.mock('@/context/LanguageContext',()=>({useLanguage:()=>({lang:'en',t:(s:string)=>s})}));
 vi.mock('@/components/Toast',()=>({useToast:()=>({show:mocks.show})}));
 vi.mock('@/features/pos/hooks/usePosPermissions',()=>({usePosPermissions:()=>mocks.permissions}));
 vi.mock('@/features/pos/hooks/usePosOrderBase',()=>({usePosOrder:()=>mocks.base}));
 vi.mock('@/features/pos/services/settlementPreview',()=>({fetchOrderSettlementPreview:mocks.fetch}));
 vi.mock('@/features/pos/services/payment',()=>({nextInvoiceNumber:mocks.invoice,createSaleOperationKey:()=> 'operation-key',processSaleForOrder:mocks.pay}));
+vi.mock('@/features/pos/utils/printing',()=>({
+  APPROVED_FIXED_THERMAL_WIDTH_MM:80,
+  buildReceiptHtml:mocks.receiptHtml, openPrintWindow:mocks.printWindow,
+  buildReceiptFixedTemplate:vi.fn(),buildReceiptThermalText:vi.fn(),
+  ReceiptPrintApprovalError:class ReceiptPrintApprovalError extends Error {
+    constructor(public code:string, message:string){super(message);}
+  },
+}));
+import { ReceiptPrintApprovalError } from '@/features/pos/utils/printing';
 import { usePosOrder, type UsePosOrderInput } from '@/features/pos/hooks/usePosOrder';
 const input={branchId:'branch-a',products:[],customers:[],activeShift:{id:'shift-a'}} as unknown as UsePosOrderInput;
 const preview=(order:string,branch:string,warehouse:string)=>({preview:{success:true,order_id:order,branch_id:branch,warehouse_id:warehouse,items:[],subtotal:20,discount_amount:0,tax_amount:0,total:20,pending_quantity:1,unsent_quantity:0,has_payable_items:true},error:null});
@@ -217,4 +226,113 @@ it('clears a terminal server order instead of leaving its closed cart available 
  const {result}=renderHook(()=>usePosOrder(input));
  await act(async()=>{expect(await result.current.completeSale()).toBe(false);});
  expect(mocks.base.resetWorkspace).toHaveBeenCalledOnce();expect(mocks.pay).not.toHaveBeenCalled();
+});
+
+describe('explicit paid-receipt entry after confirmed linked sale', () => {
+  const printInput={...input,effSettings:{}} as unknown as UsePosOrderInput;
+  async function completedLinkedReceipt() {
+    mocks.permissions.canPrint=true;
+    mocks.receiptHtml.mockReset().mockResolvedValue('receipt-html');
+    mocks.printWindow.mockReset().mockReturnValue(true);
+    mocks.base.printReceipt.mockReset().mockResolvedValue(undefined);
+    mocks.fetch.mockResolvedValue(preview('a','branch-a','warehouse-a'));
+    mocks.pay.mockResolvedValue({result:{success:true,sale_id:'sale-a',invoice_number:'INV',order_completed:true},error:null});
+    const hook=renderHook(()=>usePosOrder(printInput));
+    await act(async()=>{expect(await hook.result.current.completeSale()).toBe(true);});
+    mocks.base.activeOrderId=null;hook.rerender();
+    expect(hook.result.current.receiptSaleId).toBe('sale-a');
+    expect(mocks.pay).toHaveBeenCalledOnce();
+    expect(mocks.receiptHtml).not.toHaveBeenCalled();
+    return hook;
+  }
+  it('shares the busy guard across keyboard/header and paid modal requests',async()=>{
+    const {result}=await completedLinkedReceipt();
+    let finish!: (html:string)=>void;
+    mocks.receiptHtml.mockImplementationOnce(()=>new Promise<string>(resolve=>{finish=resolve;}));
+    let first!:Promise<void>;
+    act(()=>{first=result.current.printReceipt();});
+    await waitFor(()=>expect(mocks.receiptHtml).toHaveBeenCalledTimes(1));
+    await act(async()=>{await result.current.printPaidReceipt();});
+    await act(async()=>{finish('receipt-html');await first;});
+    expect(mocks.receiptHtml).toHaveBeenCalledTimes(1);
+    expect(mocks.printWindow).toHaveBeenCalledTimes(1);
+    expect(mocks.pay).toHaveBeenCalledOnce();
+  });
+  it('handles a pending approval from the shortcut without an unhandled rejection',async()=>{
+    const {result}=await completedLinkedReceipt();
+    mocks.receiptHtml.mockRejectedValueOnce(new ReceiptPrintApprovalError('REPRINT_APPROVAL_PENDING','approval pending'));
+    await act(async()=>{await expect(result.current.printReceipt()).resolves.toBeUndefined();});
+    expect(mocks.show).toHaveBeenCalledWith('Reprint is awaiting manager approval.','warning');
+    expect(mocks.printWindow).not.toHaveBeenCalled();
+    expect(mocks.pay).toHaveBeenCalledOnce();
+  });
+  it('handles an unavailable popup from the shortcut without repeating payment',async()=>{
+    const {result}=await completedLinkedReceipt();
+    mocks.printWindow.mockReturnValueOnce(false);
+    await act(async()=>{await result.current.printReceipt();});
+    expect(mocks.show).toHaveBeenCalledWith('Could not open receipt printing','error',{
+      action:'pos_paid_receipt_print',source:'PRINT_WINDOW_UNAVAILABLE',issueKind:'technical',
+    });
+    expect(mocks.pay).toHaveBeenCalledOnce();
+  });
+  it('supports intentional history printing after skipping the success dialog',async()=>{
+    const {result}=await completedLinkedReceipt();
+    act(()=>result.current.closeReceipt());
+    expect(result.current.receiptSaleId).toBeNull();
+    await act(async()=>{await result.current.printReceipt();});
+    expect(mocks.receiptHtml).toHaveBeenCalledWith(expect.objectContaining({saleId:'sale-a'}),expect.anything(),'en',false);
+    expect(mocks.printWindow).toHaveBeenCalledTimes(1);
+  });
+  it('does not print a prior sale for a new unpersisted cart',async()=>{
+    const {result,rerender}=await completedLinkedReceipt();
+    act(()=>result.current.closeReceipt());
+    mocks.base.cart=[{} as never];rerender();
+    await act(async()=>{await result.current.printReceipt();});
+    expect(mocks.receiptHtml).not.toHaveBeenCalled();
+    expect(mocks.printWindow).not.toHaveBeenCalled();
+    expect(mocks.base.printReceipt).toHaveBeenCalledOnce();
+    expect(mocks.pay).toHaveBeenCalledOnce();
+  });
+});
+
+describe('bounded POS transfer diagnostics', () => {
+  it('keeps a known occupied-table guard separate from technical failures', async () => {
+    mocks.transfer.mockResolvedValueOnce({data:{success:false,error:'TARGET_TABLE_OCCUPIED'},error:null});
+    const {result}=renderHook(()=>usePosOrder(input));
+    await act(async()=>{expect(await result.current.transferOrderToTable('order-private','from-private','target-private')).toBe(false);});
+    expect(mocks.transfer).toHaveBeenCalledTimes(1);
+    expect(mocks.show).toHaveBeenCalledWith('The target table already has an active order.','error',{
+      action:'pos_order_transfer',source:'TARGET_TABLE_OCCUPIED',issueKind:'expected',
+    });
+  });
+  it('retains only the API identifier, never additional error payload', async () => {
+    mocks.transfer.mockResolvedValueOnce({data:null,error:{code:'PGRST116',message:'Ordinary visible message',details:'private-value',stack:'private-stack'}});
+    const {result}=renderHook(()=>usePosOrder(input));
+    await act(async()=>{expect(await result.current.transferOrderToTable('order-private','from-private','target-private')).toBe(false);});
+    expect(mocks.transfer).toHaveBeenCalledTimes(1);
+    expect(mocks.show).toHaveBeenCalledWith('Ordinary visible message','error',{
+      action:'pos_order_transfer',source:'PGRST116',issueKind:'technical',
+    });
+  });
+  it('keeps an unrecognized value technical and bounded without guessing a cause', async () => {
+    mocks.transfer.mockRejectedValueOnce({code:'PRIVATE_CUSTOMER_TOKEN',message:'private customer data'});
+    const {result}=renderHook(()=>usePosOrder(input));
+    await act(async()=>{expect(await result.current.transferOrderToTable('order-private','from-private','target-private')).toBe(false);});
+    expect(mocks.show).toHaveBeenCalledWith('Order transfer failed','error',{
+      action:'pos_order_transfer',source:'CLIENT_ERROR',issueKind:'technical',
+    });
+  });
+  it('preserves payment refusal and gives a distinct discount-save phase', async () => {
+    mocks.permissions.canDiscount=true;
+    mocks.fetch.mockResolvedValue(preview('a','branch-a','warehouse-a'));
+    mocks.discount.mockResolvedValueOnce({data:{success:false,error:'MANAGER_APPROVAL_REQUIRED'},error:null});
+    const {result,rerender}=renderHook(()=>usePosOrder(input));
+    act(()=>result.current.setDiscountAmount(5));
+    mocks.base.discountAmount=5; rerender();
+    await act(async()=>{expect(await result.current.completeSale()).toBe(false);});
+    expect(mocks.pay).not.toHaveBeenCalled();
+    expect(mocks.show).toHaveBeenCalledWith('MANAGER_APPROVAL_REQUIRED','error',{
+      action:'pos_settlement_discount_save',source:'MANAGER_APPROVAL_REQUIRED',issueKind:'expected',
+    });
+  });
 });
