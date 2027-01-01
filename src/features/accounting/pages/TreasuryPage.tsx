@@ -24,6 +24,7 @@ import { buildA4DayClosingReportHtml, fetchDayClosingReportServer } from '@/feat
 
 import { useFinanceScope } from '../hooks/useFinanceScope';
 import { TreasuryAccountMovementStatement } from '../components/TreasuryAccountMovementStatement';
+import { FiscalTreasuryPeriodReview } from '../components/FiscalTreasuryPeriodReview';
 import { financeRejectionMessage, type FinanceResult } from '../services/financeFeedback';
 import { userFacingErrorMessage } from '@/lib/userFacingError';
 
@@ -70,6 +71,7 @@ export function TreasuryPage() {
   const [loading, setLoading] = useState(true);
   const [adminBranchFilter, setAdminBranchFilter] = useState('');
   const [storedDayCloses, setDayCloses] = useState<TreasuryDayCloseRow[]>([]);
+  const [storedPeriodBoundary,setPeriodBoundary]=useState<{through:string;nextStart:string}|null>(null);
   const [storedTotals, setTotals] = useState<NonNullable<FinalClosesPayload['totals']> | null>(null);
   const [treasuryView, setTreasuryView] = useState<TreasuryScopeView>('branch');
   const [showReconciliationDetails, setShowReconciliationDetails] = useState(false);
@@ -97,6 +99,7 @@ export function TreasuryPage() {
   const accounts = loadedScope === scopeKey ? storedAccounts : [];
   const dayCloses = useMemo(() => daysScope === scopeKey ? storedDayCloses : [], [daysScope, scopeKey, storedDayCloses]);
   const totals = daysScope === scopeKey ? storedTotals : null;
+  const periodBoundary = daysScope === scopeKey ? storedPeriodBoundary : null;
   const mainTreasuryAccounts = balances.filter((b) => b.scope === 'organization');
   const mainAccountIds = mainTreasuryAccounts.map((account) => account.id);
   const transactionScope = treasuryView === 'main'
@@ -112,7 +115,7 @@ export function TreasuryPage() {
     min: history.minIso ? { column: 'created_at', value: history.minIso } : undefined,
     pageSize: 100,
     cursorPagination: true,
-    enabled: treasuryView === 'main' && mainAccountIds.length > 0,
+    enabled: treasuryView === 'main' && mainAccountIds.length > 0 && daysScope===scopeKey && !dayLoading && !periodBoundary,
   });
 
   const [modal, setModal] = useState<ModalType>(null);
@@ -125,7 +128,7 @@ export function TreasuryPage() {
     if (!balanceOnly) { setDayLoading(true); setDayError(''); setDaysScope(''); }
     const branchId = effectiveBranchFilter;
     if (!branchId) {
-      setBalances([]); setAccounts([]); setDayCloses([]); setTotals(null);
+      setBalances([]); setAccounts([]); setDayCloses([]); setTotals(null); setPeriodBoundary(null);
       setLoading(false); setDayLoading(false);
       return;
     }
@@ -146,7 +149,10 @@ export function TreasuryPage() {
         const { data: closeData, error: closeError } = await api.accounting.getBranchTreasuryFinalCloses({ p_branch_id: branchId, p_limit: 365 });
         if (!isCloseCurrent()) return;
         const validClose = !closeError && closeData?.success && closeData.branch_id === branchId && Array.isArray(closeData.rows);
-        setDayError(validClose ? '' : userFacingErrorMessage('FINANCE_BALANCE_UNAVAILABLE', lang));
+        const boundary = !closeError && closeData?.error==='FISCAL_PERIOD_EXPLICIT_RANGE_REQUIRED' && closeData.branch_id===branchId && typeof closeData.through_date==='string' && typeof closeData.next_start==='string'
+          ? {through:closeData.through_date,nextStart:closeData.next_start}:null;
+        setPeriodBoundary(boundary);
+        setDayError(validClose || boundary ? '' : userFacingErrorMessage('FINANCE_BALANCE_UNAVAILABLE', lang));
         setDayCloses(validClose ? closeData.rows! : []);
         setTotals(validClose ? closeData.totals || null : null);
         setDaysScope(scopeKey);
@@ -161,7 +167,7 @@ export function TreasuryPage() {
 
   useEffect(() => { setModal(null); setOutcomeUnconfirmed(false); setShowReconciliationDetails(false); setShowPostedMovements(false); }, [scopeKey]);
 
-  const openDayCloseDetail = async (row: TreasuryDayCloseRow) => {
+  const openDayCloseDetail = async (row: Pick<TreasuryDayCloseRow,'kind'|'daily_close_id'|'business_date'|'cash_after_outflows'|'card'>) => {
     if (!effectiveBranchFilter || row.kind !== 'close' || !row.daily_close_id) return;
     const isCurrent = capture('day-detail');
     try {
@@ -475,6 +481,10 @@ export function TreasuryPage() {
             </div>}
         </DesignPanel>
         <DesignPanel title={isAr ? 'كشف حساب خزينة الفرع' : 'Branch treasury statement'} testId="treasury-day-close-reconciliation-panel">
+          {periodBoundary && effectiveBranchFilter ? <FiscalTreasuryPeriodReview key={JSON.stringify([scopeKey,periodBoundary.through,periodBoundary.nextStart])}
+            branch={effectiveBranchFilter} through={periodBoundary.through} nextStart={periodBoundary.nextStart} ar={isAr}
+            owner={user?.role==='owner'&&user.is_active===true&&can('history.unlimited')&&can('accounts.view')&&can('reports.financial')&&can('accounting.reconciliation.manage')&&can('accounting.treasury.transfer')}
+            onOpenRecord={row=>void openDayCloseDetail({kind:row.kind,daily_close_id:row.daily_close_id,business_date:row.business_date,cash_after_outflows:row.cash,card:row.card})}/> : <>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-ui-muted">{isAr?'صافي الإقفالات والتحويلات النقدية المسجلة؛ الفيزا والبنك منفصلان.':'Recorded net closings and cash transfers; card and bank are separate.'}</p>
             <Button size="sm" variant="outline" aria-expanded={showPostedMovements} onClick={()=>setShowPostedMovements(value=>!value)}>{showPostedMovements?(isAr?'العودة إلى كشف الإقفالات':'Back to closing statement'):(isAr?'عرض الحركات المسجلة':'Show posted movements')}</Button>
@@ -522,6 +532,7 @@ export function TreasuryPage() {
               <span>{isAr?'وارد':'In'}: <b>{categoryMoney(directionTotal(true))}</b></span>
               <span>{isAr?'صادر':'Out'}: <b>{categoryMoney(directionTotal(false))}</b></span>
             </div>
+          </>}
           </>}
         </DesignPanel>
         </>
