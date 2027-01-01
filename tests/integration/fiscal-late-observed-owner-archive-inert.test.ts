@@ -149,7 +149,7 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
    finally{await db.query('ROLLBACK TO SAVEPOINT period_history_refused');await db.query('RELEASE SAVEPOINT period_history_refused');}
   }
   await refused(lateInsert,lateInsertArgs,'FISCAL_LATE_RECEIPT_NOT_READY');
-  await db.query("CREATE OR REPLACE FUNCTION private.fiscal_late_receipt_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $SELECT true$");
+  await db.query("CREATE OR REPLACE FUNCTION private.fiscal_late_receipt_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$SELECT true$$");
   await db.query(lateInsert,lateInsertArgs);
   expect((await db.query('SELECT id,receipt_class,capture_id,period_start::text,through_date::text,reporting_openings FROM private.fiscal_prospective_receipt WHERE id=$1',[lateId])).rows[0]).toEqual({id:lateId,receipt_class:'late_observed_incomplete',capture_id:null,period_start:start,through_date:lateThrough,reporting_openings:{}});
   const treasuryPeriod='SELECT public.get_fiscal_period_treasury_report($1,$2,$3) r',dayReport='SELECT public.get_day_closing_report($1,$2) r';
@@ -177,7 +177,7 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
   const secondInsert="INSERT INTO private.fiscal_prospective_receipt(id,organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings,period_start,receipt_scope,previous_receipt_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'{}','{}',$9,$10,$11)";
   const secondArgs=[secondId,org,secondCapture,randomUUID(),ids.users.owner,secondEnd,{[ids.branchA]:0},secondBounds,lateNext,[ids.branchA],lateId];
   await refused(secondInsert,secondArgs,'FISCAL_MULTI_PERIOD_MODEL_NOT_READY');
-  await db.query("CREATE OR REPLACE FUNCTION private.fiscal_multi_period_model_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $SELECT true$");
+  await db.query("CREATE OR REPLACE FUNCTION private.fiscal_multi_period_model_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$SELECT true$$");
   const gapArgs=[...secondArgs];gapArgs[8]='2021-01-01';await refused(secondInsert,gapArgs,'FISCAL_PERIOD_PREDECESSOR_OR_GAP');
   await db.query(secondInsert,secondArgs);
   expect((await db.query('SELECT id,receipt_class,period_start::text,through_date::text,previous_receipt_id FROM private.fiscal_prospective_receipt WHERE organization_id=$1 ORDER BY through_date',[org])).rows).toEqual([
