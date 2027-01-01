@@ -186,6 +186,27 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive fres
       await expect(issue(randomUUID(),'QA-ROLLBACK-'+randomUUID(),calendar)).rejects.toThrow(/QA_FRESH_PURCHASE_RECEIPT_FAILURE/);
     }finally{await client.query('ROLLBACK TO SAVEPOINT failed_receipt');await client.query('RELEASE SAVEPOINT failed_receipt');}
     expect(await snapshot()).toEqual(after);
+    // Actual authenticated UI transport with a synthetic receipt, not just
+    // the private leaf. Exact dated input is replay-safe; legacy refuses.
+    await client.query('SAVEPOINT actual_purchase_entry');
+    try{
+      const through=(await q<{d:string}>('SELECT ($1::date-1)::text d',[calendar]))[0].d;
+      const capture=randomUUID(),receipt=randomUUID(),boundary={[branchId]:{confirmed_new_start:calendar}};
+      await q("INSERT INTO private.fiscal_prospective_capture(id,organization_id,request_id,owner_id,through_date,branch_revisions,boundaries) VALUES($1,$2,$3,$4,$5,$6,$7)",[capture,orgId,randomUUID(),userId,through,{[branchId]:1},boundary]);
+      await q("INSERT INTO private.fiscal_prospective_receipt(id,organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'{}','{}')",[receipt,orgId,capture,randomUUID(),userId,through,{[branchId]:1},boundary]);
+      await q("SELECT set_config('app.user_id',$1,true)",[manageUserId]);await client.query('SET LOCAL ROLE authenticated');
+      const basis=(await q<{r:{success:boolean;mode:string;ready:boolean;business_date:string;unit_name:string}}>("SELECT public.get_fiscal_purchase_admission_state($1,'raw_material',$2,'credit') r",[branchId,rawAId]))[0].r;
+      expect(basis).toMatchObject({success:true,mode:'fiscal',ready:true,business_date:calendar,unit_name:expect.any(String)});
+      const op=randomUUID(),serial='QA-PUBLIC-'+randomUUID();
+      const call=()=>q<{r:R}>("SELECT public.process_fiscal_purchase($1,$2,$3,$4,$5,NULL,$6,'raw_material',$7,NULL,2,10,'credit') r",[op,branchId,calendar,supplierId,warehouseId,serial,rawAId]);
+      const committed=(await call())[0].r;expect(committed).toMatchObject({success:true,replay:false,committed_revision:2});
+      expect((await call())[0].r).toEqual({...committed,replay:true});
+      await client.query('RESET ROLE');await client.query('RESET app.user_id');
+      expect(await rawQty(rawAId)).toBe(qty+4);
+      const unchanged=await snapshot();expect(JSON.stringify(await legacy('QA-UNBOUND-'+randomUUID()))).toContain('FISCAL_UNBOUND_WRITER_AFTER_RECEIPT');
+      expect(await snapshot()).toEqual(unchanged);
+    }finally{await client.query('ROLLBACK TO SAVEPOINT actual_purchase_entry');await client.query('RELEASE SAVEPOINT actual_purchase_entry');}
+    expect(await snapshot()).toEqual(after);
     const mismatch=await stateFor(calendar===(await setStart('00:00')).calendar?'23:59:59.999999':'00:00');
     expect(mismatch).not.toBe(calendar);
     expect(await issue(randomUUID(),'QA-WRONG-DATE-'+randomUUID(),calendar)).toMatchObject({success:false,error:'FISCAL_PURCHASE_DATE_UNVERIFIED'});

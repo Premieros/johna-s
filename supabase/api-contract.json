@@ -663,6 +663,15 @@
       ]
     },
     {
+      "name": "get_fiscal_purchase_admission_state",
+      "params": [
+        "branch_id",
+        "item_id",
+        "item_type",
+        "payment_method"
+      ]
+    },
+    {
       "name": "get_fiscal_recorded_financial_archive",
       "params": [
         "account_id",
@@ -1201,6 +1210,24 @@
         "choices",
         "expected_digest",
         "through_date"
+      ]
+    },
+    {
+      "name": "process_fiscal_purchase",
+      "params": [
+        "branch_id",
+        "business_date",
+        "invoice_number",
+        "item_id",
+        "item_type",
+        "operation_id",
+        "payment_method",
+        "quantity",
+        "supplier_id",
+        "treasury_id",
+        "unit_cost",
+        "unit_id",
+        "warehouse_id"
       ]
     },
     {

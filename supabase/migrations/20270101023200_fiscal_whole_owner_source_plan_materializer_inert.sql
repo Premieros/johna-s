@@ -41,7 +41,7 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path TO public,pg_tem
 DECLARE v_org uuid;v_scope uuid[];cap private.fiscal_prospective_capture%ROWTYPE;revisions jsonb;obs jsonb;
  p private.fiscal_scope_proof_plan%ROWTYPE;done private.fiscal_scope_proof_completion%ROWTYPE;c record;
  coords jsonb;v_kind text;v_branch uuid;v_id uuid;v_expected text;v_actual text;v_result jsonb;v_code text;v_ok boolean;
- anchors uuid[];total int;processed int;verified int;summary jsonb;coverage jsonb;run_request uuid;
+ anchors uuid[];total int;processed int;verified int;summary jsonb;coverage jsonb;run_request uuid;v_stage text:='authorize';
 BEGIN
  IF p_request_id IS NULL OR p_through_date IS NULL OR p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 20
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SOURCE_PLAN_INPUT_INVALID'); END IF;
@@ -69,9 +69,11 @@ BEGIN
   IF p.owner_id IS DISTINCT FROM auth.uid() OR p.capture_id IS DISTINCT FROM cap.id OR p.through_date IS DISTINCT FROM p_through_date OR p.revisions IS DISTINCT FROM revisions
   THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SOURCE_PLAN_STALE'); END IF;
  ELSE
+  v_stage:='observe';
   obs:=private.fiscal_observe_owner_readiness(v_org,p_through_date);
   IF obs->>'success' IS DISTINCT FROM 'true' OR obs->'observation'->'registry_revisions' IS DISTINCT FROM revisions
   THEN RETURN jsonb_build_object('success',false,'error',COALESCE(obs->>'error','FISCAL_SOURCE_PLAN_STALE')); END IF;
+  v_stage:='census';
   WITH candidate AS (
    SELECT x->>'kind' kind,(x->>'id')::uuid id,(x->>'branch_id')::uuid branch_id,x->>'digest' digest,NULL::jsonb anchors
    FROM jsonb_array_elements(obs->'observation'->'party'->'sources') x WHERE x->>'kind' IN('sale','purchase','supplier_opening','employee_historical_entry')
@@ -89,6 +91,7 @@ BEGIN
   SELECT count(*)::int,CASE WHEN count(*)<=20000 THEN COALESCE(jsonb_agg(jsonb_build_object('kind',kind,'id',id,'branch_id',branch_id,'digest',digest,'anchors',anchors) ORDER BY branch_id,kind,id),'[]'::jsonb) END
   INTO total,coords FROM bounded;
   IF total>20000 THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SOURCE_PLAN_LIMIT_REQUIRED'); END IF;
+  v_stage:='store_plan';
   INSERT INTO private.fiscal_scope_proof_plan(organization_id,owner_id,capture_id,through_date,request_id,revisions,observation_digest,candidates)
   VALUES(v_org,auth.uid(),cap.id,p_through_date,p_request_id,revisions,obs->>'observation_digest',coords) RETURNING * INTO p;
  END IF;
@@ -98,11 +101,13 @@ BEGIN
   IF obs->>'success' IS DISTINCT FROM 'true' OR obs->>'observation_digest' IS DISTINCT FROM p.observation_digest
   THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SOURCE_PLAN_STALE'); END IF;
  ELSE
+  v_stage:='process_batch';
   FOR c IN SELECT x.value, x.ordinality::int ordinal FROM jsonb_array_elements(p.candidates) WITH ORDINALITY x(value,ordinality)
    WHERE NOT EXISTS(SELECT 1 FROM private.fiscal_scope_proof_outcome o WHERE o.plan_id=p.id AND o.ordinal=x.ordinality)
    ORDER BY x.ordinality LIMIT p_limit LOOP
     v_kind:=c.value->>'kind';v_branch:=(c.value->>'branch_id')::uuid;v_id:=(c.value->>'id')::uuid;v_expected:=c.value->>'digest';v_actual:=NULL;v_result:=NULL;
     IF NOT v_branch=ANY(v_scope) THEN RAISE EXCEPTION 'FISCAL_SOURCE_PLAN_STALE'; END IF;
+    v_stage:='verify_'||v_kind;
     CASE v_kind
     WHEN 'sale' THEN
       SELECT md5(to_jsonb(s)::text) INTO v_actual FROM public.sales s WHERE s.id=v_id AND s.branch_id=v_branch;
@@ -129,18 +134,22 @@ BEGIN
     v_ok:=COALESCE((v_result->>'success')::boolean,false);
     v_code:=CASE WHEN v_ok THEN 'FISCAL_SELECTED_SOURCE_VERIFIED'
       WHEN v_result->>'error'~'^FISCAL_[A-Z0-9_]{1,100}$' THEN v_result->>'error' ELSE 'FISCAL_SOURCE_UNVERIFIED' END;
+    v_stage:='store_outcome';
     INSERT INTO private.fiscal_scope_proof_outcome(plan_id,ordinal,verified,result_code) VALUES(p.id,c.ordinal,v_ok,v_code);
   END LOOP;
  END IF;
+ v_stage:='count_outcomes';
  total:=jsonb_array_length(p.candidates);
  SELECT count(*)::int,count(*) FILTER(WHERE o.verified)::int INTO processed,verified FROM private.fiscal_scope_proof_outcome o WHERE o.plan_id=p.id;
  IF done.plan_id IS NULL AND processed=total THEN
   -- Re-observe the entire census once at completion, not on every item. A
   -- concurrent unbound source change cannot become a complete observation.
+  v_stage:='final_reobserve';
   obs:=private.fiscal_observe_owner_readiness(v_org,p_through_date);
   IF obs->>'success' IS DISTINCT FROM 'true' OR obs->>'observation_digest' IS DISTINCT FROM p.observation_digest
   THEN RAISE EXCEPTION 'FISCAL_SOURCE_PLAN_STALE'; END IF;
   run_request:=md5(p.id::text||':scope-coverage')::uuid;
+  v_stage:='save_coverage';
   coverage:=private.fiscal_materialize_whole_scope_coverage(v_org,p_through_date,run_request,cap.id,revisions,p.observation_digest);
   IF coverage->>'success' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'FISCAL_SOURCE_PLAN_COVERAGE_UNAVAILABLE'; END IF;
   INSERT INTO private.fiscal_scope_proof_completion(plan_id,coverage_id,coverage_digest) VALUES(p.id,(coverage->>'coverage_id')::uuid,coverage->>'coverage_digest') RETURNING * INTO done;
@@ -152,7 +161,8 @@ BEGIN
  'result_counts',summary,'coverage_available',done.plan_id IS NOT NULL,'whole_holdings_assessed',false,
  'opening_applied',false,'receipt_created',false);
 EXCEPTION WHEN OTHERS THEN
- RETURN jsonb_build_object('success',false,'ready',false,'error',CASE WHEN SQLERRM IN('FISCAL_SOURCE_PLAN_STALE','FISCAL_SOURCE_PLAN_COVERAGE_UNAVAILABLE') THEN SQLERRM ELSE 'FISCAL_SOURCE_PLAN_WRITE_FAILED' END);
+ RAISE LOG 'fiscal source plan failure stage % SQLSTATE %',v_stage,SQLSTATE;
+ RETURN jsonb_build_object('success',false,'ready',false,'error',CASE WHEN SQLERRM IN('FISCAL_SOURCE_PLAN_STALE','FISCAL_SOURCE_PLAN_COVERAGE_UNAVAILABLE') THEN SQLERRM ELSE 'FISCAL_SOURCE_PLAN_WRITE_FAILED' END,'diagnostic_stage',v_stage,'diagnostic_code',SQLSTATE);
 END; $$;
 REVOKE ALL ON FUNCTION public.advance_fiscal_owner_source_plan(uuid,date,uuid,integer) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.advance_fiscal_owner_source_plan(uuid,date,uuid,integer) TO authenticated;

@@ -1069,7 +1069,9 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
     SELECT d::text AS "day",(d-1)::text AS "prior" FROM candidates WHERE private.business_day_fixed_cutoff($1,d)<=now()
     AND private.business_day_fixed_cutoff($1,d+1)>now() ORDER BY d DESC LIMIT 1`,[branch])).rows[0];
    await observer.query("INSERT INTO public.shifts(branch_id,cashier_id,opening_amount,status,opened_at,closed_at) VALUES($1,$2,0,'closed',($3::date+time '08:00') AT TIME ZONE 'Africa/Cairo',private.business_day_fixed_cutoff($1,$3)-interval '1 minute')",[branch,ids.users.super_admin,dates.prior]);
-   expect(await close(observer,branch,dates.prior)).toMatchObject({success:true});
+   await observer.query('BEGIN');
+   try{expect(await close(observer,branch,dates.prior)).toMatchObject({success:true});await observer.query('COMMIT');}
+   catch(error){await observer.query('ROLLBACK');throw error;}
    const oldPacket=await saved(observer,branch,dates.prior);expect(oldPacket).toHaveLength(1);
    await observer.query(`INSERT INTO public.business_day_state(branch_id,business_date,started_at,updated_at)
     VALUES($1,$2::date,private.business_day_fixed_cutoff($1,$2::date-1),now())

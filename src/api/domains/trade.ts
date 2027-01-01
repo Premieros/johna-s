@@ -3,6 +3,8 @@ import type { RpcResult } from '@/lib/types';
 import { rpc } from '../rpc';
 
 export const trade = {
+  getFiscalPurchaseAdmissionState(p:{p_branch_id:string;p_item_type:'raw_material'|'product'|null;p_item_id:string|null;p_payment_method:string}):ApiResult<{success:boolean;error?:string;mode?:'legacy'|'fiscal';ready?:boolean;business_date?:string;item_type?:'raw_material'|'product';item_id?:string;unit_id?:string|null;unit_name?:string;eligible_cash_account_id?:string|null;eligible_cash_account_name?:string|null}>{return rpc('get_fiscal_purchase_admission_state',p);},
+  processFiscalPurchase(p:{p_operation_id:string;p_branch_id:string;p_business_date:string;p_supplier_id:string;p_warehouse_id:string;p_treasury_id:string|null;p_invoice_number:string;p_item_type:'raw_material'|'product';p_item_id:string;p_unit_id:string|null;p_quantity:number;p_unit_cost:number;p_payment_method:'cash'|'credit'}):ApiResult<RpcResult&{replay?:boolean}>{return rpc('process_fiscal_purchase',p);},
   nextDocumentNumber(p: { p_type: string }): ApiResult<RpcResult> { return rpc('next_purchase_document_number', p); },
   processPurchase(p: { p_invoice_number: string; p_supplier_id: string; p_branch_id: string | null; p_warehouse_id: string | null; p_subtotal: number; p_discount_amount: number; p_tax_amount: number; p_total: number; p_paid_amount: number; p_payment_method: string; p_status: string; p_notes: string | null; p_items: PurchaseItemInput[] }): ApiResult<RpcResult> {
     p = { ...p, p_paid_amount: p.p_payment_method === 'credit' ? 0 : p.p_paid_amount };

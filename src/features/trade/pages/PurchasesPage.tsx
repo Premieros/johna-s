@@ -1,6 +1,7 @@
 import { useMovementActors, fetchMovementActors, movementActorLabel, type LabelMap } from '@/hooks/useMovementActors';
 import { loadRawMaterialDisplayPrices, rawCurrentPriceMap } from '@/features/costing/services/rawCurrentPriceData';
 import { convertPurchaseUnitPrice } from '../services/purchasePriceUnits';
+import { fiscalPurchaseBasis } from '../services/fiscalPurchaseBasis';
 import { PurchaseRawQuickPicker } from '../components/PurchaseRawQuickPicker';
 import { useEffect, useState, useMemo, useRef, type KeyboardEvent } from 'react';
 import { Plus, Trash2, Eye, Download, Send, Check, X, PackageOpen, RotateCcw, Edit2 } from 'lucide-react';
@@ -100,6 +101,9 @@ export function PurchasesPage() {
     notes: '',
   });
   const [lineItems, setLineItems] = useState<PurchaseFormItem[]>([{ ...EMPTY_LINE }]);
+  const savingRef=useRef(false);
+  const [saving,setSaving]=useState(false);
+  const [fiscalFunding,setFiscalFunding]=useState<{branch:string;id:string;name:string;selected:string}|null>(null);
   const lineGrid = useRef<HTMLDivElement>(null);
 
   async function loadMeta() {
@@ -354,6 +358,9 @@ export function PurchasesPage() {
   };
 
   const save = async () => {
+    if(savingRef.current)return;
+    savingRef.current=true;setSaving(true);
+    try{
     const allowed = guardPurchase({
       warehousesCount: warehouses.length,
       suppliersCount: suppliers.length,
@@ -410,17 +417,75 @@ export function PurchasesPage() {
       return;
     }
 
-    const { data: serialRes, error: serialError } = await api.trade.nextDocumentNumber({ p_type: 'purchase' });
-    if (serialError || !serialRes?.success) {
-      const handled = interceptDbError(serialError, 'purchase_create', 'تسجيل مشتريات', 'Create Purchase Invoice', { form, lineItems });
-      if (!handled) {
-        show(serialError?.message || (serialRes as { detail?: string } | null)?.detail || t('error'), 'error');
-      }
-      return;
+    // No receipt keeps the existing purchase path. A receipt-bearing
+    // branch must resolve its exact dated basis before consuming a serial.
+    const single=validItems.length===1?validItems[0]:null;
+    const itemType=single?(single.line_type==='raw'?'raw_material':'product'):null;
+    const itemId=single?(single.line_type==='raw'?single.raw_material_id:single.product_id):null;
+    const {data:admission,error:admissionError}=await api.trade.getFiscalPurchaseAdmissionState({
+      p_branch_id:form.branch_id,p_item_type:itemType,p_item_id:itemId,p_payment_method:form.payment_method
+    });
+    if(admissionError||!admission?.success||!admission.mode){
+      show(lang==='ar'?'تعذر التأكد من الفترة المالية قبل حفظ المشتريات':'Could not verify the financial period before saving the purchase','error');return;
     }
-    const invoiceNumber = (serialRes as { number?: string }).number || generateInvoiceNumber('PUR');
-
-    const { data, error } = await api.trade.processPurchase({
+    let fiscalPayload:Omit<Parameters<typeof api.trade.processFiscalPurchase>[0],'p_operation_id'|'p_invoice_number'>|null=null;
+    let storageKey='',payloadKey='';
+    let pending:{key:string;operationId:string;invoiceNumber:string}|null=null;
+    if(admission.mode==='fiscal'){
+      if(!admission.ready||!admission.business_date||!single||!itemId||!itemType||!form.warehouse_id
+        ||form.notes.trim()!==''||admission.item_id!==itemId||admission.item_type!==itemType||!admission.unit_name
+        ||(form.payment_method!=='cash'&&form.payment_method!=='credit')){
+        show(lang==='ar'?'الفترة الجديدة تحتاج فاتورة مفردة بمصدر ووحدة معتمدين. هذه العملية غير متاحة دون إثباتها.':'The new period requires one purchase with a supported source and base unit. This operation is not available without verification.','error');return;
+      }
+      const basis=fiscalPurchaseBasis(single,admission.unit_name);
+      if(!basis||(itemType==='product'&&!admission.unit_id)){
+        show(lang==='ar'?'وحدة الفاتورة أو مبلغها لا يطابق الوحدة المعتمدة دون تقريب.':'The invoice unit or amount cannot match the approved base unit without rounding.','error');return;
+      }
+      let treasuryId:string|null=null;
+      if(form.payment_method==='cash'){
+        if(!admission.eligible_cash_account_id){show(lang==='ar'?'خزنة نقدية معتمدة غير متاحة':'No approved cash account is available','error');return;}
+        if(fiscalFunding?.branch!==form.branch_id||fiscalFunding.selected!==admission.eligible_cash_account_id){
+          setFiscalFunding({branch:form.branch_id,id:admission.eligible_cash_account_id,name:admission.eligible_cash_account_name||t('cash'),selected:''});
+          show(lang==='ar'?'اختر خزنة الفرع المحددة قبل الحفظ':'Select the exact branch cash account before saving','info');return;
+        }
+        treasuryId=fiscalFunding.selected;
+      }
+      fiscalPayload={p_branch_id:form.branch_id,p_business_date:admission.business_date,p_supplier_id:form.supplier_id,
+        p_warehouse_id:form.warehouse_id,p_treasury_id:treasuryId,p_item_type:itemType,p_item_id:itemId,
+        p_unit_id:itemType==='product'?admission.unit_id!:null,p_quantity:basis.quantity,p_unit_cost:basis.unit_cost,p_payment_method:form.payment_method};
+      storageKey='fiscal-purchase-pending:'+user?.id+':'+form.branch_id;
+      payloadKey=JSON.stringify(fiscalPayload);
+      try{
+        const stored=sessionStorage.getItem(storageKey);
+        if(stored){pending=JSON.parse(stored) as {key:string;operationId:string;invoiceNumber:string};
+          if(!pending||pending.key!==payloadKey||!pending.operationId||!pending.invoiceNumber){
+           show(lang==='ar'?'توجد محاولة مشتريات سابقة لم تُحسم. أعد نفس بياناتها قبل إنشاء فاتورة أخرى.':'A previous purchase attempt is unresolved. Retry its exact details before creating another.','error');return;
+          }
+        }else{
+          const probe=storageKey+':probe';sessionStorage.setItem(probe,'1');sessionStorage.removeItem(probe);
+        }
+      }catch{show(lang==='ar'?'لا يمكن حفظ معرّف العملية بأمان':'Could not preserve the purchase operation safely','error');return;}
+    }
+    let invoiceNumber=pending?.invoiceNumber||'';
+    if(!invoiceNumber){
+      const { data: serialRes, error: serialError } = await api.trade.nextDocumentNumber({ p_type: 'purchase' });
+      if (serialError || !serialRes?.success) {
+        const handled = interceptDbError(serialError, 'purchase_create', 'تسجيل مشتريات', 'Create Purchase Invoice', { form, lineItems });
+        if (!handled) show(serialError?.message || (serialRes as { detail?: string } | null)?.detail || t('error'), 'error');
+        return;
+      }
+      invoiceNumber=(serialRes as {number?:string}).number||'';
+      if(!invoiceNumber&&fiscalPayload){show(lang==='ar'?'رقم الفاتورة غير متاح':'Invoice number unavailable','error');return;}
+      if(!invoiceNumber)invoiceNumber=generateInvoiceNumber('PUR');
+    }
+    if(fiscalPayload&&!pending){
+      pending={key:payloadKey,operationId:crypto.randomUUID(),invoiceNumber};
+      try{sessionStorage.setItem(storageKey,JSON.stringify(pending));}
+      catch{show(lang==='ar'?'لا يمكن حفظ معرّف العملية بأمان':'Could not preserve the purchase operation safely','error');return;}
+    }
+    const { data, error } = fiscalPayload&&pending
+     ? await api.trade.processFiscalPurchase({...fiscalPayload,p_operation_id:pending.operationId,p_invoice_number:pending.invoiceNumber})
+     : await api.trade.processPurchase({
       p_invoice_number: invoiceNumber,
       p_supplier_id: form.supplier_id,
       p_branch_id: form.branch_id || null,
@@ -444,6 +509,7 @@ export function PurchasesPage() {
     }
     const result = data as RpcResult | null;
     if (!result?.success) {
+      if(fiscalPayload&&result?.success===false&&typeof result.error==='string'&&result.error!=='FISCAL_PURCHASE_OPERATION_CONFLICT'){try{sessionStorage.removeItem(storageKey);}catch{/* retain exact retry if storage fails */}}
       const handled = interceptDbError(result?.detail || result?.error, 'purchase_create', 'تسجيل مشتريات', 'Create Purchase Invoice', { form, lineItems });
       if (!handled) {
         show(result?.detail || result?.error || t('error'), 'error');
@@ -451,11 +517,15 @@ export function PurchasesPage() {
       return;
     }
 
+    if(fiscalPayload&&!result.purchase_id){show(lang==='ar'?'لم تتأكد نتيجة الحفظ. أعد نفس المحاولة.':'The purchase result was not verified. Retry the same intent.','error');return;}
+    if(fiscalPayload){try{sessionStorage.removeItem(storageKey);}catch{/* committed operation remains replay-safe */}setFiscalFunding(null);}
     await refreshRawPrices();
     await logAudit('create', 'purchases', result.purchase_id || '', { invoice: invoiceNumber, total: totalValue });
     show(t('saveSuccess'), 'success');
     setModalOpen(false);
     reloadPurchases();
+    }catch{show(lang==='ar'?'لم تتأكد نتيجة حفظ المشتريات':'Purchase save result was not verified','error');}
+    finally{savingRef.current=false;setSaving(false);}
   };
 
   const viewPurchase = async (p: Purchase) => {
@@ -744,6 +814,9 @@ export function PurchasesPage() {
               <option value="cash">{t('cash')}</option>
               <option value="credit">{purchasePaymentLabel('credit', lang as 'ar' | 'en')}</option>
             </Select>
+            {!editingPurchase&&form.payment_method==='cash'&&fiscalFunding?.branch===form.branch_id&&<Select label={lang==='ar'?'خزنة الفرع المحددة':'Exact branch cash account'} value={fiscalFunding.selected} onChange={e=>setFiscalFunding({...fiscalFunding,selected:e.target.value})}>
+              <option value="">--</option><option value={fiscalFunding.id}>{fiscalFunding.name}</option>
+            </Select>}
           </div>
 
           <div>
@@ -828,7 +901,7 @@ export function PurchasesPage() {
             <span className="text-lg font-bold">{t('total')}: {formatCurrency(subtotal, currency, lang)}</span>
             <div className="flex gap-2">
               <Button variant="secondary" onClick={() => { setModalOpen(false); setEditingPurchase(null); }}>{t('cancel')}</Button>
-              <Button onClick={save}>{editingPurchase ? (lang === 'ar' ? 'حفظ التعديل' : 'Save changes') : t('save')}</Button>
+              <Button onClick={save} disabled={saving}>{editingPurchase ? (lang === 'ar' ? 'حفظ التعديل' : 'Save changes') : t('save')}</Button>
             </div>
           </div>
         </div>

@@ -2,14 +2,15 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 
-const { fetchPurchaseMeta, show, reloadPurchases, processPurchase } = vi.hoisted(() => ({
+const { fetchPurchaseMeta, show, reloadPurchases, processPurchase, getFiscalPurchaseAdmissionState, processFiscalPurchase, nextDocumentNumber } = vi.hoisted(() => ({
   fetchPurchaseMeta: vi.fn(),
   show: vi.fn(),
   reloadPurchases: vi.fn(),
   processPurchase: vi.fn(),
+  getFiscalPurchaseAdmissionState: vi.fn(),processFiscalPurchase:vi.fn(),nextDocumentNumber:vi.fn(),
 }));
 vi.mock('@/api', () => ({
-  trade: { processPurchase, nextDocumentNumber: async () => ({ data: { success: true, number: 'PUR-TEST' }, error: null }) },
+  trade: { processPurchase,getFiscalPurchaseAdmissionState,processFiscalPurchase,nextDocumentNumber },
 }));
 vi.mock('@/features/trade/services/purchasePageData', () => ({ fetchPurchaseMeta }));
 vi.mock('@/features/costing/services/rawCurrentPriceData', () => ({
@@ -37,7 +38,10 @@ vi.mock('@/core/guard', () => ({
 import { PurchasesPage } from '@/features/trade/pages/PurchasesPage';
 
 async function openInvoice() {
-  vi.clearAllMocks();
+  vi.clearAllMocks();sessionStorage.clear();
+  getFiscalPurchaseAdmissionState.mockResolvedValue({data:{success:true,mode:'legacy'},error:null});
+  nextDocumentNumber.mockResolvedValue({data:{success:true,number:'PUR-TEST'},error:null});
+  processFiscalPurchase.mockResolvedValue({data:{success:true,purchase_id:'fiscal-purchase'},error:null});
   processPurchase.mockResolvedValue({ data: { success: true, purchase_id: 'new-purchase' }, error: null });
   fetchPurchaseMeta.mockResolvedValue({
     suppliers: [{ id: 'vendor', branch_id: 'branch-a', name: 'Vendor' }],
@@ -101,6 +105,45 @@ describe('purchase invoice quick raw-material entry', () => {
         { raw_material_id: 'raw-b', unit_name: 'kg', quantity: 3, unit_cost: 0 },
       ],
     })));
+  });
+
+  it('refuses an inactive receipt before consuming a document number',async()=>{
+    const {search,invoice}=await openInvoice();
+    fireEvent.change(search,{target:{value:'r-100'}});fireEvent.keyDown(search,{key:'Enter'});
+    fireEvent.change(invoice.getByLabelText('quantity 1'),{target:{value:'2'}});
+    getFiscalPurchaseAdmissionState.mockResolvedValue({data:{success:true,mode:'fiscal',ready:false,error:'FISCAL_FRESH_PURCHASE_NOT_READY'},error:null});
+    fireEvent.click(invoice.getByRole('button',{name:/^save$/}));
+    await waitFor(()=>expect(show).toHaveBeenCalledWith(expect.stringContaining('الفترة الجديدة'),'error'));
+    expect(nextDocumentNumber).not.toHaveBeenCalled();expect(processPurchase).not.toHaveBeenCalled();expect(processFiscalPurchase).not.toHaveBeenCalled();
+  });
+  it('retries exact authenticated dated raw credit intent after a lost response, without a second serial',async()=>{
+    const {search,invoice}=await openInvoice();
+    fireEvent.change(search,{target:{value:'r-100'}});fireEvent.keyDown(search,{key:'Enter'});
+    fireEvent.change(invoice.getByLabelText('quantity 1'),{target:{value:'2'}});
+    fireEvent.change(invoice.getByLabelText('paymentMethod'),{target:{value:'credit'}});
+    getFiscalPurchaseAdmissionState.mockResolvedValue({data:{success:true,mode:'fiscal',ready:true,business_date:'2027-01-01',item_type:'raw_material',item_id:'raw-a',unit_name:'kg',unit_id:null},error:null});
+    processFiscalPurchase.mockResolvedValueOnce({data:null,error:{message:'failed network response'}}).mockResolvedValueOnce({data:{success:true,purchase_id:'fiscal-purchase',replay:true},error:null});
+    fireEvent.click(invoice.getByRole('button',{name:/^save$/}));
+    await waitFor(()=>expect(processFiscalPurchase).toHaveBeenCalledTimes(1));
+    await waitFor(()=>expect(invoice.getByRole('button',{name:/^save$/})).toBeEnabled());
+    fireEvent.click(invoice.getByRole('button',{name:/^save$/}));
+    await waitFor(()=>expect(processFiscalPurchase).toHaveBeenCalledTimes(2));
+    expect(processFiscalPurchase.mock.calls[0][0]).toEqual(processFiscalPurchase.mock.calls[1][0]);
+    expect(processFiscalPurchase.mock.calls[0][0]).toMatchObject({p_operation_id:expect.any(String),p_invoice_number:'PUR-TEST',p_business_date:'2027-01-01',p_branch_id:'branch-a',p_item_type:'raw_material',p_item_id:'raw-a',p_unit_id:null,p_treasury_id:null,p_quantity:2,p_unit_cost:12,p_payment_method:'credit'});
+    expect(nextDocumentNumber).toHaveBeenCalledTimes(1);expect(processPurchase).not.toHaveBeenCalled();
+  });
+  it('requires an explicit branch cash account before allocating or posting the receipt purchase',async()=>{
+    const {search,invoice}=await openInvoice();
+    fireEvent.change(search,{target:{value:'r-100'}});fireEvent.keyDown(search,{key:'Enter'});
+    fireEvent.change(invoice.getByLabelText('quantity 1'),{target:{value:'2'}});
+    getFiscalPurchaseAdmissionState.mockResolvedValue({data:{success:true,mode:'fiscal',ready:true,business_date:'2027-01-01',item_type:'raw_material',item_id:'raw-a',unit_name:'kg',unit_id:null,eligible_cash_account_id:'cash-a',eligible_cash_account_name:'Cash A'},error:null});
+    fireEvent.click(invoice.getByRole('button',{name:/^save$/}));
+    const account=await invoice.findByLabelText('خزنة الفرع المحددة');
+    expect(nextDocumentNumber).not.toHaveBeenCalled();
+    fireEvent.change(account,{target:{value:'cash-a'}});
+    fireEvent.click(invoice.getByRole('button',{name:/^save$/}));
+    await waitFor(()=>expect(processFiscalPurchase).toHaveBeenCalledWith(expect.objectContaining({p_treasury_id:'cash-a',p_payment_method:'cash'})));
+    expect(nextDocumentNumber).toHaveBeenCalledTimes(1);expect(processPurchase).not.toHaveBeenCalled();
   });
 
   it('starts quantity entry and uses arrows only between selected raw rows', async () => {
