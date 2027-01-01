@@ -135,5 +135,69 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
   await db.query('SAVEPOINT immutable_late_archive');try{
    await expect(db.query("UPDATE private.fiscal_late_observed_close SET original_row='{}' WHERE archive_id=$1 AND source_id=$2",[archive.archive_reference,first])).rejects.toThrow();
   }finally{await db.query('ROLLBACK TO SAVEPOINT immutable_late_archive');await db.query('RELEASE SAVEPOINT immutable_late_archive');}
+  // Rollback-only structural receipt history. No owner seal is called.
+  expect((await db.query('SELECT private.fiscal_late_receipt_ready($1) late,private.fiscal_multi_period_model_ready($1) multi',[org])).rows[0]).toEqual({late:false,multi:false});
+  await db.query("INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start,evidence_revision) VALUES($1,$2,$3,0) ON CONFLICT(branch_id) DO NOTHING",[ids.branchA,org,start]);
+  const lateDecision=(await db.query('SELECT id,choices FROM private.fiscal_late_coordinate_proposal WHERE review_id=$1',[missingCoordinate.review_reference])).rows[0];
+  const lateId=randomUUID(),lateThrough='2020-12-30',lateNext='2020-12-31';
+  const lateBounds={[ids.branchA]:{confirmed_new_start:lateNext,late_archive_id:missingArchive.archive_reference,late_archive_digest:missingArchive.source_digest,terminal_status:'missing',terminal_source_id:null,terminal_source_digest:null}};
+  const lateInsert="INSERT INTO private.fiscal_prospective_receipt(id,organization_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings,receipt_class,period_start,receipt_scope,late_archive_id,late_coordinate_review_id,late_coordinate_proposal_id,late_archive_digest,late_manifest_digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'{}','late_observed_incomplete',$9,$10,$11,$12,$13,$14,$15)";
+  const lateInsertArgs=[lateId,org,randomUUID(),ids.users.owner,lateThrough,{[ids.branchA]:0},lateBounds,lateDecision.choices,start,[ids.branchA],missingArchive.archive_reference,missingCoordinate.review_reference,lateDecision.id,missingArchive.source_digest,missingCoordinate.manifest_digest];
+  async function refused(sql:string,args:unknown[],error:string){
+   await db.query('SAVEPOINT period_history_refused');
+   try{await expect(db.query(sql,args)).rejects.toThrow(error);}
+   finally{await db.query('ROLLBACK TO SAVEPOINT period_history_refused');await db.query('RELEASE SAVEPOINT period_history_refused');}
+  }
+  await refused(lateInsert,lateInsertArgs,'FISCAL_LATE_RECEIPT_NOT_READY');
+  await db.query("CREATE OR REPLACE FUNCTION private.fiscal_late_receipt_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $SELECT true$");
+  await db.query(lateInsert,lateInsertArgs);
+  expect((await db.query('SELECT id,receipt_class,capture_id,period_start::text,through_date::text,reporting_openings FROM private.fiscal_prospective_receipt WHERE id=$1',[lateId])).rows[0]).toEqual({id:lateId,receipt_class:'late_observed_incomplete',capture_id:null,period_start:start,through_date:lateThrough,reporting_openings:{}});
+  const treasuryPeriod='SELECT public.get_fiscal_period_treasury_report($1,$2,$3) r',dayReport='SELECT public.get_day_closing_report($1,$2) r';
+  const oldLate=(await runAs(db,ids.users.owner,treasuryPeriod,[ids.branchA,start,lateThrough])).rows[0]?.r;
+  expect(oldLate,JSON.stringify(oldLate)).toMatchObject({success:true,receipt_class:'late_observed_incomplete',through_date:lateThrough,selected_period_end:lateThrough,selected_period_start:start,
+   period_side:'old',historically_certified:false,physical_balance_verified:false,reporting_ending:null,rows:[
+    {kind:'close',daily_close_id:first,business_date:start,cash:0,card:null,bank:null,source_status:'recorded_consistent',fiscal_source:'immutable_late_archive_original'},
+    {kind:'missing_close',daily_close_id:null,business_date:lateThrough,cash:null,card:null,bank:null,source_status:'missing',fiscal_source:'immutable_late_archive_original'}]});
+  expect((await runAs(db,ids.users.owner,dayReport,[ids.branchA,start])).rows[0]?.r).toMatchObject({success:true,snapshot:true,fiscal_source:'immutable_late_archive_original',cash_after_outflows:0,historically_certified:false});
+  expect((await runAs(db,ids.users.owner,dayReport,[ids.branchA,lateThrough])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_LATE_OLD_DAY_MISSING'});
+  expect((await runAs(db,ids.users.owner,treasuryPeriod,[ids.branchA,lateNext,lateNext])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_LATE_NEW_OPENING_UNVERIFIED'});
+  await db.query('SAVEPOINT mutate_current_close_not_archive');try{
+   await db.query("UPDATE public.daily_closes SET report_snapshot=jsonb_set(report_snapshot,'{cash_after_outflows}','9999') WHERE id=$1",[first]);
+   expect((await runAs(db,ids.users.owner,dayReport,[ids.branchA,start])).rows[0]?.r).toMatchObject({success:true,fiscal_source:'immutable_late_archive_original',cash_after_outflows:0});
+  }finally{await db.query('ROLLBACK TO SAVEPOINT mutate_current_close_not_archive');await db.query('RELEASE SAVEPOINT mutate_current_close_not_archive');}
+  await refused('SELECT private.fiscal_assert_open_date($1,$2,$3)',[org,ids.branchA,lateThrough],'FISCAL_PROSPECTIVE_PERIOD_FROZEN');
+  await db.query('SELECT private.fiscal_assert_open_date($1,$2,$3)',[org,ids.branchA,lateNext]);
+  // A following explicit period is separate from the late archive and
+  // requires the exact predecessor and date adjacency. No receipt is replaced.
+  const secondEnd='2021-01-31',secondNext='2021-02-01',secondId=randomUUID(),secondCapture=randomUUID();
+  const secondClose=await saved(secondEnd,'2021-02-01T01:01:00+02:00','2021-01-31T07:00:00+02:00','2021-02-01T01:00:00+02:00');
+  const secondDigest=(await db.query('SELECT md5(to_jsonb(c)::text) d FROM public.daily_closes c WHERE id=$1',[secondClose])).rows[0].d;
+  await db.query("INSERT INTO private.fiscal_prospective_capture(id,organization_id,request_id,owner_id,through_date,branch_revisions,boundaries,captured_at) VALUES($1,$2,$3,$4,$5,$6,$7,'2021-01-31T00:00:00Z')",[secondCapture,org,randomUUID(),ids.users.owner,secondEnd,{[ids.branchA]:0},{[ids.branchA]:{cutoff_at:'2021-02-01T01:00:00+02:00'}}]);
+  const secondBounds={[ids.branchA]:{daily_close_id:secondClose,digest:secondDigest,window_end:'2021-02-01T01:00:00+02:00',confirmed_new_start:secondNext}};
+  const secondInsert="INSERT INTO private.fiscal_prospective_receipt(id,organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings,period_start,receipt_scope,previous_receipt_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'{}','{}',$9,$10,$11)";
+  const secondArgs=[secondId,org,secondCapture,randomUUID(),ids.users.owner,secondEnd,{[ids.branchA]:0},secondBounds,lateNext,[ids.branchA],lateId];
+  await refused(secondInsert,secondArgs,'FISCAL_MULTI_PERIOD_MODEL_NOT_READY');
+  await db.query("CREATE OR REPLACE FUNCTION private.fiscal_multi_period_model_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $SELECT true$");
+  const gapArgs=[...secondArgs];gapArgs[8]='2021-01-01';await refused(secondInsert,gapArgs,'FISCAL_PERIOD_PREDECESSOR_OR_GAP');
+  await db.query(secondInsert,secondArgs);
+  expect((await db.query('SELECT id,receipt_class,period_start::text,through_date::text,previous_receipt_id FROM private.fiscal_prospective_receipt WHERE organization_id=$1 ORDER BY through_date',[org])).rows).toEqual([
+   {id:lateId,receipt_class:'late_observed_incomplete',period_start:start,through_date:lateThrough,previous_receipt_id:null},
+   {id:secondId,receipt_class:'pre_cutoff_prospective',period_start:lateNext,through_date:secondEnd,previous_receipt_id:lateId}]);
+  expect((await db.query('SELECT id FROM private.fiscal_period_current_receipt($1)',[org])).rows[0].id).toBe(secondId);
+  expect((await db.query('SELECT id FROM private.fiscal_receipt_for_branch_date($1,$2)',[ids.branchA,start])).rows[0].id).toBe(lateId);
+  expect((await db.query('SELECT id FROM private.fiscal_receipt_for_branch_date($1,$2)',[ids.branchA,secondEnd])).rows[0].id).toBe(secondId);
+  expect((await db.query('SELECT id FROM private.fiscal_receipt_for_branch_date($1,$2)',[ids.branchA,secondNext])).rows[0].id).toBe(secondId);
+  expect((await db.query('SELECT id FROM private.fiscal_receipt_for_branch_date($1,$2)',[ids.branchA,'2020-12-28'])).rows[0].id).toBeNull();
+  const priorPeriod=(await runAs(db,ids.users.owner,treasuryPeriod,[ids.branchA,start,lateThrough])).rows[0]?.r;
+  expect(priorPeriod,JSON.stringify(priorPeriod)).toMatchObject({success:true,through_date:secondEnd,selected_period_end:lateThrough,receipt_class:'late_observed_incomplete',period_side:'old',
+   rows:[{kind:'close',cash:0},{kind:'missing_close',cash:null}]});
+  expect((await runAs(db,ids.users.owner,treasuryPeriod,[ids.branchA,lateThrough,lateNext])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_PERIOD_CROSS_CUTOFF'});
+  expect((await runAs(db,ids.users.owner,dayReport,[ids.branchA,start])).rows[0]?.r).toMatchObject({success:true,fiscal_source:'immutable_late_archive_original',cash_after_outflows:0});
+  expect((await runAs(db,ids.users.owner,dayReport,[ids.branchA,secondEnd])).rows[0]?.r).toMatchObject({success:true,fiscal_source:'immutable_receipt_pin',cash_after_outflows:0});
+  expect((await runAs(db,ids.users.cashier_b,treasuryPeriod,[ids.branchA,start,lateThrough])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_TREASURY_ACCESS_REQUIRED'});
+  await refused('SELECT private.fiscal_assert_open_date($1,$2,$3)',[org,ids.branchA,lateThrough],'FISCAL_PROSPECTIVE_PERIOD_FROZEN');
+  await refused('SELECT private.fiscal_assert_open_date($1,$2,$3)',[org,ids.branchA,secondEnd],'FISCAL_PROSPECTIVE_PERIOD_FROZEN');
+  await db.query('SELECT private.fiscal_assert_open_date($1,$2,$3)',[org,ids.branchA,secondNext]);
+  await refused("UPDATE private.fiscal_prospective_receipt SET choices='{}' WHERE id=$1",[lateId],'FISCAL');
  });
 });

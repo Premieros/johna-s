@@ -167,11 +167,11 @@ export function TreasuryPage() {
 
   useEffect(() => { setModal(null); setOutcomeUnconfirmed(false); setShowReconciliationDetails(false); setShowPostedMovements(false); }, [scopeKey]);
 
-  const openDayCloseDetail = async (row: Pick<TreasuryDayCloseRow,'kind'|'daily_close_id'|'business_date'|'cash_after_outflows'|'card'>) => {
+  const openDayCloseDetail = async (row: Pick<TreasuryDayCloseRow,'kind'|'daily_close_id'|'business_date'|'cash_after_outflows'|'card'> & {fiscal_source?:string}) => {
     if (!effectiveBranchFilter || row.kind !== 'close' || !row.daily_close_id) return;
     const isCurrent = capture('day-detail');
     try {
-      const report = await fetchDayClosingReportServer(effectiveBranchFilter, row.business_date, row.daily_close_id);
+      const report = await fetchDayClosingReportServer(effectiveBranchFilter, row.business_date, row.fiscal_source==='immutable_late_archive_original'?undefined:row.daily_close_id);
       if (!isCurrent()) return;
       if (!report.snapshot || report.dailyCloseStatus !== 'closed' || report.branchId !== effectiveBranchFilter || report.businessDate !== row.business_date) {
         throw new Error(isAr ? 'لا يتوفر تقرير الإغلاق النهائي لهذا اليوم.' : 'The final closing report is unavailable for this day.');
@@ -484,7 +484,7 @@ export function TreasuryPage() {
           {periodBoundary && effectiveBranchFilter ? <FiscalTreasuryPeriodReview key={JSON.stringify([scopeKey,periodBoundary.through,periodBoundary.nextStart])}
             branch={effectiveBranchFilter} through={periodBoundary.through} nextStart={periodBoundary.nextStart} ar={isAr}
             owner={user?.role==='owner'&&user.is_active===true&&can('history.unlimited')&&can('accounts.view')&&can('reports.financial')&&can('accounting.reconciliation.manage')&&can('accounting.treasury.transfer')}
-            onOpenRecord={row=>void openDayCloseDetail({kind:row.kind,daily_close_id:row.daily_close_id,business_date:row.business_date,cash_after_outflows:row.cash,card:row.card})}/> : <>
+            onOpenRecord={row=>{if(row.kind==='close')void openDayCloseDetail({kind:row.kind,daily_close_id:row.daily_close_id,business_date:row.business_date,cash_after_outflows:row.cash,card:row.card,fiscal_source:row.fiscal_source});}}/> : <>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-ui-muted">{isAr?'صافي الإقفالات والتحويلات النقدية المسجلة؛ الفيزا والبنك منفصلان.':'Recorded net closings and cash transfers; card and bank are separate.'}</p>
             <Button size="sm" variant="outline" aria-expanded={showPostedMovements} onClick={()=>setShowPostedMovements(value=>!value)}>{showPostedMovements?(isAr?'العودة إلى كشف الإقفالات':'Back to closing statement'):(isAr?'عرض الحركات المسجلة':'Show posted movements')}</Button>

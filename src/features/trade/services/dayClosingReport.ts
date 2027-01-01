@@ -58,6 +58,7 @@ export interface DayClosingReport {
     expenses: number; cashPurchases: number;
   }>;
   /** Present only for an exact frozen fiscal snapshot, never live enrichment. */
+  archivedLateOriginal?:boolean;
   frozenDetailEvidence?: { products: boolean; rawMaterials: boolean };
   productsSold: ShiftClosingSummary['productsSold'];
   rawMaterials: Array<{
@@ -134,7 +135,8 @@ export async function fetchDayClosingReportServer(branchId: string, businessDate
   const raw = data as Record<string, unknown> | null;
   if (!raw?.success) throw new Error(String(raw?.detail || raw?.error || 'Could not load day closing report'));
 
-  const frozen=raw.fiscal_period_side==='old'&&raw.fiscal_source==='immutable_receipt_pin'&&raw.snapshot===true;
+  const lateOriginal=raw.fiscal_period_side==='old'&&raw.fiscal_source==='immutable_late_archive_original'&&raw.snapshot===true;
+  const frozen=raw.fiscal_period_side==='old'&&(raw.fiscal_source==='immutable_receipt_pin'||lateOriginal)&&raw.snapshot===true;
   // Do not manufacture the numeric summary of a partial historical pin.
   if(frozen&&['gross_sales','discounts','taxes','returns','net_sales','expenses','cash_purchases','net_after_expenses',
     'net_after_expenses_and_cash_purchases','cash_sales','cash_expenses','cash_after_outflows','invoice_count','shift_count'].some(key=>recordedNumber(raw[key])===null))
@@ -176,6 +178,7 @@ export async function fetchDayClosingReportServer(branchId: string, businessDate
   const recordedPaymentMethods=recordedPaymentRows(raw.payment_methods);
   return {
     productsSold,
+    ...(lateOriginal?{archivedLateOriginal:true}:{}),
     ...(frozen?{frozenDetailEvidence:{products:frozenProducts!==null,rawMaterials:frozenRaw!==null}}:{}),
     branchId: s(raw.branch_id),
     branchName: s(raw.branch_name),
@@ -276,7 +279,8 @@ table{width:100%;border-collapse:collapse;margin:6px 0 16px}th,td{border:1px sol
 <div class="meta"><div>${isAr ? 'تاريخ العمل' : 'Business date'}: <b>${escapeHtml(report.businessDate)}</b></div><div>${report.snapshot ? (isAr ? 'نسخة إغلاق ثابتة' : 'Immutable closing snapshot') : (isAr ? 'معاينة مباشرة' : 'Live preview')}</div></div>
 <div class="meta"><div><b>${isAr ? 'بداية اليوم:' : 'Day start:'}</b> ${report.windowStart ? formatDateTime(report.windowStart, lang) : '-'}</div><div><b>${isAr ? 'نهاية اليوم:' : 'Day end:'}</b> ${report.windowEnd ? formatDateTime(report.windowEnd, lang) : '-'}</div></div>
 <div class="meta"><div>${isAr ? 'طريقة تحديد اليوم:' : 'Boundary mode:'} <b>${report.businessDayMode === 'shift_span' ? (isAr ? 'أول شفت ← آخر شفت' : 'First shift → last shift') : (isAr ? 'وقت ثابت' : 'Fixed time')}</b></div></div>
-${report.historicalReconciled ? `<div style="margin-top:10px;padding:10px;border:1px solid #f59e0b;border-radius:8px;background:#fffbeb">
+ ${report.archivedLateOriginal?`<p style="border:1px solid #d1d5db;padding:8px">${isAr?'أرشيف القفلة الأصلية المحفوظة؛ رصد لاحق غير مثبت تاريخيًا. لم تُعد حساب الأرقام.':'Original saved close, observed later and not historically certified. Figures were not recomputed.'}</p>`:''}
+${report.historicalReconciled && !report.archivedLateOriginal ? `<div style="margin-top:10px;padding:10px;border:1px solid #f59e0b;border-radius:8px;background:#fffbeb">
 <b>${isAr ? 'تمت مصالحة هذا الإغلاق التاريخي مع حركة الخزنة الفعلية.' : 'This historical close was reconciled to actual treasury movements.'}</b>
 <div>${isAr ? 'مصروفات الكاش المحفوظة سابقًا' : 'Stored cash expenses'}: ${money(report.snapshotCashExpenses)} → <b>${money(report.cashExpenses)}</b></div>
 <div>${isAr ? 'الكاش بعد الخارج المحفوظ سابقًا' : 'Stored cash after outflows'}: ${money(report.snapshotCashAfterOutflows)} → <b>${money(report.cashAfterOutflows)}</b></div>

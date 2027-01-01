@@ -5,7 +5,7 @@ const origin=process.env.VITE_SUPABASE_URL||'https://azzdesuowpdcoflmyezn.supaba
 const actor='00000000-0000-0000-0000-000000000091',branch='00000000-0000-0000-0000-000000000092',org='00000000-0000-0000-0000-000000000093',rawId='00000000-0000-0000-0000-000000000094',warehouseId='00000000-0000-0000-0000-000000000095';
 const base64=(x:unknown)=>Buffer.from(JSON.stringify(x)).toString('base64url');
 test('owner prospective cutoff review mobile WebKit scroll layout never confirms a close',async({page})=>{
- test.setTimeout(60000);
+ test.setTimeout(90000);
  const profile={id:actor,email:'owner@example.test',full_name:'QA Owner',role:'owner',is_active:true,branch_id:branch,username:'qa-owner',created_at:'2026-12-01T00:00:00Z'};
  const jwt=[base64({alg:'none',typ:'JWT'}),base64({aud:'authenticated',role:'authenticated',sub:actor,exp:Math.floor(Date.now()/1000)+3600}),'qa-only-signature'].join('.');
  const session={access_token:jwt,refresh_token:'qa-only-refresh',expires_in:3600,expires_at:Math.floor(Date.now()/1000)+3600,token_type:'bearer',
@@ -13,7 +13,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const branchRow={id:branch,name:'QA owner branch',name_en:'QA owner branch',organization_id:org,is_active:true};
  const config={branch_id:branch,business_day_mode:'fixed_time',business_day_start:'08:00:00',business_day_end:'03:00:00',auto_close_shift_at_day_end:false,currency:'EGP'};
  const consulted:unknown[]=[],planReads:unknown[]=[],periodReads:unknown[]=[],mutations:string[]=[],sourcePlanReads:Array<{p_request_id:string;p_branch_id:string;p_through_date:string;p_limit:number}>=[];
- const obligationReads:unknown[]=[],archiveReads:unknown[]=[],savedSalesReads:unknown[]=[];let receiptMode=false,lateMode=false;const lateArchiveRequests:unknown[]=[],lateBasisRequests:unknown[]=[],lateProposalRequests:unknown[]=[];const frozenEnrichment:string[]=[];const coordinateCaptures:unknown[]=[],coordinateProposals:unknown[]=[];const cashKey='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',bankKey='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+ const obligationReads:unknown[]=[],archiveReads:unknown[]=[],savedSalesReads:unknown[]=[];let receiptMode=false,lateMode=false,lateReceiptMode=false;const lateDateReports:unknown[]=[];const lateArchiveRequests:unknown[]=[],lateBasisRequests:unknown[]=[],lateProposalRequests:unknown[]=[];const frozenEnrichment:string[]=[];const coordinateCaptures:unknown[]=[],coordinateProposals:unknown[]=[];const cashKey='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',bankKey='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
  await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
  await page.addInitScript(()=>{
   const w=window as unknown as {__frozenPrinted?:string;open:typeof window.open};
@@ -78,6 +78,15 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   }
   if(path.endsWith('/rpc/get_accessible_treasury_accounts'))return route.fulfill({json:[]});
   if(receiptMode&&(path.endsWith('/sale_items')||path.endsWith('/rpc/get_raw_consumption_cost_breakdown')))frozenEnrichment.push(path);
+  if(lateReceiptMode&&path.endsWith('/rpc/get_day_closing_report')){
+   const p=route.request().postDataJSON();lateDateReports.push(p);
+   return route.fulfill({json:{success:true,branch_id:branch,branch_name:'QA owner branch',business_date:p.p_day,daily_close_status:'closed',snapshot:true,
+    fiscal_period_side:'old',fiscal_source:'immutable_late_archive_original',historically_certified:false,window_start:p.p_day+'T08:00:00Z',window_end:'2026-12-31T01:00:00Z',
+    gross_sales:155,discounts:0,taxes:0,returns:0,net_sales:155,expenses:3,cash_purchases:2,net_after_expenses:152,
+    net_after_expenses_and_cash_purchases:150,cash_sales:105,cash_expenses:3,cash_after_outflows:100,invoice_count:2,shift_count:2,
+    payment_methods:[{method:'cash',invoice_count:1,sales_total:105},{method:'card',invoice_count:1,sales_total:50}],
+    sales_details:[{sale_id:'qa-late-original-sale',status:'completed'}]}});
+  }
   if(path.endsWith('/rpc/get_branch_treasury_final_close_report'))return route.fulfill({json:{
    success:true,branch_id:branch,branch_name:'QA owner branch',business_date:'2026-12-31',daily_close_status:'closed',snapshot:true,
    fiscal_period_side:'old',fiscal_source:'immutable_receipt_pin',window_start:'2026-12-31T08:00:00Z',window_end:'2027-01-01T01:00:00Z',
@@ -107,13 +116,13 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
    return route.fulfill({json:{success:true,receipt_exists:true,branch_id:branch,through_date:'2026-12-31',next_start:'2027-01-01',period_side:'old',as_of:p.p_as_of,coverage_bound:true,complete:false,accounts:{ar:{candidate_records:9,candidate_records_without_selected_proof:8,selected_documents:1,known_selected_documents:1,known_selected_old_due:15,verified_new_documents:null,known_selected_new_movement:null,known_selected_new_due:null,full_ending_due:null,whole_scope_certified:false}}}});
   }
   if(path.endsWith('/rpc/get_fiscal_period_treasury_report')){
-   const p=route.request().postDataJSON();periodReads.push(p);const older=p.p_to==='2026-12-31';
+   const p=route.request().postDataJSON();periodReads.push(p);if(lateReceiptMode)return route.fulfill({json:{success:true,branch_id:branch,through_date:'2027-01-31',next_start:'2027-02-01',selected_period_start:'2026-01-01',selected_period_end:'2026-12-31',receipt_class:'late_observed_incomplete',period_side:'old',period_start:p.p_from,period_end:p.p_to,rows:[{kind:'close',daily_close_id:'qa-original-late',business_date:'2026-12-30',cash:100,card:50,bank:null,source_status:'recorded_consistent',fiscal_source:'immutable_late_archive_original'},{kind:'missing_close',daily_close_id:null,business_date:'2026-12-31',cash:null,card:null,bank:null,source_status:'missing',fiscal_source:'immutable_late_archive_original'}],reporting_ending:null,physical_balance_verified:false,historically_certified:false}});const older=p.p_to==='2026-12-31';
    return route.fulfill({json:{success:true,branch_id:branch,through_date:'2026-12-31',next_start:'2027-01-01',period_side:older?'old':'new',period_start:p.p_from,period_end:p.p_to,
     rows:[{kind:'close',daily_close_id:older?'qa-old':'qa-new',business_date:p.p_to,cash:older?10000:25,card:older?20000:4,bank:older?null:0}],
     reporting_ending:older?null:{cash:125,card:4,bank:60},physical_balance_verified:false,historically_certified:false}});
   }
   if(path.endsWith('/rpc/get_branch_treasury_final_closes')){
-   if(receiptMode)return route.fulfill({json:{success:false,error:'FISCAL_PERIOD_EXPLICIT_RANGE_REQUIRED',branch_id:branch,through_date:'2026-12-31',next_start:'2027-01-01'}});
+   if(receiptMode)return route.fulfill({json:{success:false,error:'FISCAL_PERIOD_EXPLICIT_RANGE_REQUIRED',branch_id:branch,through_date:lateReceiptMode?'2027-01-31':'2026-12-31',next_start:lateReceiptMode?'2027-02-01':'2027-01-01'}});
    consulted.push(route.request().postDataJSON());return route.fulfill({json:{success:true,branch_id:branch,rows:[
     {kind:'close',daily_close_id:'qa-only-close',business_date:'2026-12-31',cash_after_outflows:100.55,card:70.12}
    ]}});
@@ -259,6 +268,26 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await page.evaluate(()=>{window.location.hash='/reports?type=sales_by_station&from=2026-12-31&to=2026-12-31';});
  await page.getByTestId('run-report-button').click();
  await expect(page.getByText(/Mixed periods and unsaved detail cannot be reconstructed/)).toBeVisible();
+ expect(frozenEnrichment).toEqual([]);
+ expect(mutations).toEqual([]);
+ // A late older period under a newer boundary uses the original archived
+ // day by date, never a current row or recomputed product/raw detail.
+ lateReceiptMode=true;
+ await page.evaluate(()=>{window.location.hash='/treasury';});
+ const archivedPeriod=page.getByTestId('fiscal-treasury-period-review');
+ await expect(archivedPeriod).toBeVisible();
+ await expect(archivedPeriod.getByLabel('From')).toHaveValue('2027-01-31');
+ await archivedPeriod.getByLabel('From').fill('2026-12-30');
+ await archivedPeriod.getByLabel('To').fill('2026-12-31');
+ await archivedPeriod.getByRole('button',{name:'Read period statement'}).click();
+ await expect(archivedPeriod).toContainText('Recorded period');
+ await expect(archivedPeriod).toContainText('2026-01-01 – 2026-12-31');
+ await expect(archivedPeriod).toContainText('No saved close');
+ await expect(archivedPeriod.getByRole('button',{name:'Report',exact:true})).toHaveCount(1);
+ await archivedPeriod.getByRole('button',{name:'Report',exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>(window as unknown as {__frozenPrinted?:string}).__frozenPrinted??'')).toContain('Original saved close, observed later and not historically certified');
+ await expect.poll(()=>page.evaluate(()=>(window as unknown as {__frozenPrinted?:string}).__frozenPrinted??'')).toContain('Product detail is not recorded in the original close');
+ expect(lateDateReports).toEqual([{p_branch_id:branch,p_day:'2026-12-30'}]);
  expect(frozenEnrichment).toEqual([]);
  expect(mutations).toEqual([]);
 });
