@@ -16,7 +16,7 @@ import { DesignSurface, DesignPageHeader, DesignPanel } from '@/components/desig
 import { Card } from '@/components/PageHeader';
 import { Button } from '@/components/Button';
 import { Input, Select } from '@/components/Input';
-import { formatCurrency, todayISO, formatDate } from '@/lib/format';
+import { formatCurrency, formatFinancialCurrency, todayISO, formatDate } from '@/lib/format';
 import { exportToExcelAdvanced } from '@/lib/excel';
 import { useBranchFilter } from '@/lib/useBranchFilter';
 import { useSettings } from '@/context/SettingsContext';
@@ -658,7 +658,7 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
           <p role="status">{isAr?'الأرقام أدناه تخص المستندات التي أمكن إثباتها فقط، وليست إجمالي المديونية. لم تُفترض أصفار ولم تُجمع الفترتان.':'Amounts below cover only proved documents, not the full outstanding balance. No zero is inferred and periods are not combined.'}</p>
           <table className="w-full text-sm"><thead><tr><th>{isAr?'النوع':'Side'}</th><th>{isAr?'مستندات مرشحة':'Candidate records'}</th><th>{isAr?'غير مغطاة':'Not covered'}</th><th>{isAr?'مستحق سابق مثبت جزئيًا':'Known selected old due'}</th><th>{isAr?'مستحق جديد مثبت جزئيًا':'Known selected new due'}</th><th>{isAr?'الإجمالي الكامل':'Full outstanding'}</th></tr></thead>
             <tbody>{(['ar','ap'] as const).map(side=>{const a=fiscalReview.accounts?.[side];if(!a)return null;
-              const amount=(n:number|null)=>n===null?'—':formatCurrency(n,currency,lang);
+              const amount=(n:number|null)=>n===null?'—':formatFinancialCurrency(n,currency,lang);
               return <tr key={side}><td>{side==='ar'?(isAr?'العملاء':'Customers'):(isAr?'الموردون':'Suppliers')}</td>
                 <td>{a.candidate_records??'—'}</td><td>{a.candidate_records_without_selected_proof??'—'}</td><td>{amount(a.known_selected_old_due)}</td>
                 <td>{amount(a.known_selected_new_due)}</td><td>{isAr?'لم يكتمل التحقق':'Not fully verified'}</td></tr>;
