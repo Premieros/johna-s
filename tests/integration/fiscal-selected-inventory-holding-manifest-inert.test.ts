@@ -217,6 +217,10 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   await a.query('BEGIN');
   expect(await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_opening($1,$2,$3,$4) r',[ids.branchB,day,null,{}])).toEqual({success:false,error:'FISCAL_OWNER_REQUIRED'});
   await a.query('ROLLBACK');
+  await a.query('BEGIN');
+  await a.query('UPDATE public.branches SET is_active=false WHERE id=$1',[ids.branchA]);
+  expect(await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_opening($1,$2,$3,$4) r',[ids.branchA,day,review.source_digest,choices])).toEqual({success:false,error:'FISCAL_OWNER_REQUIRED'});
+  await a.query('ROLLBACK');
   expect((await observer.query("SELECT has_function_privilege('anon','public.preview_fiscal_owner_opening(uuid,date,text,jsonb)','EXECUTE') AS anon,has_function_privilege('authenticated','public.preview_fiscal_owner_opening(uuid,date,text,jsonb)','EXECUTE') AS authenticated")).rows[0]).toEqual({anon:false,authenticated:true});
   expect(await state()).toEqual(originals);expect(await qty()).toBe(9);expect(await rev()).toBe(4);expect(await receipts()).toBe(0);
   expect((await observer.query('SELECT count(*)::int n FROM private.fiscal_prospective_opening_evidence WHERE capture_id=$1',[cap])).rows[0].n).toBe(0);
