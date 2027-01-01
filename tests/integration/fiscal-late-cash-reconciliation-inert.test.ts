@@ -45,7 +45,7 @@ describe.skipIf(!local)('existing native treasury and drawer reconciliation with
   // The legacy process_expense RPC is intentionally not executable by users.
   expect((await q("SELECT has_function_privilege('authenticated','public.process_expense(uuid,text,text,numeric,numeric,text,uuid,date,text)','EXECUTE') allowed"))[0].allowed).toBe(false);
   src.nativeExpense=await native('SELECT public.post_shift_expense($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) r',[randomUUID(),ids.branchA,ids.shiftA,'ops','QA active shift',4,'cash',expenseGl,cashA,today,'QA']);
-  const directAt=(await q("SELECT transaction_timestamp() event_instant"))[0].event_instant as Date;
+  const directAt=(await q("SELECT clock_timestamp() event_instant"))[0].event_instant as Date;
   src.directExpense=await row("INSERT INTO public.expenses(category,description,amount,tax_amount,branch_id,payment_method,expense_date,created_at,account_id) VALUES('ops','QA legacy',8,2,$1,'cash',$2,$3,$4) RETURNING id",[ids.branchA,today,directAt,expenseGl]);
   await journal(ids.branchA,today,'expense',src.directExpense,null,directAt,[[expenseGl,8,0],[await map('vat_receivable'),2,0],[ids.coaCashA,0,10]]);
   // Actual known legacy source shape and calendar label, synthetic existing
@@ -83,6 +83,8 @@ describe.skipIf(!local)('existing native treasury and drawer reconciliation with
   const drawerBefore=await q("SELECT id,md5(to_jsonb(d)::text) digest FROM public.shift_operations d WHERE shift_id=$1 ORDER BY id",[sh]);
   await q("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
   const obs=(await q("SELECT private.fiscal_prepare_late_existing_event_observation($1,$2,$3,$4) r",[ids.branchA,a.archive_reference,a.source_digest,randomUUID()]))[0].r;expect(obs,JSON.stringify(obs)).toMatchObject({success:true,ready:false});
+  const directSource=(await q("SELECT recognition_status,effective_date::text effective_date FROM private.fiscal_late_existing_event WHERE observation_id=$1 AND source_kind='expense' AND source_id=$2",[obs.observation_reference,src.directExpense]))[0];
+  expect(directSource,JSON.stringify(directSource)).toMatchObject({recognition_status:'recognized_lifecycle',effective_date:today});
   const call='SELECT private.fiscal_prepare_late_cash_reconciliation($1,$2,$3) r',args=[ids.branchA,obs.observation_reference,randomUUID()];
   const result=(await q(call,args))[0].r;expect(result,JSON.stringify(result)).toMatchObject({success:true,recorded_movements_only:true,full_balance:false,card_settlement_certified:false,source_financial_complete:false,ready:false});
   const pins=await q("SELECT family,source_key,status,reason,payload FROM private.fiscal_late_cash_reconciliation_pin WHERE reconciliation_id=$1",[result.reconciliation_reference]);
