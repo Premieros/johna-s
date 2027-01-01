@@ -208,3 +208,38 @@ test('receipt-era raw multi-count form admits exact two measured entries before 
  expect(writes[0]).toMatchObject({p_action:'create',p_business_date:'2027-01-01',p_branch_id:BRANCH_ID,p_warehouse_id:WAREHOUSE_ID,p_count_type:'cycle',p_items:[{raw_material_id:MATERIAL_ID,product_id:null,counted_quantity:7},{raw_material_id:second,product_id:null,counted_quantity:4}]});
  await expect(panel).not.toBeVisible();
 });
+
+test('direct raw warehouse adjustment uses exact approved scope and retry intent, never a count',async({page})=>{
+ await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
+ await mockInventoryBackend(page,true);
+ const unit='00000000-0000-0000-0000-000000000078',price='a'.repeat(32),stock='b'.repeat(32);
+ let ready=false;const states:unknown[]=[],writes:Array<Record<string,unknown>>=[],legacy:unknown[]=[];
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_fiscal_raw_direct_adjustment_state`,route=>{
+  states.push(route.request().postDataJSON());
+  return route.fulfill({json:ready?{success:true,mode:'fiscal',ready:true,business_date:'2027-01-01',branch_id:BRANCH_ID,warehouse_id:SECOND_WAREHOUSE,raw_material_id:MATERIAL_ID,unit_id:unit,unit_name:'kg',recorded_quantity:5,approved_unit_cost:9,price_source:'pricing',price_at:'2027-01-01T00:00:00Z',price_source_digest:price,stock_digest:stock,decrease_supported:true}:{success:true,mode:'fiscal',ready:false,error:'FISCAL_RAW_DIRECT_NOT_READY'}});
+ });
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/process_fiscal_raw_direct_adjustment`,route=>{
+  const payload=route.request().postDataJSON() as Record<string,unknown>;writes.push(payload);
+  if(writes.length===1)return route.fulfill({status:500,json:{message:'QA lost response'}});
+  return route.fulfill({json:{success:true,replay:true,operation_id:payload.p_operation_id,recorded_quantity:7,approved_unit_cost:9,quantity_delta:2,movement_value:18}});
+ });
+ page.on('request',r=>{if(/\/rpc\/(adjust_raw_stock|create_stock_count|process_fiscal_count_document_action)$/.test(new URL(r.url()).pathname))legacy.push(r.postDataJSON());});
+ await login(page);await page.goto('/#/raw-materials/stock');
+ await page.locator('button[title="Adjust Raw Material Stock"]:visible').click();
+ await page.getByTestId('raw-adjustment-warehouse').selectOption(SECOND_WAREHOUSE);
+ const draft=page.getByTestId('raw-direct-adjustment-draft');
+ await draft.getByRole('button',{name:'Check direct adjustment'}).click();
+ await expect(draft.getByText('No verified direct adjustment path for this warehouse and material. Stock was not changed.')).toBeVisible();
+ expect(writes).toEqual([]);expect(legacy).toEqual([]);
+ ready=true;await draft.getByRole('button',{name:'Check direct adjustment'}).click();
+ await expect(draft.getByText(/Recorded warehouse quantity: 5 kg · Approved cost: 9/)).toBeVisible();
+ await draft.getByLabel('Actual new quantity').fill('7');await draft.getByLabel('Adjustment reason').fill('QA actual physical correction');
+ await draft.getByRole('button',{name:'Confirm direct adjustment'}).click();
+ await expect.poll(()=>writes.length).toBe(1);
+ await expect(draft.getByRole('button',{name:'Retry exact adjustment'})).toBeVisible();
+ await draft.getByRole('button',{name:'Retry exact adjustment'}).click();
+ await expect.poll(()=>writes.length).toBe(2);expect(writes[1]).toEqual(writes[0]);
+ expect(states).toEqual([{p_branch_id:BRANCH_ID,p_warehouse_id:SECOND_WAREHOUSE,p_raw_material_id:MATERIAL_ID},{p_branch_id:BRANCH_ID,p_warehouse_id:SECOND_WAREHOUSE,p_raw_material_id:MATERIAL_ID}]);
+ expect(writes[0]).toMatchObject({p_branch_id:BRANCH_ID,p_warehouse_id:SECOND_WAREHOUSE,p_raw_material_id:MATERIAL_ID,p_unit_id:unit,p_business_date:'2027-01-01',p_expected_quantity:5,p_new_quantity:7,p_price_source_digest:price,p_stock_digest:stock,p_reason:'QA actual physical correction'});
+ await expect(draft.getByText('Direct adjustment was recorded once at the approved price.')).toBeVisible();expect(legacy).toEqual([]);
+});

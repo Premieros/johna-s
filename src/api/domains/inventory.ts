@@ -2,6 +2,7 @@ import type { ApiResult } from '../types';
 import type { RpcResult, LowStockAlertRow, StockValuationRow, StockValuationSummaryRow, ExpiringBatchRow, RawStockSummaryRow } from '@/lib/types';
 import { rpc } from '../rpc';
 
+export type FiscalRawDirectAdjustmentState={success:boolean;mode?:'legacy'|'fiscal';ready?:boolean;error?:string;business_date?:string;branch_id?:string;warehouse_id?:string;raw_material_id?:string;unit_id?:string;unit_name?:string;recorded_quantity?:number;approved_unit_cost?:number;price_source?:string;price_at?:string;price_source_digest?:string;stock_digest?:string;decrease_supported?:boolean};
 type TransferRequestInput = { p_from_warehouse_id: string; p_to_warehouse_id: string; p_branch_id: string; p_items: { item_type: 'raw_material'; item_id: string; destination_item_id: string; quantity: number; unit_cost: number }[]; p_reason: string | null; p_notes: string | null };
 type TransferRequestState={success:boolean;mode?:'legacy'|'fiscal';ready?:boolean;business_date?:string;error?:string};
 function getFiscalTransferRequestState(p:{p_branch_id:string;p_from_warehouse_id:string;p_to_warehouse_id:string;p_items:TransferRequestInput['p_items']}):ApiResult<TransferRequestState>{return rpc('get_fiscal_transfer_request_state',p);}
@@ -95,6 +96,8 @@ function routeExistingCount(action:Exclude<CountDocumentAction,'create'>,countId
 export const inventory = {
   getRawMaterialStockSummary(p: { p_branch_id: string | null; p_offset: number; p_limit: number }): ApiResult<RawStockSummaryRow[]> { return rpc('get_raw_material_stock_summary', p); },
   adjustStock(p: { p_inventory_id: string; p_new_quantity: number; p_reason: string | null }): ApiResult<RpcResult> { return rpc('adjust_stock', p); },
+  getFiscalRawDirectAdjustmentState(p:{p_branch_id:string;p_warehouse_id:string;p_raw_material_id:string},signal?:AbortSignal):ApiResult<FiscalRawDirectAdjustmentState>{return rpc('get_fiscal_raw_direct_adjustment_state',p,signal);},
+  processFiscalRawDirectAdjustment(p:{p_operation_id:string;p_branch_id:string;p_warehouse_id:string;p_raw_material_id:string;p_unit_id:string;p_business_date:string;p_expected_quantity:number;p_new_quantity:number;p_price_source_digest:string;p_stock_digest:string;p_reason:string},signal?:AbortSignal):ApiResult<RpcResult&{replay?:boolean;operation_id?:string;recorded_quantity?:number;approved_unit_cost?:number;quantity_delta?:number;movement_value?:number}>{return rpc('process_fiscal_raw_direct_adjustment',p,signal);},
   adjustRawStock(p: { p_raw_material_id: string; p_branch_id: string; p_new_quantity: number; p_reason: string | null }): ApiResult<RpcResult> { return rpc('adjust_raw_stock', p); },
   createTransfer(p:TransferRequestInput):ApiResult<RpcResult> {return createDatedTransferRequest(p);},
   revisePendingTransfer(p:ReviseTransferInput):ApiResult<RpcResult>{return routeFiscalPendingAction('revise',p.p_transfer_id,p.p_original_items,p.p_items,null,()=>legacyReviseTransfer(p));},
