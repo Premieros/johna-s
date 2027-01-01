@@ -297,6 +297,12 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive sele
       expect(mixedClose.cash_purchase_details.filter(x=>x.purchase_id===mixedCash.purchase_id)).toMatchObject([{purchase_id:mixedCash.purchase_id,cash_outflow:42}]);expect(await payable()).toBe(beforeMixedAP);
       const journal=(await q("SELECT a.code,l.debit::text debit,l.credit::text credit FROM public.journal_entry_lines l JOIN public.chart_of_accounts a ON a.id=l.account_id WHERE l.journal_entry_id=$1 ORDER BY a.code",[mixedCash.journal_id]));
       expect(journal.map(x=>({code:x.code,debit:Number(x.debit),credit:Number(x.credit)}))).toEqual([{code:'1000',debit:0,credit:42},{code:'1200',debit:12,credit:0},{code:'1210',debit:30,credit:0}]);
+      const mixedCashRawLot=(await q<{id:string}>("SELECT id FROM public.raw_material_batches WHERE source_type='purchase' AND source_id=$1 AND raw_material_id=$2",[mixedCash.purchase_id,rawAId]))[0].id;
+      const mixedCashProductLot=(await q<{id:string}>("SELECT id FROM public.inventory_batches WHERE source_type='purchase' AND source_id=$1 AND product_id=$2",[mixedCash.purchase_id,mixedProduct]))[0].id;
+      for(const [lot,kind,total] of [[mixedCashRawLot,'raw',30],[mixedCashProductLot,'product',12]] as const){
+       const proof=(await q<{r:R}>("SELECT private.fiscal_selected_mixed_batch_source($1,$2,$3,$4,clock_timestamp(),$5) r",[branchId,mixedCash.purchase_id,lot,kind,calendar]))[0].r;
+       expect(proof,JSON.stringify(proof)).toMatchObject({success:true,operation_id:mk,invoice_total:42,selected_category_total:total,mixed_purchase:true,item_count:2,payment_method:'cash',funding_account:cashAccountId,physical_count_verified:false});
+      }
       const afterMixedCash=await mixedState();expect(await mixedPost(mk,mn,'cash',[...mixed].reverse())).toEqual({...mixedCash,replay:true});expect(await mixedPost(mk,mn,'cash',[{...mixed[0],quantity:4},mixed[1]])).toMatchObject({success:false,error:'FISCAL_PURCHASE_OPERATION_CONFLICT'});expect(await mixedState()).toEqual(afterMixedCash);
       const mixedCredit=await mixedPost(randomUUID(),'QA-MIXED-CREDIT-'+randomUUID(),'credit');expect(mixedCredit,JSON.stringify(mixedCredit)).toMatchObject({success:true,replay:false,committed_revision:5});expect(await payable()).toBe(beforeMixedAP+42);expect(await closing(calendar)).toEqual(mixedClose);expect(await oldDigest()).toBe(originalClose);
       const afterMixedCredit=await mixedState();await client.query('SAVEPOINT mixed_batch_failure');try{
