@@ -79,6 +79,12 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   const bindReq=randomUUID(),binding=await write(bind,[...finalArgs,final.preview_digest,bindReq,true]);
   expect(binding,JSON.stringify(binding)).toMatchObject({success:true,bound_card_candidate:card.reference,bound_program_bundle:program.bundle_reference,ready:false,receipt_created:false,review_bound_only:true});
   expect(await write(bind,[...finalArgs,final.preview_digest,bindReq,true])).toMatchObject({success:true,binding_reference:binding.binding_reference});
+  const alternate={[cardKey]:{mode:'documented_none',all_providers:true,document_date:opening,reference:'QA changed documented none'}};
+  const newer=await write('SELECT public.save_owner_period_card_settlement_candidates($1,$2,$3,$4,$5,$6,$7::jsonb) r',[ids.branchA,start,end,cardScope.scope_digest,randomUUID(),'branches',JSON.stringify(alternate)]);
+  expect(newer).toMatchObject({success:true,scope_complete:true});
+  const changed=await write(finalRead,finalArgs);expect(changed).toMatchObject({success:true,card_candidate_reference:newer.reference});expect(changed.preview_digest).not.toBe(final.preview_digest);
+  expect(await write(bind,[...finalArgs,final.preview_digest,randomUUID(),true])).toMatchObject({success:false,error:'FISCAL_FINAL_REVIEW_EVIDENCE_CHANGED_OR_MISSING'});
+  expect((await db.query("SELECT count(*)::int n FROM private.fiscal_owner_final_review_binding WHERE plan_id=$1",[plan.plan_reference])).rows[0].n).toBe(1);
   await db.query("SELECT set_config('app.user_id',$1,true)",[owner]);
   const gate=(await db.query('SELECT private.fiscal_late_owner_plan_final_gate($1,$2,$3) r',finalArgs)).rows[0].r;
   expect(gate).toMatchObject({success:false,ready:false,receipt_created:false});

@@ -18,7 +18,8 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const batchRawSecond='00000000-0000-0000-0000-000000000207',batchRawUnit='00000000-0000-0000-0000-000000000208';const rawBatchAdmissions:unknown[]=[],rawBatchWrites:unknown[]=[],mixedAdmissions:unknown[]=[],mixedWrites:unknown[]=[];let mixedReady=false;
  const selectedReviewReads:unknown[]=[],selectedReviewSaves:unknown[]=[];let storedReviewChoices:unknown=null;
  const reviewResult={success:true,available:true,review_reference:'qa-selected-review',saved_at:'2027-01-01T05:30:00Z',period_start:'2026-01-01',through_date:'2026-12-31',source_digest:'qa-bound-digest',proposal_digest:'qa-checked-proposal',choice_count:2,category_count:3,coverage_rechecked:true,current_review_bound:true,ready:false,historically_certified:false,whole_holdings_assessed:false,committed_fence_complete:false,archive_complete:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false};
- const evidencePrepares:unknown[]=[],evidenceSaves:unknown[]=[];
+ const evidencePrepares:unknown[]=[],evidenceSaves:unknown[]=[],programPrepares:unknown[]=[],finalBindings:unknown[]=[];
+ const programSummary={recorded_event_count:4,unresolved_event_count:1,verified_journal_count:2,verified_inventory_movement_count:1,quantity_only_movement_count:0,unresolved_core_count:1,verified_cash_groups:1,unresolved_cash_groups:0,party_count:1,reconciled_party_count:0,no_recorded_party_count:0,unresolved_party_count:1,party_scope_blockers:0,stock_coordinate_count:1,stock_quantity_known_count:1,stock_value_known_count:1,stock_scope_issue_count:0};
  const evidenceKeys={warehouse:'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',customer:'ffffffffffffffffffffffffffffffff',treasury:'11111111111111111111111111111111'};
  function evidenceScope(p:{p_source_class:string;p_review_id:string;p_source_digest:string}){const late=p.p_source_class==='late_coordinate_review';return {success:true,scope_reference:late?'qa-holdings-late':'qa-holdings-selected',scope_digest:(late?'d':'c').repeat(32),source_class:p.p_source_class,review_reference:p.p_review_id,source_digest:p.p_source_digest,period_start:'2026-01-01',through_date:'2026-12-31',opening_date:'2027-01-01',observed_at:'2027-01-01T06:20:00Z',branch_scope:[branch],coordinate_count:3,record_counts_not_balances:true,known_obligations_preserved:true,owner_documents_verified:false,historically_certified:false,whole_holdings_assessed:false,owner_confirmation_available:false,ready:false,opening_applied:false,receipt_created:false};}
  const evidenceScopes=new Map<string,ReturnType<typeof evidenceScope>>();
@@ -71,6 +72,21 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   if(path.endsWith('/rpc/get_my_disabled_organization_modules'))return route.fulfill({json:[]});
   if(path.endsWith('/rpc/get_login_email'))return route.fulfill({json:{success:true,email:profile.email}});
   if(path.endsWith('/rpc/can_review_fiscal_period'))return route.fulfill({json:route.request().postDataJSON().p_branch_id===branch});
+  if(path.endsWith('/rpc/prepare_fiscal_owner_program_balances')){
+   const p=route.request().postDataJSON();programPrepares.push(p);
+   return route.fulfill({json:{success:true,bundle_reference:'qa-program',bundle_digest:'a'.repeat(32),scope_reference:p.p_scope_id,scope_digest:p.p_scope_digest,summary:programSummary,program_recorded_sources_prepared:true,external_documents_required:['cash_count','bank_statement','card_provider_statements'],historically_certified:false,operational_balance_changed:false,opening_applied:false,receipt_created:false,source_financial_complete:false,ready:false}});
+  }
+  if(path.endsWith('/rpc/get_fiscal_owner_program_balance_page')){
+   const p=route.request().postDataJSON();const rows=(p.p_keys as string[]).map(key=>({key,status:key===evidenceKeys.warehouse?'recorded_stock_candidate':key===evidenceKeys.customer?'unresolved':'external_document_required',recorded_old_book_candidate:null,recorded_current_document_debt:null,stock_coordinates:key===evidenceKeys.warehouse?1:null,stock_quantity_known:key===evidenceKeys.warehouse?1:null,stock_value_known:key===evidenceKeys.warehouse?1:null}));
+   return route.fulfill({json:{success:true,scope_reference:p.p_scope_id,bundle_reference:p.p_bundle_id,bundle_digest:p.p_bundle_digest,rows,recorded_candidate_only:true,historically_certified:false,operational_balance_changed:false,ready:false}});
+  }
+  if(path.endsWith('/rpc/get_fiscal_owner_final_review_preview')){
+   const p=route.request().postDataJSON();
+   return route.fulfill({json:{success:true,plan_reference:p.p_plan_id,plan_digest:p.p_plan_digest,preview_digest:'b'.repeat(32),program_bundle_available:true,program_bundle_reference:'qa-program',program_bundle_digest:'a'.repeat(32),program_summary:programSummary,card_proposal_available:true,card_proposal_complete:true,card_candidate_reference:'qa-card-candidate',card_choices_digest:'c'.repeat(32),card_scope_digest:'d'.repeat(32),card_documented_count:1,card_expected_count:1,card_scope_mode:'branches',card_choices:[{key:'9'.repeat(32),branch_id:branch,currency:'EGP',mode:'documented_none',all_providers:true,document_date:'2027-01-01',reference:'QA provider none'}],can_bind_review:true,review_only:true,historically_certified:false,operational_balance_changed:false,ready:false,period_sealed:false,receipt_created:false}});
+  }
+  if(path.endsWith('/rpc/bind_fiscal_owner_final_review')){
+   const p=route.request().postDataJSON();finalBindings.push(p);return route.fulfill({json:{success:true,binding_reference:'qa-binding',preview_digest:p.p_preview_digest,bound_card_candidate:'qa-card-candidate',bound_program_bundle:'qa-program',review_bound_only:true,ready:false,historically_certified:false,operational_balance_changed:false,period_sealed:false,receipt_created:false}});
+  }
   if(path.endsWith('/rpc/prepare_fiscal_owner_reporting_openings')){
    const payload=route.request().postDataJSON();
    return route.fulfill({json:{success:true,plan_reference:'qa-opening-plan',dry_run_reference:payload.p_dry_run_id,dry_run_digest:payload.p_dry_run_digest,opening_date:'2027-01-01',line_manifest_digest:'f'.repeat(32),line_count:1,unresolved_count:2,replay:false,materialized_at:'2027-01-01T06:23:00Z',reporting_openings_materialized:true,historical_amounts_verified:false,operational_balance_changed:false,known_obligations_preserved:true,whole_holdings_assessed:false,archive_complete:false,writer_fence_complete:false,owner_confirmation_available:false,ready:false,opening_applied:false,receipt_created:false,rows:[{branch_id:branch,account_label:'QA Cash',account_type:'cash',amount:0,currency:'EGP',source_mode:'owner_document_reporting_opening'}]}});
@@ -332,6 +348,12 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const lateHoldings=coord.getByTestId('owner-holdings-evidence-draft');
  await lateHoldings.getByRole('button',{name:'Prepare documentary evidence checklist'}).click();
  await expect(lateHoldings.getByTestId('holdings-evidence-scope')).toContainText('Observed scope 3');
+ const program=lateHoldings.getByTestId('owner-program-balance-review');
+ await program.getByRole('button',{name:'Match recorded balances'}).click();
+ await expect(program.getByTestId('owner-program-balance-summary')).toContainText('Matched quantities');
+ await expect(lateHoldings.getByTestId('program-coordinate-status').filter({hasText:'Matched stock candidate'})).toBeVisible();
+ await expect(lateHoldings.getByLabel('QA Warehouse document status')).toHaveCount(0);
+ expect(programPrepares).toEqual([{p_branch_id:branch,p_scope_id:'qa-holdings-late',p_scope_digest:'d'.repeat(32),p_request_id:expect.any(String)}]);
  await lateHoldings.getByLabel('Document type').selectOption('customer');
  await expect(lateHoldings.getByTestId('holdings-evidence-row')).toHaveCount(1);
  await lateHoldings.getByLabel('QA Customer document status').selectOption('unavailable');
@@ -344,6 +366,13 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await expect(opening).toContainText('Prepared reporting openings only, not approved');
  await expect(opening).toContainText('0.00 EGP');
  await expect(opening).toContainText('No operational balance, debt or stock changed. Final close is unavailable.');
+ const finalReview=opening.getByTestId('owner-final-review-binding');
+ await finalReview.getByRole('button',{name:'Review sources and documents before binding'}).click();
+ await expect(finalReview).toContainText('Documented none unsettled');
+ const saveBinding=finalReview.getByRole('button',{name:'Save review binding only'});
+ await expect(saveBinding).toBeDisabled();await finalReview.getByRole('checkbox').check();await saveBinding.click();
+ await expect(finalReview.getByRole('status')).toContainText('Review bound; no historical period or balance was approved.');
+ expect(finalBindings).toEqual([{p_branch_id:branch,p_plan_id:'qa-opening-plan',p_plan_digest:'f'.repeat(32),p_preview_digest:'b'.repeat(32),p_request_id:expect.any(String),p_reviewed:true}]);
 
 
  expect(evidencePrepares[1]).toMatchObject({p_branch_id:branch,p_source_class:'late_coordinate_review',p_review_id:'qa-coordinate-review',p_source_digest:'qa-coordinate-digest'});
