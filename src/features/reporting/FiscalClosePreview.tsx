@@ -79,6 +79,8 @@ function Preview({branch,name,currency,start,cutoff,mode,ar,onAuthorityLost}:Pre
  const period=periodBounds(kind,kind==='year'?year:month,current);
  const record=savedPeriodEvidence(dataset,branch??'',period);
  const configured=period?prospectiveConfiguredCutoff(period.end,mode,start,cutoff):null;
+ // Mount exactly one organization review, independent from the selected-day read states.
+ const boundReview=period?<BoundOwnerOpeningReview key={period.end} branch={branch} day={period.end} ar={ar} onBoundDay={setBoundDay}/>:null;
  const revision=useRef(0);
  useEffect(()=>()=>{revision.current++},[]);
  async function load(){
@@ -115,11 +117,12 @@ function Preview({branch,name,currency,start,cutoff,mode,ar,onAuthorityLost}:Pre
     <p>{ar?'فرع المراجعة فقط:':'Review branch only:'} {name??(ar?'اختر فرعًا مصرحًا به':'Select an authorized branch')} · {ar?'عملة العرض:':'Currency:'} {currency??(ar?'غير متاحة':'Unavailable')}</p>
     <p data-testid="prospective-configured-cutoff">{ar?'موعد نهاية آخر يوم وفق إعداد الفرع الحالي (القاهرة):':'Configured final workday cutoff (current branch settings, Cairo):'} {configured??(ar?'يتطلب التحقق':'Needs verification')} · {ar?'معاينة للإعداد الحالي فقط، وليست إثباتًا لنهاية تاريخية أو إغلاق فعلي.':'Current configuration preview only, not historical cutoff or completed-close proof.'}</p>
     <p role="status">{ar?'البيانات المعروضة تخص الفرع المختار فقط. لا يتوفر لهذه الواجهة مصدر مثبت لاكتمال نطاق المؤسسة أو تقييم أرصدة الافتتاح.':'The displayed evidence is for the selected branch only. Complete organization scope and opening assessment are not available to this view.'}</p>
+    {boundReview}
     <button type="button" onClick={()=>void load()} disabled={!branch||busy||!period||!!dataset} className="rounded border border-ui-border px-4 py-2 font-bold disabled:opacity-50">{busy?(ar?'جارٍ التحميل…':'Loading…'):dataset?(ar?'تم تحميل القفلات المتاحة':'Available closes loaded'):(ar?'عرض القفلات المحفوظة المتاحة':'Read available saved closes')}</button>
     {status==='loaded'&&period&&!record&&<p role="alert">{ar?'لا توجد قفلة يومية مؤكدة المصدر ضمن النتائج المسترجعة للفترة المختارة؛ تغطية الفترة والرصيد غير مؤكدين.':'No uniquely identified daily close in returned results for this period; coverage and balance are unverified.'}</p>}
     {status==='unavailable'&&<p role="alert">{ar?'تعذر قراءة المصدر المصرح به. لا تُستخدم أي أرقام بديلة.':'Authorized source unavailable. No substitute values used.'}</p>}
     {record&&<div className="rounded border border-ui-border p-3"><p>{ar?'آخر قفلة يومية ضمن النتائج المسترجعة (ليست أرصدة إغلاق الفترة أو افتتاح الفترة التالية):':'Last daily close in returned results (not period ending or verified opening balances):'} {record.business_date}</p><p>{ar?'صافي النقدي':'Net cash'}: {money(record.cash_after_outflows)} · {ar?'الفيزا المسجلة باليوم':'Recorded daily card'}: {money(record.card)}</p>{record.business_date!==period?.end&&<p role="status">{ar?'اليوم المعروض ليس آخر يوم في الفترة؛ لا يوجد إثبات اكتمال الإغلاق.':'Displayed day is not period end; completeness is not established.'}</p>}</div>}
-    {period&&<BoundOwnerOpeningReview key={period.end} branch={branch} day={period.end} ar={ar} onBoundDay={setBoundDay}/>}
+    
     {period&&boundDay!==period.end&&<ProspectiveOpeningDraft key={period.end} branch={branch} periodEnd={period.end} currency={currency} ar={ar} observation={null}/>}
     <div role="alert" className="rounded border border-ui-border bg-ui-warning-soft p-3" data-testid="prospective-readiness-blockers">
      <h3 className="font-bold">{ar?'اعتماد الإغلاق غير متاح الآن':'Final close unavailable now'}</h3>
