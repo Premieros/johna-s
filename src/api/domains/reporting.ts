@@ -16,7 +16,7 @@ export type FiscalObligationReport = {
 
 export type FiscalRecordedFinancialArchive = {
  success:boolean; error?:string; branch_id?:string; period_side?:'old'|'new'; mode?:'ledger'|'inventory'; period_start?:string; period_end?:string;
- archive_available?:boolean; complete?:boolean; posting_dates_only?:boolean; date_conflicts?:number;
+ archive_available?:boolean; complete?:boolean; source_status?:string; posting_dates_only?:boolean; date_conflicts?:number;
  rows?:Array<{entry_date:string;entry_number:string;account_code:string;account_name:string;debit:number;credit:number}>|null;
  candidate_lots?:number|null; candidate_lots_without_selected_proof?:number|null; selected_lots?:number; known_selected_lots?:number;
  known_old_quantity?:number|null; known_old_value?:number|null; known_new_quantity?:number|null; known_new_value?:number|null;

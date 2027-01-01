@@ -202,11 +202,13 @@ describe.skipIf(!enabled)('private selected actual employee/AP obligation source
   // Actual source census was captured before the synthetic receipt. Bind it
   // explicitly to that receipt; this does not execute the disabled owner seal.
   await a.query('BEGIN');
-  // The generic RLS probe journal has intentionally no business posting
-  // proof. Remove only that disposable seed in this rollback-only archive
-  // experiment; every actual posted source remains untouched.
-  await a.query('DELETE FROM public.journal_entry_lines WHERE journal_entry_id=$1',[ids.jeA]);
-  await a.query('DELETE FROM public.journal_entries WHERE id=$1',[ids.jeA]);
+  // The two RLS probe journals are intentionally unbalanced or line-less.
+  // Prove refusal first, then remove just those seeds in rollback only.
+  const contradicted=await actor(a,ids.users.owner,'SELECT private.fiscal_observe_recorded_gl_archive($1,$2,$3) r',[org,cap,[ids.branchA]]);
+  expect(contradicted,JSON.stringify(contradicted)).toMatchObject({[ids.branchA]:{available:false,blocker:'FISCAL_GL_SOURCE_CONTRADICTION'}});
+  const probeJournals=[ids.jeA,ids.rows.journal_entries.own];
+  await a.query('DELETE FROM public.journal_entry_lines WHERE journal_entry_id=ANY($1::uuid[])',[probeJournals]);
+  await a.query('DELETE FROM public.journal_entries WHERE id=ANY($1::uuid[])',[probeJournals]);
   const coverage=await actor(a,ids.users.owner,'SELECT private.fiscal_materialize_whole_scope_coverage($1,$2,$3,$4,$5,NULL) r',[org,day,randomUUID(),cap,{[ids.branchA]:4}]) as Result&{coverage_id?:string;coverage_digest?:string};
   expect(coverage,JSON.stringify(coverage)).toMatchObject({success:true,ready:false,coverage_id:expect.any(String),coverage_digest:expect.any(String)});
   const terminal=(await a.query<{report_snapshot:{window_start:string;window_end:string}}>('SELECT report_snapshot FROM public.daily_closes WHERE id=$1',[close.daily_close_id])).rows[0].report_snapshot;

@@ -115,7 +115,11 @@ describe.skipIf(skip)('Jonas inactive prospective selected product count project
   await db.query('SAVEPOINT native_unbound_count');
   try{
    await db.query("CREATE OR REPLACE FUNCTION private.fiscal_product_count_apply_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT false $qa$");
-   expect(await action('apply_stock_count',current,manager)).toMatchObject({success:true,items_applied:1});
+   expect(await action('apply_stock_count',current,manager)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_UNBOUND_WRITER_AFTER_RECEIPT'});
+   expect(await proj()).toEqual(opening);expect(await quantity()).toBe(5);expect(await revision()).toBe(0);
+   // A malformed imported ledger row in this rollback-only fixture must
+   // still fail the reader, even though the real writer now refuses it.
+   await q("INSERT INTO public.inventory_ledger(branch_id,warehouse_id,product_id,batch_number,quantity,unit_cost,total_cost,before_qty,after_qty,entry_type,reference_type,reference_id,reference_number,created_by) VALUES($1,$2,$3,'QA-UNBOUND',2,5,10,5,7,'adjustment','stock_count',$4,'QA-UNBOUND',$5)",[branch,wh,product,current,manager]);
    expect(await proj()).toMatchObject({success:false,error:'FISCAL_PRODUCT_REPORT_COUNT_SOURCE_UNVERIFIED'});
   }finally{await db.query('ROLLBACK TO SAVEPOINT native_unbound_count');await db.query('RELEASE SAVEPOINT native_unbound_count');}
   expect(await proj()).toEqual(opening);

@@ -93,7 +93,7 @@ BEGIN
   gl:=cov.recorded_gl_archive->p_branch_id::text;
   IF side='new' OR cov.id IS NULL OR gl->>'available' IS DISTINCT FROM 'true' THEN
    RETURN jsonb_build_object('success',true,'branch_id',p_branch_id,'period_side',side,'mode',p_mode,'period_start',p_from,'period_end',p_to,
-   'archive_available',false,'complete',false,'opening',NULL,'ending',NULL,'rows',NULL);
+   'archive_available',false,'complete',false,'source_status',CASE WHEN side='new' THEN 'FISCAL_GL_NEW_SOURCE_NOT_BOUND' WHEN cov.id IS NULL THEN 'FISCAL_GL_COVERAGE_REQUIRED' ELSE COALESCE(gl->>'blocker','FISCAL_GL_ARCHIVE_UNKNOWN') END,'opening',NULL,'ending',NULL,'rows',NULL);
   END IF;
   IF gl->>'cutoff_pin_id' IS DISTINCT FROM r.final_boundaries->p_branch_id::text->>'daily_close_id'
    OR gl->>'cutoff_pin_digest' IS DISTINCT FROM r.final_boundaries->p_branch_id::text->>'digest'
