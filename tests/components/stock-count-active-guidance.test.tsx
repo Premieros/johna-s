@@ -19,7 +19,7 @@ vi.mock('@/lib/audit', () => ({ logAudit: vi.fn() }));
 vi.mock('@/hooks/usePaginatedRows', () => ({ usePaginatedRows: () => ({ rows: m.rows, loading: false, error: null, total: m.rows.length, hasMore: false, loadMore: vi.fn(), refresh: m.reload }) }));
 vi.mock('@/hooks/useMovementActors', () => ({ useMovementActors: () => ({ column: (key: string) => ({ key, header: key, render: () => null }) }) }));
 vi.mock('@/api', () => ({ supabase: { from: m.from }, inventory: { createStockCount: m.create, submitStockCount: m.submit, approveStockCount: m.approve, rejectStockCount: m.reject, applyStockCount: m.apply } }));
-vi.mock('@/features/inventory/services/stockCountData', () => ({ loadStockCountMetadata: m.meta, loadRawMaterialWarehouseSnapshot: vi.fn(), loadStockCountReviewPrices: vi.fn() }));
+vi.mock('@/features/inventory/services/stockCountData', async (importOriginal) => ({ ...await importOriginal<typeof import('@/features/inventory/services/stockCountData')>(), loadStockCountMetadata: m.meta, loadRawMaterialWarehouseSnapshot: vi.fn(), loadStockCountReviewPrices: vi.fn() }));
 
 const branch = { id: 'branch-a', name: 'Branch A', is_active: true };
 const one = { id: 'wh-one', branch_id: branch.id, name: 'Warehouse One', is_active: true };
