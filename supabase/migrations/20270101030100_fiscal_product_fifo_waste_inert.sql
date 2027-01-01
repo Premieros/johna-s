@@ -218,7 +218,7 @@ BEGIN
   FOR x IN SELECT z FROM jsonb_array_elements(basis->'lots') z LOOP
    SELECT * INTO STRICT lot FROM public.inventory_batches WHERE id=(x->>'lot_id')::uuid;
    IF lot.quantity IS DISTINCT FROM (x->'before'->>'quantity')::numeric-(x->>'take')::numeric
-   OR (to_jsonb(lot)-'quantity') IS DISTINCT FROM (x->'before'-'quantity')
+   OR (to_jsonb(lot)-'quantity'::text) IS DISTINCT FROM ((x->'before')-'quantity'::text)
    THEN RAISE EXCEPTION 'FISCAL_PRODUCT_WASTE_FIFO_UNVERIFIED'; END IF;
    proof:=proof||jsonb_build_array(jsonb_build_object('lot_id',lot.id,'before_quantity',(x->'before'->>'quantity')::numeric,'after_quantity',lot.quantity,'taken',(x->>'take')::numeric,'unit_cost',(x->>'unit_cost')::numeric,'value',(x->>'value')::numeric));
   END LOOP;
