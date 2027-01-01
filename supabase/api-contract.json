@@ -1204,6 +1204,15 @@
       ]
     },
     {
+      "name": "prepare_fiscal_late_observed_archive",
+      "params": [
+        "branch_id",
+        "period_start",
+        "request_id",
+        "through_date"
+      ]
+    },
+    {
       "name": "preview_fiscal_owner_opening",
       "params": [
         "branch_id",

@@ -12,7 +12,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const branchRow={id:branch,name:'QA owner branch',name_en:'QA owner branch',organization_id:org,is_active:true};
  const config={branch_id:branch,business_day_mode:'fixed_time',business_day_start:'08:00:00',business_day_end:'03:00:00',auto_close_shift_at_day_end:false,currency:'EGP'};
  const consulted:unknown[]=[],planReads:unknown[]=[],periodReads:unknown[]=[],mutations:string[]=[],sourcePlanReads:Array<{p_request_id:string;p_branch_id:string;p_through_date:string;p_limit:number}>=[];
- const obligationReads:unknown[]=[],archiveReads:unknown[]=[],savedSalesReads:unknown[]=[];let receiptMode=false;const frozenEnrichment:string[]=[];
+ const obligationReads:unknown[]=[],archiveReads:unknown[]=[],savedSalesReads:unknown[]=[];let receiptMode=false,lateMode=false;const lateArchiveRequests:unknown[]=[];const frozenEnrichment:string[]=[];
  await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
  await page.addInitScript(()=>{
   const w=window as unknown as {__frozenPrinted?:string;open:typeof window.open};
@@ -38,8 +38,13 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   if(path.endsWith('/rpc/can_review_fiscal_period'))return route.fulfill({json:route.request().postDataJSON().p_branch_id===branch});
   if(path.endsWith('/rpc/advance_fiscal_owner_source_plan')){
    const payload=route.request().postDataJSON();sourcePlanReads.push(payload);
+   if(lateMode)return route.fulfill({json:{success:false,error:'FISCAL_OPENING_CAPTURE_UNAVAILABLE'}});
    const done=sourcePlanReads.length>=2;
    return route.fulfill({json:{success:true,ready:false,scan_complete:done,candidate_count:21,processed:done?21:20,verified_selected_sources:done?9:8,unresolved_sources:12,coverage_available:done,whole_holdings_assessed:false,opening_applied:false,receipt_created:false}});
+  }
+  if(path.endsWith('/rpc/prepare_fiscal_late_observed_archive')){
+   lateArchiveRequests.push(route.request().postDataJSON());
+   return route.fulfill({json:{success:true,archive_class:'late_observed_saved_closes',archive_reference:'qa-late-archive',period_start:'2026-01-01',through_date:'2026-12-31',observed_at:'2027-01-01T06:01:00Z',source_digest:'qa-late-digest',summary:{branch_count:1,expected_days:365,recorded_consistent:100,saved_unverified:1,saved_conflicting:1,missing_saved_close:263,terminal_consistent_branches:1},ready:false,pre_cutoff_capture:false,historically_certified:false,archive_complete_certified:false,whole_holdings_assessed:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false}});
   }
   if(path.endsWith('/rpc/preview_fiscal_owner_opening')){
    const payload=route.request().postDataJSON();planReads.push(payload);
@@ -137,6 +142,18 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   {p_branch_id:branch,p_through_date:'2026-12-31',p_expected_digest:null,p_choices:{}},
   {p_branch_id:branch,p_through_date:'2026-12-31',p_expected_digest:'qa-bound-digest',p_choices:{[branch]:{cash:{mode:'owner_cash_count_candidate',reason:'QA counted before first movement',amount:0,opening_date:'2027-01-01'},bank:{mode:'default_zero_unverified',reason:'QA pending only',amount:0}}}}
  ]);
+ await expect(scope.getByRole('button',{name:/Confirm close \(unavailable\)|اعتماد الإغلاق \(غير متاح\)/})).toBeDisabled();
+ expect(mutations).toEqual([]);
+ lateMode=true;
+ await bound.getByRole('button',{name:'Prepare available sources'}).click();
+ await expect(bound).toContainText('No source capture is available from before the period cutoff');
+ await bound.getByRole('button',{name:'Save original closings observed now'}).click();
+ const lateArchive=bound.getByTestId('fiscal-late-observed-archive');
+ await expect(lateArchive).toContainText('Observed after the period cutoff; not historical certification or a seal.');
+ await expect(lateArchive).toContainText('100 / 365');
+ await expect(lateArchive).toContainText('Missing: 263');
+ await expect(lateArchive).toContainText('No zero balances were assumed');
+ expect(lateArchiveRequests).toEqual([{p_branch_id:branch,p_period_start:'2026-01-01',p_through_date:'2026-12-31',p_request_id:expect.any(String)}]);
  await expect(scope.getByRole('button',{name:/Confirm close \(unavailable\)|اعتماد الإغلاق \(غير متاح\)/})).toBeDisabled();
  expect(mutations).toEqual([]);
  receiptMode=true;

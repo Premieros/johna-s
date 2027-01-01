@@ -4,6 +4,7 @@ import {useBranches} from '@/hooks/useBranches';
 import {proposedMinor} from './ProspectiveOpeningDraft';
 
 type Plan=NonNullable<Awaited<ReturnType<typeof accounting.previewFiscalOwnerOpening>>['data']>;
+type LateArchive=NonNullable<Awaited<ReturnType<typeof accounting.prepareFiscalLateObservedArchive>>['data']>;
 type SourceProgress=NonNullable<Awaited<ReturnType<typeof accounting.advanceFiscalOwnerSourcePlan>>['data']>;
 type Choice={mode:'carry_known'|'owner_adjusted'|'default_zero_unverified'|'owner_cash_count_candidate'|'owner_external_statement_candidate';reason:string;amount?:number;opening_date?:string};
 const categories=[
@@ -17,10 +18,12 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
  const [choices,setChoices]=useState<Record<string,Record<string,{mode:string;reason:string;amount:string}>>>({});
  const [validated,setValidated]=useState(false);
  const [sourceProgress,setSourceProgress]=useState<SourceProgress|null>(null),[sourceMessage,setSourceMessage]=useState('');
+ const [captureUnavailable,setCaptureUnavailable]=useState(false),[lateArchive,setLateArchive]=useState<LateArchive|null>(null);
+ const lateRequest=useRef<string|null>(null);
  const sourceRequest=useRef<string|null>(null);
  const generation=useRef(0);
  const controller=useRef<AbortController|null>(null);
- useEffect(()=>{sourceRequest.current=null;setSourceProgress(null);setSourceMessage('');},[branch,day]);
+ useEffect(()=>{generation.current++;controller.current?.abort();sourceRequest.current=null;lateRequest.current=null;setCaptureUnavailable(false);setLateArchive(null);setSourceProgress(null);setSourceMessage('');setPlan(null);setChoices({});setValidated(false);setError(false);setBusy(false);},[branch,day]);
  useEffect(()=>()=>{generation.current++;controller.current?.abort();onBoundDay(null);},[onBoundDay]);
  const label=(a:string,b:string)=>ar?a:b;
  const nextOpeningDay=()=>{const d=new Date(day+'T00:00:00Z');if(!Number.isFinite(d.getTime()))return null;d.setUTCDate(d.getUTCDate()+1);return d.toISOString().slice(0,10);};
@@ -36,7 +39,7 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
     const p=result.data;
     if(result.error||p?.success!==true){
      const code=p?.error||result.error?.message||'FISCAL_SOURCE_PLAN_UNAVAILABLE';
-     if(code.includes('FISCAL_OPENING_CAPTURE_UNAVAILABLE'))setSourceMessage(label('لا توجد لقطة مصدر معتمدة قبل نهاية الفترة. لم تُنشأ بيانات بديلة أو أرصدة صفرية.','No source capture is available from before the period cutoff. No substitute records or zero balances were created.'));
+     if(code.includes('FISCAL_OPENING_CAPTURE_UNAVAILABLE')){setCaptureUnavailable(true);setPlan(null);setChoices({});setSourceProgress(null);onBoundDay(null);setSourceMessage(label('لا توجد لقطة مصدر معتمدة قبل نهاية الفترة. لم تُنشأ بيانات بديلة أو أرصدة صفرية.','No source capture is available from before the period cutoff. No substitute records or zero balances were created.'));}
      else setSourceMessage(label('تعذر استكمال المصادر أو تغيرت البيانات. أعد الفحص؛ لم يُفتح أي رصيد.','Source preparation could not complete or became stale. Review again; no opening was applied.'));
      sourceRequest.current=null;return;
     }
@@ -51,6 +54,27 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
     if(p.scan_complete===true){setPlan(null);setChoices({});onBoundDay(null);return;}
    }
   }catch{if(token===generation.current)setSourceMessage(label('تعذر استكمال المصادر.','Source preparation could not complete.'));}
+  finally{if(token===generation.current)setBusy(false);}
+ }
+ async function prepareLateArchive(){
+  if(busy||!captureUnavailable)return;
+  const start=day.endsWith('-12-31')?day.slice(0,4)+'-01-01':day.slice(0,7)+'-01';
+  const token=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;
+  const requestId=lateRequest.current??crypto.randomUUID();lateRequest.current=requestId;
+  setBusy(true);setLateArchive(null);setSourceMessage('');
+  try{
+   const r=await accounting.prepareFiscalLateObservedArchive({p_branch_id:branch,p_period_start:start,p_through_date:day,p_request_id:requestId},abort.signal);
+   if(token!==generation.current)return;
+   const p=r.data,s=p?.summary;
+   const counts=s?[s.branch_count,s.expected_days,s.recorded_consistent,s.saved_unverified,s.saved_conflicting,s.missing_saved_close,s.terminal_consistent_branches]:[];
+   if(r.error||p?.success!==true||p.archive_class!=='late_observed_saved_closes'||p.period_start!==start||p.through_date!==day
+    ||!p.archive_reference||!p.observed_at||!p.source_digest||p.ready!==false||p.pre_cutoff_capture!==false||p.historically_certified!==false
+    ||p.archive_complete_certified!==false||p.whole_holdings_assessed!==false||p.owner_confirmation_available!==false||p.opening_applied!==false||p.receipt_created!==false
+    ||!s||counts.length!==7||!counts.every(n=>Number.isInteger(n)&&n>=0)||s.expected_days!==s.recorded_consistent+s.saved_unverified+s.saved_conflicting+s.missing_saved_close||s.terminal_consistent_branches>s.branch_count){
+    setSourceMessage(label('تعذر حفظ الأرشيف المرصود؛ لم يُغلق أي حساب.','Late archive could not be saved; nothing was closed.'));return;
+   }
+   setLateArchive(p);
+  }catch{if(token===generation.current)setSourceMessage(label('تعذر حفظ الأرشيف المرصود.','Late archive could not be saved.'));}
   finally{if(token===generation.current)setBusy(false);}
  }
  async function request(check:boolean){
@@ -85,6 +109,7 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
    const result=await accounting.previewFiscalOwnerOpening({p_branch_id:branch,p_through_date:day,p_expected_digest:check?plan!.source_digest!:null,p_choices:packet},abort.signal);
    if(token!==generation.current)return;
    const p=result.data;
+   if(p?.error==='FISCAL_OPENING_CAPTURE_UNAVAILABLE')setCaptureUnavailable(true);
    if(result.error||p?.success!==true||p.through_date!==day||p.ready!==false||p.owner_confirmation_available!==false||p.opening_applied!==false||p.receipt_created!==false||!p.source_digest||!p.proposals?.[branch]||Object.keys(p.proposals).some(id=>!branches.some(b=>b.id===id&&b.is_active))){
     setPlan(null);onBoundDay(null);setChoices({});setError(true);return;
    }
@@ -108,6 +133,8 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
   <button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={()=>void prepareSources()}>{sourceProgress&&!sourceProgress.scan_complete?label('استكمال تجهيز المصادر','Continue source preparation'):label('تجهيز المصادر المتاحة','Prepare available sources')}</button>
   {sourceProgress&&<p role="status" data-testid="fiscal-source-plan-progress">{label('المصادر المفحوصة','Sources checked')}: {sourceProgress.processed} / {sourceProgress.candidate_count} · {label('أدلة محددة مثبتة','Selected proofs verified')}: {sourceProgress.verified_selected_sources} · {label('غير محسومة','Unresolved')}: {sourceProgress.unresolved_sources}. {sourceProgress.scan_complete?label('انتهى فحص المصادر؛ لم تُثبت كل الأرصدة.','Source scan complete; not all holdings verified.'):label('يمكن استكمال الفحص.','Preparation can continue.')}</p>}
   {sourceMessage&&<p role="alert">{sourceMessage}</p>}
+  {captureUnavailable&&<button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={()=>void prepareLateArchive()}>{label('حفظ أرشيف القفلات الأصلية المرصودة الآن','Save original closings observed now')}</button>}
+  {lateArchive?.summary&&<section data-testid="fiscal-late-observed-archive" className="rounded border p-2 text-sm"><p>{label('أرشيف مرصود بعد نهاية الفترة، وليس إثباتًا تاريخيًا أو إغلاقًا.','Observed after the period cutoff; not historical certification or a seal.')} · {lateArchive.observed_at}</p><p>{label('الفروع','Branches')}: {lateArchive.summary.branch_count} · {label('قفلات متسقة مسجلة','Consistent saved closings')}: {lateArchive.summary.recorded_consistent} / {lateArchive.summary.expected_days} · {label('مفقودة','Missing')}: {lateArchive.summary.missing_saved_close} · {label('غير مثبتة أو متعارضة','Unverified or conflicting')}: {lateArchive.summary.saved_unverified+lateArchive.summary.saved_conflicting}</p><p>{label('لم تُفترض أرصدة صفرية، ولم يُعتمد أي افتتاح أو تُغلق الفترة.','No zero balances were assumed, no opening was approved and the period was not sealed.')}</p></section>}
   <button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={()=>void request(false)}>{label('فحص خطة الافتتاح','Review opening plan')}</button>
   {busy&&<span role="status">{label('جارٍ الفحص','Checking…')}</span>}
   {error&&<p role="alert">{label('المصدر أو النطاق أو الاختيار غير مؤكد. أعد الفحص؛ لم يُعتمد أي رصيد.','Source, scope or choice not verified. Review again; no balance approved.')}</p>}
