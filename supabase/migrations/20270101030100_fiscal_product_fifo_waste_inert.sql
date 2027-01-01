@@ -280,7 +280,7 @@ BEGIN
 END $waste_bind$;
 DO $retired_direct$
 DECLARE d text;acl jsonb;cfg jsonb;
- marker constant text:='SELECT name INTO v_unit_name FROM public.inventory_units WHERE id=p_unit_id AND unit_type=''manufactured'' AND is_active=true AND (branch_id=p_branch_id OR branch_id IS NULL);';
+ marker constant text:='RETURN public._produce_inventory_unit_internal(' ;
 BEGIN
  SELECT pg_get_functiondef(p.oid),to_jsonb(p.proacl),to_jsonb(p.proconfig) INTO d,acl,cfg
  FROM pg_proc p WHERE p.oid='public.produce_inventory_unit(uuid,numeric,uuid,uuid,text)'::regprocedure AND p.prosecdef AND pg_get_userbyid(p.proowner)='postgres';

@@ -139,8 +139,9 @@ test('actual Waste Center records and approves a dated ready product through the
  await panel.getByLabel('Reason',{exact:true}).fill('Synthetic waste');
  await panel.getByRole('button',{name:'Save',exact:true}).click();
  await expect(panel).not.toBeVisible();
- await page.getByTitle('Approve',{exact:true}).click();
- await expect(page.getByText('Approved',{exact:true}).first()).toBeVisible();
+ await page.getByRole('button',{name:'Approve',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Approve',exact:true})).toHaveCount(0);
+ await expect(page.getByText('Approved',{exact:true}).filter({visible:true}).first()).toBeVisible();
  expect(requests).toEqual([
   {path:'/rest/v1/rpc/process_fiscal_product_waste_action',body:expect.objectContaining({p_action:'create',p_origin:'direct',p_branch_id:BRANCH_ID,p_business_date:'2027-01-01',p_payload:expect.objectContaining({warehouse_id:WAREHOUSE_ID,product_id:product,quantity:3})})},
   {path:'/rest/v1/rpc/process_fiscal_product_waste_action',body:expect.objectContaining({p_action:'approve',p_origin:'direct',p_waste_id:waste,p_business_date:'2027-01-01',p_expected_digest:'a'.repeat(32)})}
