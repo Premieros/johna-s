@@ -685,6 +685,15 @@
       ]
     },
     {
+      "name": "get_fiscal_transfer_request_state",
+      "params": [
+        "branch_id",
+        "from_warehouse_id",
+        "items",
+        "to_warehouse_id"
+      ]
+    },
+    {
       "name": "get_general_ledger",
       "params": [
         "account_id",
@@ -1237,6 +1246,19 @@
         "unit_cost",
         "unit_id",
         "warehouse_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_transfer_request",
+      "params": [
+        "branch_id",
+        "business_date",
+        "from_warehouse_id",
+        "items",
+        "notes",
+        "operation_id",
+        "reason",
+        "to_warehouse_id"
       ]
     },
     {

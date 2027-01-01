@@ -2,6 +2,28 @@ import type { ApiResult } from '../types';
 import type { RpcResult, LowStockAlertRow, StockValuationRow, StockValuationSummaryRow, ExpiringBatchRow, RawStockSummaryRow } from '@/lib/types';
 import { rpc } from '../rpc';
 
+type TransferRequestInput={p_from_warehouse_id:string;p_to_warehouse_id:string;p_branch_id:string;p_items:{item_type:'raw_material';item_id:string;destination_item_id:string;quantity:number;unit_cost:number}[];p_reason:string|null;p_notes:string|null};
+type TransferRequestState={success:boolean;mode?:'legacy'|'fiscal';ready?:boolean;business_date?:string;error?:string};
+function getFiscalTransferRequestState(p:{p_branch_id:string;p_from_warehouse_id:string;p_to_warehouse_id:string;p_items:TransferRequestInput['p_items']}):ApiResult<TransferRequestState>{return rpc('get_fiscal_transfer_request_state',p);}
+function processFiscalTransferRequest(p:{p_operation_id:string;p_business_date:string;p_branch_id:string;p_from_warehouse_id:string;p_to_warehouse_id:string;p_items:TransferRequestInput['p_items'];p_reason:string|null;p_notes:string|null}):ApiResult<RpcResult>{return rpc('process_fiscal_transfer_request',p);}
+async function createDatedTransferRequest(p:TransferRequestInput):ApiResult<RpcResult>{
+  const state=await getFiscalTransferRequestState({p_branch_id:p.p_branch_id,p_from_warehouse_id:p.p_from_warehouse_id,p_to_warehouse_id:p.p_to_warehouse_id,p_items:p.p_items});
+  if(state.error||state.data?.success!==true)return {data:{success:false,error:state.data?.error||'FISCAL_TRANSFER_PREFLIGHT_UNAVAILABLE'},error:null};
+  if(state.data.mode==='legacy')return rpc('create_warehouse_transfer',p);
+  if(state.data.mode!=='fiscal'||state.data.ready!==true||!state.data.business_date)return {data:{success:false,error:state.data.error||'FISCAL_TRANSFER_REQUEST_NOT_READY'},error:null};
+  let storageKey:string,operation:{id:string;date:string};
+  try{
+    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(p)));
+    storageKey='fiscal.transfer.request.'+Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
+    const prior=sessionStorage.getItem(storageKey);
+    operation=prior?JSON.parse(prior) as {id:string;date:string}:{id:crypto.randomUUID(),date:state.data.business_date};
+    if(!operation.id||!operation.date)throw new Error('invalid stored operation');
+    sessionStorage.setItem(storageKey,JSON.stringify(operation));
+  }catch{return {data:{success:false,error:'FISCAL_TRANSFER_INTENT_STORAGE_REQUIRED'},error:null};}
+  const result=await processFiscalTransferRequest({p_operation_id:operation.id,p_business_date:operation.date,...p});
+  if(!result.error&&result.data?.success===true){try{sessionStorage.removeItem(storageKey);}catch{/* confirmed by server */}}
+  return result;
+}
 type StockCountInputItem = {
   product_id?: string | null;
   raw_material_id?: string | null;
@@ -14,7 +36,7 @@ export const inventory = {
   getRawMaterialStockSummary(p: { p_branch_id: string | null; p_offset: number; p_limit: number }): ApiResult<RawStockSummaryRow[]> { return rpc('get_raw_material_stock_summary', p); },
   adjustStock(p: { p_inventory_id: string; p_new_quantity: number; p_reason: string | null }): ApiResult<RpcResult> { return rpc('adjust_stock', p); },
   adjustRawStock(p: { p_raw_material_id: string; p_branch_id: string; p_new_quantity: number; p_reason: string | null }): ApiResult<RpcResult> { return rpc('adjust_raw_stock', p); },
-  createTransfer(p: { p_from_warehouse_id: string; p_to_warehouse_id: string; p_branch_id: string; p_items: { item_type: 'raw_material'; item_id: string; destination_item_id: string; quantity: number; unit_cost: number }[]; p_reason: string | null; p_notes: string | null }): ApiResult<RpcResult> { return rpc('create_warehouse_transfer', p); },
+  createTransfer(p:TransferRequestInput):ApiResult<RpcResult> {return createDatedTransferRequest(p);},
   revisePendingTransfer(p: { p_transfer_id: string; p_original_items: { id: string; quantity: number }[]; p_items: { id: string; quantity: number }[] }): ApiResult<RpcResult> { return rpc('revise_pending_warehouse_transfer', p); },
   approveTransfer(p: { p_transfer_id: string }): ApiResult<RpcResult> { return rpc('approve_warehouse_transfer', p); },
   approvePreviewedTransfer(p: { p_transfer_id: string; p_expected_items: { id: string; raw_material_id: string | null; destination_raw_material_id: string | null; product_id: string | null; quantity: number }[] }): ApiResult<RpcResult> { return rpc('approve_previewed_warehouse_transfer', p); },

@@ -22,6 +22,17 @@ describe.skipIf(!local)('Jonas inactive prospective selected same-branch warehou
   const r=await call(manager(),"SELECT public.create_warehouse_transfer($1,$2,$3,$4::jsonb,'QA transfer',NULL) r",[ids.whA,secondWh,ids.branchA,JSON.stringify([{item_type:'product',item_id:product,destination_item_id:product,quantity,unit_cost:999}])]);
   expect(r).toMatchObject({success:true});return r.transfer_id!;
  };
+ const createBound=async(quantity:number,op=randomUUID())=>{
+  const packet=JSON.stringify([{item_type:'product',item_id:product,destination_item_id:product,quantity,unit_cost:999}]);
+  const basis=await call(manager(),'SELECT public.get_fiscal_transfer_request_state($1,$2,$3,$4::jsonb) r',[ids.branchA,ids.whA,secondWh,packet]);
+  expect(basis).toMatchObject({success:true,mode:'fiscal',ready:true,business_date:today});
+  const args=[op,ids.branchA,today,ids.whA,secondWh,packet,'QA transfer',null];
+  const sql='SELECT public.process_fiscal_transfer_request($1,$2,$3,$4,$5,$6::jsonb,$7,$8) r';
+  const r=await call(manager(),sql,args);expect(r).toMatchObject({success:true,replay:false,operation_id:op,business_date:today});
+  expect(await call(manager(),sql,args)).toEqual({...r,replay:true});
+  expect(await call(manager(),sql,[...args.slice(0,5),JSON.stringify([{item_type:'product',item_id:product,destination_item_id:product,quantity:quantity+1,unit_cost:999}]),...args.slice(6)])).toMatchObject({success:false,error:'FISCAL_TRANSFER_REQUEST_OPERATION_CONFLICT'});
+  return r.transfer_id!;
+ };
  const approve=(id:string,actor=manager())=>call(actor,'SELECT public.approve_warehouse_transfer($1) r',[id]);
  const expected=(id:string)=>q('SELECT id,raw_material_id,destination_raw_material_id,product_id,quantity::float8 AS quantity FROM public.warehouse_transfer_items WHERE transfer_id=$1 ORDER BY id',[id]);
  const preview=(id:string,items:unknown)=>call(manager(),'SELECT public.approve_previewed_warehouse_transfer($1,$2::jsonb) r',[id,JSON.stringify(items)]);
@@ -110,9 +121,19 @@ describe.skipIf(!local)('Jonas inactive prospective selected same-branch warehou
   expect(await approve(old)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_TRANSFER_REQUEST_DATE_UNKNOWN'});
   expect(await preview(old,await expected(old))).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_TRANSFER_REQUEST_DATE_UNKNOWN'});
   expect(await state()).toEqual(frozen);expect(await revision()).toBe(0);
-  const id=await create(2),items=await expected(id);
+  const legacyBlocked=await call(manager(),"SELECT public.create_warehouse_transfer($1,$2,$3,$4::jsonb,'QA transfer',NULL) r",[ids.whA,secondWh,ids.branchA,JSON.stringify([{item_type:'product',item_id:product,destination_item_id:product,quantity:2,unit_cost:999}])]);
+  expect(legacyBlocked).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_UNBOUND_WRITER_AFTER_RECEIPT'});
+  expect(await state()).toEqual(frozen);expect(await revision()).toBe(0);
+  const id=await createBound(2),items=await expected(id);
+  expect(await call(manager(),'SELECT public.reject_warehouse_transfer($1,NULL) r',[id])).toMatchObject({success:false,error:'FISCAL_UNBOUND_WRITER_AFTER_RECEIPT'});
+  expect(await call(manager(),'SELECT public.revise_pending_warehouse_transfer($1,$2::jsonb,$3::jsonb) r',[id,JSON.stringify(items.map(x=>({id:x.id,quantity:x.quantity}))),JSON.stringify(items.map(x=>({id:x.id,quantity:x.quantity})))] )).toMatchObject({success:false,error:'FISCAL_UNBOUND_WRITER_AFTER_RECEIPT'});
+  await db.query('SAVEPOINT request_tamper');try{
+   await q("UPDATE public.warehouse_transfers SET notes='unbound QA edit' WHERE id=$1",[id]);
+   expect(await preview(id,items)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_TRANSFER_REQUEST_SOURCE_CHANGED'});
+  }finally{await db.query('ROLLBACK TO SAVEPOINT request_tamper');await db.query('RELEASE SAVEPOINT request_tamper');}
+
   expect(await preview(id,items.map(x=>({...x,quantity:3})))).toMatchObject({success:false,error:'TRANSFER_ITEMS_CHANGED'});
-  expect(await revision()).toBe(0);
+  expect(await revision()).toBe(1);
   await db.query('SAVEPOINT native_unbound_transfer');
   try{
    await db.query("CREATE OR REPLACE FUNCTION private.fiscal_product_transfer_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT false $qa$");
@@ -127,7 +148,7 @@ describe.skipIf(!local)('Jonas inactive prospective selected same-branch warehou
   }finally{await db.query('ROLLBACK TO SAVEPOINT native_unbound_transfer');await db.query('RELEASE SAVEPOINT native_unbound_transfer');}
   expect(await proj()).toEqual(opening);
   expect(await preview(id,items)).toMatchObject({success:true});
-  expect(await revision()).toBe(1);expect(await revision(ids.branchB)).toBe(0);
+  expect(await revision()).toBe(2);expect(await revision(ids.branchB)).toBe(0);
   expect(await balances()).toEqual(expect.arrayContaining([{warehouse_id:ids.whA,qty:3},{warehouse_id:secondWh,qty:6}]));
   const proof=(await q('SELECT effective_date::text AS work_date,quantity::float8 AS qty,recorded_cost::float8 AS cost,ledger_ids FROM private.fiscal_product_transfer_source WHERE transfer_id=$1',[id]))[0];
   expect(proof.work_date).toBe(today);expect(proof.qty).toBe(2);expect(proof.cost).toBe(10);expect(proof.ledger_ids).toHaveLength(2);
@@ -135,17 +156,17 @@ describe.skipIf(!local)('Jonas inactive prospective selected same-branch warehou
   expect(ledger).toEqual([{warehouse_id:ids.whA,qty:-2,cost:5},{warehouse_id:secondWh,qty:2,cost:5}]);
   const projected=await proj();
   expect(projected,JSON.stringify({projected,lots:await q("SELECT id,batch_number,quantity,unit_cost,source_type,source_id,warehouse_id FROM public.inventory_batches WHERE product_id=$1",[product]),ledger:await q("SELECT id,batch_number,quantity,unit_cost,reference_type,reference_id,before_qty,after_qty FROM public.inventory_ledger WHERE product_id=$1",[product])})).toMatchObject({success:true,ready:false,old_boundary_digest:oldDigest,old_origin_digest:opening.old_origin_digest,old_destination_digest:opening.old_destination_digest,from_opening_quantity:5,from_opening_value:25,to_opening_quantity:4,to_opening_value:20,transfer_quantity:2,transfer_value:10,from_ending_quantity:3,from_ending_value:15,to_ending_quantity:6,to_ending_value:30,operational_from_quantity:3,operational_to_quantity:6,branch_net_transfer_quantity:0,branch_net_transfer_value:0,journal_expected:false,transfer_id:id,ledger_ids:proof.ledger_ids,received_lot_id:expect.any(String)});
-  expect(await approve(id)).toMatchObject({success:false,error:'INVALID_STATUS'});expect(await revision()).toBe(1);
+  expect(await approve(id)).toMatchObject({success:false,error:'INVALID_STATUS'});expect(await revision()).toBe(2);
   expect((await state()).saved).toBe(frozen.saved);expect((await state()).journals).toBe(frozen.journals);
-  const fault=await create(1),beforeFault=await state(),qtyBefore=await balances();
+  const fault=await createBound(1),beforeFault=await state(),qtyBefore=await balances();
   await db.query('SAVEPOINT proof_failure');
   try{
    await db.query("CREATE FUNCTION private.qa_product_transfer_fault() RETURNS trigger LANGUAGE plpgsql AS $qa$ BEGIN RAISE EXCEPTION 'QA_PRODUCT_TRANSFER_PROOF_FAILURE';END;$qa$; CREATE TRIGGER qa_product_transfer_fault BEFORE INSERT ON private.fiscal_product_transfer_source FOR EACH ROW EXECUTE FUNCTION private.qa_product_transfer_fault()");
    expect(await approve(fault)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'QA_PRODUCT_TRANSFER_PROOF_FAILURE'});
-   expect(await state()).toEqual(beforeFault);expect(await balances()).toEqual(qtyBefore);expect(await revision()).toBe(1);
+   expect(await state()).toEqual(beforeFault);expect(await balances()).toEqual(qtyBefore);expect(await revision()).toBe(3);
   }finally{await db.query('ROLLBACK TO SAVEPOINT proof_failure');await db.query('RELEASE SAVEPOINT proof_failure');}
   expect(await proj()).toEqual(projected);
-  expect(await approve(fault)).toMatchObject({success:true});expect(await revision()).toBe(2);
+  expect(await approve(fault)).toMatchObject({success:true});expect(await revision()).toBe(4);
   expect(await proj()).toMatchObject({success:false,error:'FISCAL_TRANSFER_REPORT_MOVEMENT_UNSUPPORTED'});
   expect((await state()).saved).toBe(frozen.saved);expect((await state()).journals).toBe(frozen.journals);
  });

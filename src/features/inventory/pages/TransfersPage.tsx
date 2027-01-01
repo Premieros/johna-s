@@ -282,6 +282,12 @@ export function TransfersPage() {
         TRANSFER_UNIT_MISMATCH: 'وحدة الخامة مختلفة بين المصدر والوجهة. صحح التعريف قبل التحويل.',
         DESTINATION_ITEM_REQUIRED: 'تعذر تحديد الخامة المطابقة في فرع الوجهة.',
         DESTINATION_ITEM_BRANCH_MISMATCH: 'الخامة المطابقة لا تنتمي إلى فرع الوجهة أو تعريفها غير صحيح.',
+        FISCAL_TRANSFER_PREFLIGHT_UNAVAILABLE:'تعذر التحقق من فترة التحويل؛ لم يُسجل أي طلب.',
+        FISCAL_TRANSFER_REQUEST_NOT_READY:'لا يمكن إنشاء طلب التحويل في الفترة الجديدة قبل اكتمال ربط المصادر.',
+        FISCAL_TRANSFER_REQUEST_SCOPE_UNSUPPORTED:'هذا التحويل غير متاح بعد في الفترة الجديدة؛ راجع الفرع والمخزن والخامة.',
+        FISCAL_TRANSFER_REQUEST_DATE_UNKNOWN:'تاريخ يوم العمل غير مؤكد؛ حدّث الشاشة قبل التحويل.',
+        FISCAL_TRANSFER_INTENT_STORAGE_REQUIRED:'تعذر حفظ معرّف المحاولة؛ لم يُرسل الطلب.',
+        FISCAL_TRANSFER_REQUEST_OPERATION_CONFLICT:'توجد محاولة سابقة مختلفة؛ راجع سجل التحويلات أولاً.',
       };
       const code = String(result?.error || '');
       if (code === 'INSUFFICIENT_RAW_STOCK' || code === 'INSUFFICIENT_STOCK') {
