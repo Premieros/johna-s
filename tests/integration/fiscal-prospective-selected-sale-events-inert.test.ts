@@ -75,6 +75,7 @@ describe.skipIf(!local).each([{late:false},{late:true}])('inert selected sale te
   const decision=await runAsPersist(db,ids.users.super_admin,'SELECT public.decide_manager_approval($1,true,$2) r',[(request.rows[0].r as {request_id:string}).request_id,'QA independent approval']);
   expect(decision.error).toBeUndefined();expect(decision.rows[0].r).toMatchObject({success:true,status:'approved'});
   const r=await runAsPersist(db,ids.users.cashier,'SELECT public.process_refund($1,$2::jsonb,$3) r',[id,JSON.stringify(items),reason]);expect(r.error).toBeUndefined();expect(r.rows[0].r,JSON.stringify(r.rows[0].r)).toMatchObject({success:true,refunded_amount:20,fully_refunded:true});
+  if(receipt)expect((await db.query("SELECT status FROM private.fiscal_manager_approval_event WHERE request_id=$1 ORDER BY committed_revision",[(request.rows[0].r as {request_id:string}).request_id])).rows).toEqual([{status:'pending'},{status:'approved'},{status:'consumed'}]);
  }
  beforeAll(async()=>{
   db=openDb(url!);await db.connect();await db.query('BEGIN');await db.query("SET LOCAL TIME ZONE 'Africa/Cairo'");ids=await seedRlsFixture(db);available=await canImpersonate(db);if(!available)return;
@@ -91,7 +92,7 @@ describe.skipIf(!local).each([{late:false},{late:true}])('inert selected sale te
     ((work_date+start_time) AT TIME ZONE 'Africa/Cairo') today_start FROM d`,[late])).rows[0];
   today=dates.today;through=dates.through;oldStart=dates.old_start;oldEnd=dates.old_end;todayStart=dates.today_start;
   await db.query("UPDATE public.shifts SET opened_at=$2,status='open',closed_at=NULL WHERE id=$1",[ids.shiftA,todayStart]);
-  await db.query(`INSERT INTO public.business_day_state(branch_id,business_date,started_at,updated_at) VALUES($1,$2,$3,now()) ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at`,[ids.branchA,today,todayStart]);
+  await db.query(`INSERT INTO public.business_day_state(branch_id,business_date,started_at,updated_at) VALUES($1,$2,$3,now()) ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at`,[ids.branchA,today,oldEnd]);
   await db.query('INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start,evidence_revision) VALUES($1,$2,$3,0)',[ids.branchA,org,through]);
   product=randomUUID();unit=randomUUID();
   await db.query('UPDATE public.warehouses SET is_default=(id=$1::uuid) WHERE branch_id=$2',[ids.whA,ids.branchA]);
@@ -132,7 +133,7 @@ describe.skipIf(!local).each([{late:false},{late:true}])('inert selected sale te
   expect(await read(oldSale,today)).toMatchObject({success:false,error:'FISCAL_SALES_EVENT_UNPINNED',recorded_event:null});
   // Inactive defaults are preserved in deployed source. Only disposable
   // native rollback transaction enables the existing independently tested stages.
-  for(const name of ['fiscal_stage_ready','fiscal_sale_stage_ready','fiscal_split_sale_stage_ready','fiscal_refund_stage_ready','fiscal_split_refund_stage_ready']){
+  for(const name of ['fiscal_stage_ready','fiscal_sale_stage_ready','fiscal_split_sale_stage_ready','fiscal_refund_stage_ready','fiscal_split_refund_stage_ready','fiscal_manager_approval_ready']){
    await db.query('CREATE OR REPLACE FUNCTION private.'+name+'(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$');
   }
   const beforeSales=(await db.query("SELECT md5(jsonb_agg(to_jsonb(s) ORDER BY id)::text) d FROM public.sales s WHERE branch_id=$1",[ids.branchA])).rows[0].d;

@@ -9,6 +9,7 @@ const local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostn
 type Result={success?:boolean;error?:string;detail?:string;stock_count_id?:string;items_applied?:number;replay?:boolean;ready?:boolean};
 for(const alternateCutoff of [false,true])describe.skipIf(!local)('actual prospective approved raw count latest recorded price both directions '+(alternateCutoff?'branch-specific cutoff':'midnight cutoff'),()=>{
  let db:pg.Client,ids:RlsIds,available=false,org='',day='',oldDay='',oldClose='',oldDigest='';
+ const oldApproval=randomUUID();
  const rawPlus=randomUUID(),rawMinus=randomUUID(),rawMissing=randomUUID(),unit=randomUUID(),rawMultiPlus=randomUUID(),rawMultiMinus=randomUUID(),rawMultiKnown=randomUUID(),rawZeroA=randomUUID(),rawZeroB=randomUUID(),rawDirectPlus=randomUUID(),rawDirectMinus=randomUUID(),rawDirectMissing=randomUUID(),rawDirectRollback=randomUUID(),extraWarehouse=randomUUID();
  async function q(sql:string,args:unknown[]=[]){return (await db.query(sql,args)).rows;}
  async function call(sql:string,args:unknown[],actor=ids.users.branch_manager){
@@ -61,6 +62,7 @@ for(const alternateCutoff of [false,true])describe.skipIf(!local)('actual prospe
   await q("INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start,evidence_revision) VALUES($1,$2,$3,0)",[ids.branchA,org,oldDay]);
   oldClose=(await q("INSERT INTO public.daily_closes(branch_id,business_date,status,closed_at,created_at,report_snapshot) VALUES($1,$2,'closed',private.business_day_fixed_cutoff($1,$2),private.business_day_fixed_cutoff($1,$2),jsonb_build_object('success',true,'business_day_mode','fixed_time','window_start',private.business_day_fixed_cutoff($1,$2::date-1),'window_end',private.business_day_fixed_cutoff($1,$2))) RETURNING id",[ids.branchA,oldDay]))[0].id;
   oldDigest=(await q('SELECT md5(to_jsonb(c)::text) d FROM public.daily_closes c WHERE id=$1',[oldClose]))[0].d;
+  await q("INSERT INTO public.approval_requests(id,branch_id,requester_id,action_type,entity_type,entity_id,payload,reason,created_at,expires_at) VALUES($1,$2,$3,'discount','order',$4,'{\"discount_amount\":99}','QA old request',private.business_day_fixed_cutoff($2,$5)-interval '1 hour',now()+interval '10 minutes')",[oldApproval,ids.branchA,ids.users.cashier,ids.rows.orders.own,oldDay]);
   const capture=randomUUID(),receipt=randomUUID(),boundary={[ids.branchA]:{daily_close_id:oldClose,digest:oldDigest,window_end:(await q('SELECT private.business_day_fixed_cutoff($1,$2) d',[ids.branchA,oldDay]))[0].d,confirmed_new_start:day}};
   await q("INSERT INTO private.fiscal_prospective_capture(id,organization_id,request_id,owner_id,through_date,branch_revisions,boundaries) VALUES($1,$2,$3,$4,$5,$6,$7)",[capture,org,randomUUID(),ids.users.owner,oldDay,{[ids.branchA]:0},boundary]);
   await q("INSERT INTO private.fiscal_prospective_receipt(id,organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'{}','{}')",[receipt,org,capture,randomUUID(),ids.users.owner,oldDay,{[ids.branchA]:0},boundary]);
@@ -309,6 +311,33 @@ for(const alternateCutoff of [false,true])describe.skipIf(!local)('actual prospe
   }finally{await db.query('ROLLBACK TO SAVEPOINT raw_price_receipt_failure');await db.query('RELEASE SAVEPOINT raw_price_receipt_failure');}
   expect((await q('SELECT md5(to_jsonb(c)::text) d FROM public.daily_closes c WHERE id=$1',[oldClose]))[0].d).toBe(oldDigest);
   expect((await q("SELECT has_function_privilege('anon','public.process_fiscal_raw_price(uuid,uuid,uuid,date,text,numeric,text)','execute') anon,has_function_privilege('service_role','public.process_fiscal_raw_price(uuid,uuid,uuid,date,text,numeric,text)','execute') service"))[0]).toEqual({anon:false,service:false});
+ });
+ it('binds actual manager request, duplicate, decision and consumption to its current branch workday',async ctx=>{
+  if(!available)return ctx.skip();
+  const base=await revision(),order=ids.rows.orders.own;
+  const request=(amount:number,actor=ids.users.cashier)=>call("SELECT public.request_manager_approval('discount','order',$1,jsonb_build_object('discount_amount',$2::numeric),'QA current approval') r",[order,amount],actor) as Promise<Result&{request_id:string;status:string;duplicate?:boolean}>;
+  expect((await q('SELECT private.fiscal_manager_approval_ready($1) ok',[org]))[0].ok).toBe(false);
+  await expect(request(1)).rejects.toThrow();
+  await q("CREATE OR REPLACE FUNCTION private.fiscal_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$SELECT true$$; CREATE OR REPLACE FUNCTION private.fiscal_manager_approval_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$SELECT true$$");
+  await q("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role='branch_manager'",[JSON.stringify(['approvals.review'])]);
+  await expect(request(99)).rejects.toThrow();
+  await expect(call("SELECT public.decide_manager_approval($1,true,'QA old decision') r",[oldApproval])).rejects.toThrow();
+  expect((await q('SELECT status FROM public.approval_requests WHERE id=$1',[oldApproval]))[0].status).toBe('pending');
+  expect(await revision()).toBe(base);
+  expect(await request(1,ids.users.cashier_b)).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
+  const req=await request(1);expect(req).toMatchObject({success:true,status:'pending'});expect(req.request_id).toBeTruthy();
+  expect(await request(1)).toMatchObject({success:true,request_id:req.request_id,status:'pending',duplicate:true});
+  expect(await revision()).toBe(base+1);
+  expect(await call("SELECT public.decide_manager_approval($1,true,'QA manager decision') r",[req.request_id],ids.users.cashier)).toMatchObject({success:false});
+  expect(await call("SELECT public.decide_manager_approval($1,true,'QA manager decision') r",[req.request_id])).toMatchObject({success:true,status:'approved'});
+  const consume=()=>call("SELECT public.consume_manager_approval($1,'discount',$2) r",[req.request_id,order],ids.users.cashier);
+  expect(await consume()).toMatchObject({success:true});expect(await consume()).toMatchObject({success:false,error:'APPROVAL_REQUIRED',status:'consumed'});
+  expect(await revision()).toBe(base+3);
+  const events=await q('SELECT status,previous_status,actor_id,work_date::text AS work_day,committed_revision::int rev FROM private.fiscal_manager_approval_event WHERE request_id=$1 ORDER BY committed_revision',[req.request_id]);
+  expect(events).toEqual([{status:'pending',previous_status:null,actor_id:ids.users.cashier,work_day:day,rev:base+1},{status:'approved',previous_status:'pending',actor_id:ids.users.branch_manager,work_day:day,rev:base+2},{status:'consumed',previous_status:'approved',actor_id:ids.users.cashier,work_day:day,rev:base+3}]);
+  const reject=await request(2);expect(await call("SELECT public.decide_manager_approval($1,false,'QA rejected') r",[reject.request_id])).toMatchObject({success:true,status:'rejected'});
+  expect(await revision()).toBe(base+5);
+  expect((await q("SELECT md5(to_jsonb(c)::text) d FROM public.daily_closes c WHERE id=$1",[oldClose]))[0].d).toBe(oldDigest);
  });
 
 });
