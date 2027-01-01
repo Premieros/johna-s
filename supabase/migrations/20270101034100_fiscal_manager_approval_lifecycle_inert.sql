@@ -16,6 +16,7 @@ CREATE TRIGGER fiscal_manager_approval_immutable BEFORE UPDATE OR DELETE ON priv
 CREATE FUNCTION private.fiscal_manager_approval_event_guard() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET timezone='UTC' AS $$
 DECLARE b uuid;org uuid;r private.fiscal_prospective_receipt%ROWTYPE;actor uuid:=auth.uid();day date;start_at timestamptz;end_at timestamptz;prior private.fiscal_manager_approval_event%ROWTYPE;revision bigint;old_digest text;new_digest text;
 BEGIN
+ IF TG_OP='UPDATE' AND NEW.branch_id IS DISTINCT FROM OLD.branch_id AND EXISTS(SELECT 1 FROM private.fiscal_prospective_receipt r JOIN public.branches br ON br.organization_id=r.organization_id WHERE br.id IN(OLD.branch_id,NEW.branch_id)) THEN RAISE EXCEPTION 'FISCAL_MANAGER_APPROVAL_SCOPE_UNKNOWN'; END IF;
  b:=CASE WHEN TG_OP='DELETE' THEN OLD.branch_id ELSE NEW.branch_id END;
  SELECT organization_id INTO org FROM public.branches WHERE id=b;
  IF org IS NULL THEN RAISE EXCEPTION 'FISCAL_MANAGER_APPROVAL_SCOPE_UNKNOWN'; END IF;

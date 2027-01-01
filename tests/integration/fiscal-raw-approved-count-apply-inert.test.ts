@@ -337,6 +337,10 @@ for(const alternateCutoff of [false,true])describe.skipIf(!local)('actual prospe
   expect(events).toEqual([{status:'pending',previous_status:null,actor_id:ids.users.cashier,work_day:day,rev:base+1},{status:'approved',previous_status:'pending',actor_id:ids.users.branch_manager,work_day:day,rev:base+2},{status:'consumed',previous_status:'approved',actor_id:ids.users.cashier,work_day:day,rev:base+3}]);
   const reject=await request(2);expect(await call("SELECT public.decide_manager_approval($1,false,'QA rejected') r",[reject.request_id])).toMatchObject({success:true,status:'rejected'});
   expect(await revision()).toBe(base+5);
+  await db.query('SAVEPOINT approval_scope_transfer');try{
+   await expect(q("UPDATE public.approval_requests SET branch_id=$2,entity_id=$3 WHERE id=$1",[req.request_id,ids.branchB,ids.rows.orders.other])).rejects.toThrow('FISCAL_MANAGER_APPROVAL_SCOPE_UNKNOWN');
+  }finally{await db.query('ROLLBACK TO SAVEPOINT approval_scope_transfer');await db.query('RELEASE SAVEPOINT approval_scope_transfer');}
+  expect(await revision()).toBe(base+5);
   expect((await q("SELECT md5(to_jsonb(c)::text) d FROM public.daily_closes c WHERE id=$1",[oldClose]))[0].d).toBe(oldDigest);
  });
 
