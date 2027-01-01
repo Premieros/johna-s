@@ -174,6 +174,33 @@ describe.skipIf(!local)('actual prospective approved raw count latest recorded p
   const zeroResult=await call('SELECT public.apply_stock_count($1) r',[zeroMulti]);expect(JSON.stringify(zeroResult)).toContain('FISCAL_RAW_MULTICOUNT_NET_VARIANCE_UNSUPPORTED');
   expect(await qty(rawZeroA)).toBe(5);expect(await qty(rawZeroB)).toBe(5);expect(await revision()).toBe(24);
   expect((await q("SELECT count(*)::int n FROM public.inventory_ledger WHERE reference_type='stock_count' AND reference_id=ANY($1::uuid[])",[[missingMulti,zeroMulti]]))[0].n).toBe(0);
+  expect((await q('SELECT private.fiscal_raw_multicount_zero_ready($1) ok',[org]))[0].ok).toBe(false);
+  await q("CREATE OR REPLACE FUNCTION private.fiscal_raw_multicount_zero_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$SELECT true$$");
+  await db.query('SAVEPOINT zero_receipt_rollback');try{
+   await q("CREATE FUNCTION private.qa_zero_count_receipt_fail() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'QA_ZERO_COUNT_RECEIPT_FAILURE'; END $f$; CREATE TRIGGER qa_zero_count_receipt_fail BEFORE INSERT ON private.fiscal_raw_multicount_zero_apply_source FOR EACH ROW EXECUTE FUNCTION private.qa_zero_count_receipt_fail();");
+   const failed=await call('SELECT public.apply_stock_count($1) r',[zeroMulti]);expect(failed.success).toBe(false);
+   expect(await qty(rawZeroA)).toBe(5);expect(await qty(rawZeroB)).toBe(5);expect(await revision()).toBe(24);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT zero_receipt_rollback');await db.query('RELEASE SAVEPOINT zero_receipt_rollback');}
+  const zeroApplied=await call('SELECT public.apply_stock_count($1) r',[zeroMulti]);
+  expect(zeroApplied,JSON.stringify(zeroApplied)).toMatchObject({success:true,items_applied:2,journal_entry_id:null});
+  expect(await qty(rawZeroA)).toBe(6);expect(await qty(rawZeroB)).toBe(4);expect(await revision()).toBe(25);
+  expect((await q("SELECT count(*)::int n FROM public.journal_entries WHERE reference_type='stock_count' AND reference_id=$1",[zeroMulti]))[0].n).toBe(0);
+  const zeroSources=await q("SELECT raw_material_id,approved_unit_cost::float8 cost,approved_price_source source,approved_price_ref ref,effective_date::text work_date,before_quantity::float8 before_qty,counted_quantity::float8 counted,ledger_id,journal_id FROM private.fiscal_raw_multicount_zero_apply_source WHERE stock_count_id=$1",[zeroMulti]);
+  expect(zeroSources).toHaveLength(2);
+  for(const [raw,target] of [[rawZeroA,6],[rawZeroB,4]] as const){
+   const source=zeroSources.find(x=>x.raw_material_id===raw);
+   expect(source).toMatchObject({cost:7,source:'pricing',ref:'QA-APPROVED-'+raw,work_date:day,before_qty:5,counted:target,journal_id:null});
+   expect((await q("SELECT quantity::float8 q,unit_cost::float8 cost,total_cost::float8 value,approved_cost_basis basis FROM public.inventory_ledger WHERE id=$1",[source.ledger_id]))[0]).toEqual({q:target-5,cost:7,value:(target-5)*7,basis:'approved_last_known'});
+   const report=await call("SELECT public.get_fiscal_recorded_financial_archive($1,$2,$2,'inventory',NULL,'raw_material',$3,$4) r",[ids.branchA,day,raw,ids.whA],ids.users.owner);
+   expect(report,JSON.stringify(report)).toMatchObject({success:true,period_side:'new',full_quantity:null,full_value:null,recorded_raw_count_movement:{success:true,recorded_count_available:true,recorded_count_documents:1,recorded_quantity_delta:target-5,recorded_approved_movement_value:(target-5)*7,approved_price_basis:true,recorded_zero_net_documents:1,opening_assessed:false,full_balance:false}});
+  }
+  await db.query('SAVEPOINT zero_sibling_report');try{
+   await q("UPDATE public.stock_count_items SET counted_quantity=counted_quantity+1 WHERE stock_count_id=$1 AND raw_material_id=$2",[zeroMulti,rawZeroB]);
+   const report=await call("SELECT public.get_fiscal_recorded_financial_archive($1,$2,$2,'inventory',NULL,'raw_material',$3,$4) r",[ids.branchA,day,rawZeroA,ids.whA],ids.users.owner);
+   expect(report).toMatchObject({success:true,full_quantity:null,full_value:null,recorded_raw_count_movement:{success:false,error:'FISCAL_RAW_COUNT_REPORT_SOURCE_CHANGED'}});
+  }finally{await db.query('ROLLBACK TO SAVEPOINT zero_sibling_report');await db.query('RELEASE SAVEPOINT zero_sibling_report');}
+  expect((await call('SELECT public.apply_stock_count($1) r',[zeroMulti])).success).toBe(false);expect(await revision()).toBe(25);
+
   expect((await q('SELECT md5(to_jsonb(c)::text) d FROM public.daily_closes c WHERE id=$1',[oldClose]))[0].d).toBe(oldDigest);
 
  });
