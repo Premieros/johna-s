@@ -14,7 +14,7 @@ BEGIN
  OR jsonb_typeof(r.product_batch_ids) IS DISTINCT FROM 'array' OR jsonb_typeof(r.product_stock_transaction_ids) IS DISTINCT FROM 'array' OR jsonb_typeof(r.ledger_ids) IS DISTINCT FROM 'array'
  OR NOT r.product_batch_ids ? p_lot::text OR r.result->>'purchase_id' IS DISTINCT FROM p_purchase::text OR r.result->>'success' IS DISTINCT FROM 'true'
  OR r.request->>'date' IS DISTINCT FROM r.work_date::text OR r.request->>'treasury' IS DISTINCT FROM r.funding_treasury_id::text
- OR NOT EXISTS(SELECT 1 FROM public.branches b WHERE b.id=p_branch AND b.organization_id=r.organization_id AND b.is_active)
+ OR NOT EXISTS(SELECT 1 FROM public.branches br WHERE br.id=p_branch AND br.organization_id=r.organization_id AND br.is_active)
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SELECTED_BATCH_RECEIPT_UNKNOWN'); END IF;
  n:=jsonb_array_length(r.request->'items');
  IF jsonb_array_length(r.product_batch_ids)<>n OR jsonb_array_length(r.product_stock_transaction_ids)<>n OR jsonb_array_length(r.ledger_ids)<>n
