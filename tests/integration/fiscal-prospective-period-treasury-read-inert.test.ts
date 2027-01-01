@@ -138,7 +138,8 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
    await db.query('SAVEPOINT writer_after_receipt');
    try{
     let result:unknown;
-    try{result=await as(ids.users.super_admin,query,[...args]);}catch(e){result=String(e);}
+    await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.super_admin]);
+    try{result=(await db.query<{r:unknown}>(query,[...args])).rows[0].r;}catch(e){result=String(e);}
     expect(JSON.stringify(result)).toContain('FISCAL_UNBOUND_WRITER_AFTER_RECEIPT');
    }
    finally{await db.query('ROLLBACK TO SAVEPOINT writer_after_receipt');await db.query('RELEASE SAVEPOINT writer_after_receipt');}
