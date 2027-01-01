@@ -440,6 +440,10 @@ const messages: Record<string, { ar: string; en: string }> = {
     ar: 'هذا الطلب ملغى بالفعل. ارجع إلى الطلبات الحالية؛ لا يمكن استئنافه أو تعديله.',
     en: 'This order has already been cancelled. Return to active orders; it cannot be resumed or edited.',
   },
+  ORDER_LOAD_FAILED: {
+    ar: 'تعذر تحميل بيانات الطلب. ارجع إلى الطلبات الحالية وأعد فتحه. إذا تكرر الخطأ أبلغ المسؤول بالرقم المرجعي.',
+    en: 'Order details could not be loaded. Return to active orders and reopen it. If the error repeats, report the reference to an administrator.',
+  },
   ORDER_NOT_FOUND: {
     ar: 'الطلب غير متاح في الشاشة الحالية. قد يكون منتهيًا أو خارج نطاق الوصول؛ ارجع إلى الطلبات الحالية.',
     en: 'The order is unavailable in this workspace. It may have ended or be outside your access; return to active orders.',
