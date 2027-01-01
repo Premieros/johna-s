@@ -29,11 +29,16 @@ function fiscalCountMessage(code:string,isAr:boolean):string {
   switch(code){
    case 'FISCAL_COUNT_DOCUMENT_SCOPE_UNSUPPORTED':
    case 'FISCAL_COUNT_DOCUMENT_SOURCE_UNSUPPORTED':
-    return isAr?'هذه المسودة لا تدعم الجرد الكامل أو عدة بنود بعد إغلاق الفترة. أنشئ جرداً جزئياً جديداً لبند واحد بكمية فعلية.':'After period close, this draft supports only one measured item in a new partial count.';
+    return isAr?'هذا النوع من الجرد غير متاح للفترة الحالية. استخدم جرداً جزئياً أو دورياً بخامات محددة وكميات فعلية.':'This count type is not supported for the current period. Use a partial or cycle count with explicit measured raw items.';
+   case 'FISCAL_RAW_MULTICOUNT_NOT_READY':
    case 'FISCAL_COUNT_DOCUMENT_PREFLIGHT_UNAVAILABLE':
    case 'FISCAL_COUNT_DOCUMENT_NOT_READY':
    case 'FISCAL_COUNT_DOCUMENT_FAILED':
     return isAr?'تعذر تأكيد مسار الجرد للفترة الحالية. لم يُعتمد التغيير.':'The current-period count path could not be confirmed. No change was approved.';
+   case 'FISCAL_RAW_MULTICOUNT_NET_VARIANCE_UNSUPPORTED':
+    return isAr?'صافي قيمة فروق الجرد غير مدعوم في هذا المسار. لم يتغير المخزون.':'The net count variance is not supported in this path. No stock was changed.';
+   case 'FISCAL_RAW_COUNT_APPROVED_PRICE_UNAVAILABLE':
+    return isAr?'لا توجد لكل الخامات أسعار معتمدة يمكن إثباتها. لم يتغير المخزون.':'Not every raw item has a verified approved price. No stock was changed.';
    case 'FISCAL_COUNT_DOCUMENT_SOURCE_CHANGED':
    case 'FISCAL_COUNT_DOCUMENT_OPERATION_CONFLICT':
     return isAr?'تغيرت بيانات الجرد أثناء الطلب. أعد فتح الجرد وراجع الكميات.':'The count changed during this request. Reopen it and review the quantities.';

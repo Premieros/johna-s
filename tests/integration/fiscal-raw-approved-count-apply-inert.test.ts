@@ -9,7 +9,7 @@ const local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostn
 type Result={success?:boolean;error?:string;detail?:string;stock_count_id?:string;items_applied?:number;replay?:boolean;ready?:boolean};
 describe.skipIf(!local)('actual prospective approved raw count latest recorded price both directions',()=>{
  let db:pg.Client,ids:RlsIds,available=false,org='',day='',oldDay='',oldClose='',oldDigest='';
- const rawPlus=randomUUID(),rawMinus=randomUUID(),rawMissing=randomUUID(),unit=randomUUID();
+ const rawPlus=randomUUID(),rawMinus=randomUUID(),rawMissing=randomUUID(),unit=randomUUID(),rawMultiPlus=randomUUID(),rawMultiMinus=randomUUID(),rawMultiKnown=randomUUID(),rawZeroA=randomUUID(),rawZeroB=randomUUID();
  async function q(sql:string,args:unknown[]=[]){return (await db.query(sql,args)).rows;}
  async function call(sql:string,args:unknown[],actor=ids.users.branch_manager){
   await db.query('SAVEPOINT fiscal_raw_count_rpc');try{
@@ -41,13 +41,13 @@ describe.skipIf(!local)('actual prospective approved raw count latest recorded p
   await q("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role='branch_manager'",[JSON.stringify(['inventory.count.create','inventory.count.submit','inventory.count.approve','inventory.count.apply','inventory.count.reject'])]);
   await q("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role='owner'",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','inventory.view','inventory.ledger.view','warehouses.view','raw_materials.view'])]);
   await q("INSERT INTO public.units(id,code,name,symbol,is_active) VALUES($1,$2,'QA raw count unit','qa',true)",[unit,'QA-COUNT-'+unit]);
-  for(const raw of [rawPlus,rawMinus,rawMissing]){
+  for(const raw of [rawPlus,rawMinus,rawMissing,rawMultiPlus,rawMultiMinus,rawMultiKnown,rawZeroA,rawZeroB]){
    await q("INSERT INTO public.raw_materials(id,code,name,branch_id,unit_id,default_cost,is_active) VALUES($1,$2,'QA raw count',$3,$4,$5,true)",[raw,'QA-RC-'+raw,ids.branchA,unit,raw===rawMissing?0:5]);
    await q("INSERT INTO public.raw_material_inventory(raw_material_id,branch_id,quantity,avg_cost) VALUES($1,$2,5,5)",[raw,ids.branchA]);
    await q("INSERT INTO public.raw_material_batches(raw_material_id,branch_id,warehouse_id,batch_number,quantity,unit_cost,source_type,created_at) VALUES($1,$2,$3,$4,5,5,'opening','2020-01-01')",[raw,ids.branchA,ids.whA,'QA-LOT-'+raw]);
    await q("INSERT INTO public.inventory_ledger(raw_material_id,branch_id,warehouse_id,quantity,unit_cost,total_cost,before_qty,after_qty,entry_type,reference_type,created_at) VALUES($1,$2,$3,5,5,25,0,5,'adjustment','opening','2020-01-01')",[raw,ids.branchA,ids.whA]);
    await activateApprovedRawFixture(db,ids.branchA,ids.whA,raw);
-   if(raw!==rawMissing)await q("INSERT INTO public.raw_material_price_events(raw_material_id,branch_id,unit_cost,reference_number,priced_at) VALUES($1,$2,7,$3,statement_timestamp())",[raw,ids.branchA,'QA-APPROVED-'+raw]);
+   if(raw!==rawMissing)await q("INSERT INTO public.raw_material_price_events(raw_material_id,branch_id,unit_cost,reference_number,priced_at) VALUES($1,$2,$4,$3,statement_timestamp())",[raw,ids.branchA,'QA-APPROVED-'+raw,raw===rawMultiPlus||raw===rawMultiKnown?9:7]);
   }
   await q("INSERT INTO public.branch_settings(branch_id,business_day_mode,business_day_start,business_day_end) VALUES($1,'fixed_time','00:00','00:00') ON CONFLICT(branch_id) DO UPDATE SET business_day_mode=EXCLUDED.business_day_mode,business_day_start=EXCLUDED.business_day_start,business_day_end=EXCLUDED.business_day_end",[ids.branchA]);
   day=(await q('SELECT private.current_fixed_business_date($1,now())::text d',[ids.branchA]))[0].d;
@@ -117,5 +117,64 @@ describe.skipIf(!local)('actual prospective approved raw count latest recorded p
   expect((await q("SELECT count(*)::int n FROM public.inventory_ledger WHERE reference_type='stock_count' AND reference_id=$1",[rejectedId]))[0].n).toBe(0);
   expect((await q('SELECT md5(to_jsonb(c)::text) d FROM public.daily_closes c WHERE id=$1',[oldClose]))[0].d).toBe(oldDigest);
   expect((await q("SELECT count(*)::int n FROM public.inventory_ledger WHERE reference_type='stock_count' AND reference_id=$1",[missing]))[0].n).toBe(0);
+  const entries=[{raw_material_id:rawMultiPlus,counted_quantity:7,reason:'QA plus counted'},{raw_material_id:rawMultiMinus,counted_quantity:4,reason:'QA minus counted'}];
+  const state=async(lines:unknown[],actor=ids.users.branch_manager)=>call("SELECT public.get_fiscal_count_document_state('create',$1,$2,NULL,'cycle',$3::jsonb) r",[ids.branchA,ids.whA,JSON.stringify(lines)],actor);
+  const createMulti=async(lines:unknown[])=>{
+   const op=randomUUID(),create=()=>call("SELECT public.process_fiscal_count_document_action($1,'create',$2,$3,$4,NULL,'cycle','QA raw multicount',$5::jsonb,NULL) r",[op,day,ids.branchA,ids.whA,JSON.stringify(lines)]);
+   const created=await create();expect(created,JSON.stringify(created)).toMatchObject({success:true,replay:false});const id=created.stock_count_id!;
+   expect(await create()).toMatchObject({success:true,replay:true,stock_count_id:id});
+   for(const action of ['submit','approve']){
+    const op=randomUUID(),step=()=>call("SELECT public.process_fiscal_count_document_action($1,$2,$3,NULL,NULL,$4,NULL,NULL,NULL,NULL) r",[op,action,day,id]);
+    expect(await step()).toMatchObject({success:true,replay:false});expect(await step()).toMatchObject({success:true,replay:true});
+   }
+   return id;
+  };
+  expect((await q('SELECT private.fiscal_raw_multicount_apply_ready($1) ok',[org]))[0].ok).toBe(false);
+  expect(await state(entries)).toMatchObject({success:true,ready:false,error:'FISCAL_COUNT_DOCUMENT_NOT_READY'});
+  expect((await state(entries,ids.users.cashier_b)).success).toBe(false);
+  await q("CREATE OR REPLACE FUNCTION private.fiscal_raw_multicount_apply_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$SELECT true$$");
+  expect(await state(entries)).toMatchObject({success:true,ready:true,business_date:day});
+  expect(await state([entries[0],entries[0]])).toMatchObject({success:true,ready:false,error:'FISCAL_COUNT_DOCUMENT_SCOPE_UNSUPPORTED'});
+  expect(await state([{...entries[0],unit_cost:0},entries[1]])).toMatchObject({success:true,ready:false,error:'FISCAL_COUNT_DOCUMENT_SCOPE_UNSUPPORTED'});
+  const multi=await createMulti(entries);expect(await revision()).toBe(17);
+  await db.query('SAVEPOINT stale_multi_count_document');try{
+   await q('UPDATE public.stock_count_items SET counted_quantity=8 WHERE stock_count_id=$1 AND raw_material_id=$2',[multi,rawMultiPlus]);
+   const stale=await call('SELECT public.apply_stock_count($1) r',[multi]);expect(stale.success).toBe(false);expect(JSON.stringify(stale)).toMatch(/FISCAL_COUNT_DOCUMENT_(SOURCE_CHANGED|INTENT_REQUIRED)/);
+   expect(await qty(rawMultiPlus)).toBe(5);expect(await qty(rawMultiMinus)).toBe(5);expect(await revision()).toBe(17);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT stale_multi_count_document');await db.query('RELEASE SAVEPOINT stale_multi_count_document');}
+  await db.query('SAVEPOINT multi_receipt_rollback');try{
+   await q("CREATE FUNCTION private.qa_multi_count_receipt_fail() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'QA_MULTICOUNT_RECEIPT_FAILURE'; END $f$; CREATE TRIGGER qa_multi_count_receipt_fail BEFORE INSERT ON private.fiscal_raw_multicount_apply_source FOR EACH ROW EXECUTE FUNCTION private.qa_multi_count_receipt_fail();");
+   const failed=await call('SELECT public.apply_stock_count($1) r',[multi]);expect(failed.success).toBe(false);expect(await qty(rawMultiPlus)).toBe(5);expect(await qty(rawMultiMinus)).toBe(5);expect(await revision()).toBe(17);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT multi_receipt_rollback');await db.query('RELEASE SAVEPOINT multi_receipt_rollback');}
+  const applied=await call('SELECT public.apply_stock_count($1) r',[multi]);expect(applied,JSON.stringify(applied)).toMatchObject({success:true,items_applied:2});
+  expect(await qty(rawMultiPlus)).toBe(7);expect(await qty(rawMultiMinus)).toBe(4);expect(await revision()).toBe(18);
+  const multiSources=await q("SELECT raw_material_id,approved_unit_cost::float8 cost,approved_price_source source,approved_price_ref ref,effective_date::text work_date,before_quantity::float8 before_qty,counted_quantity::float8 counted,ledger_id,journal_id FROM private.fiscal_raw_multicount_apply_source WHERE stock_count_id=$1",[multi]);
+  expect(multiSources).toHaveLength(2);expect(new Set(multiSources.map(x=>x.journal_id)).size).toBe(1);
+  for(const [raw,target,cost] of [[rawMultiPlus,7,9],[rawMultiMinus,4,7]] as const){
+   const source=multiSources.find(x=>x.raw_material_id===raw);
+   expect(source).toMatchObject({cost,source:'pricing',ref:'QA-APPROVED-'+raw,work_date:day,before_qty:5,counted:target});
+   expect((await q("SELECT quantity::float8 q,unit_cost::float8 cost,total_cost::float8 value,approved_cost_basis basis FROM public.inventory_ledger WHERE id=$1",[source.ledger_id]))[0]).toEqual({q:target-5,cost,value:(target-5)*cost,basis:'approved_last_known'});
+   expect((await q("SELECT unit_cost::float8 cost FROM public.raw_material_batches WHERE batch_number=$1",['QA-LOT-'+raw]))[0].cost).toBe(5);
+   const report=await call("SELECT public.get_fiscal_recorded_financial_archive($1,$2,$2,'inventory',NULL,'raw_material',$3,$4) r",[ids.branchA,day,raw,ids.whA],ids.users.owner);
+   expect(report,JSON.stringify(report)).toMatchObject({success:true,period_side:'new',full_quantity:null,full_value:null,recorded_raw_count_movement:{success:true,recorded_count_available:true,recorded_count_documents:1,recorded_quantity_delta:target-5,recorded_approved_movement_value:(target-5)*cost,approved_price_basis:true,opening_assessed:false,full_balance:false}});
+  }
+  const journal=await q("SELECT l.account_id,l.debit::float8 debit,l.credit::float8 credit FROM public.journal_entry_lines l WHERE l.journal_entry_id=$1",[multiSources[0].journal_id]);
+  const rm=(await q("SELECT public.resolve_account_key($1,'inventory_rm') id",[ids.branchA]))[0].id,variance=(await q("SELECT public.resolve_account_key($1,'stock_variance') id",[ids.branchA]))[0].id;
+  expect(journal).toEqual(expect.arrayContaining([{account_id:rm,debit:11,credit:0},{account_id:variance,debit:0,credit:11}]));expect(journal).toHaveLength(2);
+  expect((await call('SELECT public.apply_stock_count($1) r',[multi])).success).toBe(false);expect(await revision()).toBe(18);
+  await db.query('SAVEPOINT multi_sibling_report');try{
+   await q("UPDATE public.stock_count_items SET counted_quantity=counted_quantity+1 WHERE stock_count_id=$1 AND raw_material_id=$2",[multi,rawMultiMinus]);
+   const report=await call("SELECT public.get_fiscal_recorded_financial_archive($1,$2,$2,'inventory',NULL,'raw_material',$3,$4) r",[ids.branchA,day,rawMultiPlus,ids.whA],ids.users.owner);
+   expect(report).toMatchObject({success:true,full_quantity:null,full_value:null,recorded_raw_count_movement:{success:false,error:'FISCAL_RAW_COUNT_REPORT_SOURCE_CHANGED'}});
+  }finally{await db.query('ROLLBACK TO SAVEPOINT multi_sibling_report');await db.query('RELEASE SAVEPOINT multi_sibling_report');}
+  const missingMulti=await createMulti([{raw_material_id:rawMultiKnown,counted_quantity:7,reason:'QA known'},{raw_material_id:rawMissing,counted_quantity:3,reason:'QA missing proof'}]);
+  const missingResult=await call('SELECT public.apply_stock_count($1) r',[missingMulti]);expect(JSON.stringify(missingResult)).toContain('FISCAL_RAW_COUNT_APPROVED_PRICE_UNAVAILABLE');
+  expect(await qty(rawMultiKnown)).toBe(5);expect(await qty(rawMissing)).toBe(5);expect(await revision()).toBe(21);
+  const zeroMulti=await createMulti([{raw_material_id:rawZeroA,counted_quantity:6,reason:'QA zero net'},{raw_material_id:rawZeroB,counted_quantity:4,reason:'QA zero net'}]);
+  const zeroResult=await call('SELECT public.apply_stock_count($1) r',[zeroMulti]);expect(JSON.stringify(zeroResult)).toContain('FISCAL_RAW_MULTICOUNT_NET_VARIANCE_UNSUPPORTED');
+  expect(await qty(rawZeroA)).toBe(5);expect(await qty(rawZeroB)).toBe(5);expect(await revision()).toBe(24);
+  expect((await q("SELECT count(*)::int n FROM public.inventory_ledger WHERE reference_type='stock_count' AND reference_id=ANY($1::uuid[])",[[missingMulti,zeroMulti]]))[0].n).toBe(0);
+  expect((await q('SELECT md5(to_jsonb(c)::text) d FROM public.daily_closes c WHERE id=$1',[oldClose]))[0].d).toBe(oldDigest);
+
  });
 });

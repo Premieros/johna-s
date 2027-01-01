@@ -173,3 +173,38 @@ test('receipt-era raw count draft uses dated operation through actual handoff',a
  await expect(page.getByTestId('raw-adjustment-count-context')).not.toBeVisible();
  expect(writes).toEqual([{path:'/rest/v1/rpc/process_fiscal_count_document_action',body:expect.objectContaining({p_action:'create',p_branch_id:BRANCH_ID,p_warehouse_id:SECOND_WAREHOUSE,p_count_type:'partial',p_business_date:'2027-01-01',p_operation_id:expect.any(String),p_items:[expect.objectContaining({raw_material_id:MATERIAL_ID,counted_quantity:3})]})}]);
 });
+
+test('receipt-era raw multi-count form admits exact two measured entries before save',async({page})=>{
+ await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
+ await mockInventoryBackend(page,true);
+ const second='00000000-0000-0000-0000-000000000076',secondMaterial={...material,id:second,name:'Synthetic Sugar',code:'QA-RM-2'};
+ await page.route(url=>url.origin===SUPABASE_ORIGIN&&url.pathname==='/rest/v1/raw_materials',route=>route.fulfill({json:[material,secondMaterial]}));
+ const admission:unknown[]=[],writes:unknown[]=[],legacy:unknown[]=[];let ready=false;
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_fiscal_count_document_state`,route=>{
+  admission.push(route.request().postDataJSON());
+  return route.fulfill({json:ready?{success:true,mode:'fiscal',ready:true,business_date:'2027-01-01',branch_id:BRANCH_ID,warehouse_id:WAREHOUSE_ID}:{success:true,mode:'fiscal',ready:false,error:'FISCAL_COUNT_DOCUMENT_NOT_READY'}});
+ });
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/process_fiscal_count_document_action`,route=>{
+  writes.push(route.request().postDataJSON());return route.fulfill({json:{success:true,stock_count_id:'00000000-0000-0000-0000-000000000077',replay:false}});
+ });
+ page.on('request',r=>{if(new URL(r.url()).pathname.endsWith('/rpc/create_stock_count'))legacy.push(r.postDataJSON());});
+ await login(page);await page.goto('/#/stock-counts');
+ await page.getByRole('button',{name:'New Count',exact:true}).click();
+ const panel=page.getByTestId('modal-panel');
+ await panel.getByLabel('Warehouse',{exact:true}).selectOption(WAREHOUSE_ID);
+ await panel.getByLabel('Count Type',{exact:true}).selectOption('cycle');
+ await panel.getByLabel('Raw material',{exact:true}).selectOption(MATERIAL_ID);
+ await panel.getByRole('spinbutton').first().fill('7');
+ await panel.getByRole('button',{name:'Add Item',exact:true}).click();
+ await panel.locator('select').nth(4).selectOption(second);
+ await panel.getByRole('spinbutton').nth(1).fill('4');
+ await panel.getByRole('button',{name:'Save Draft',exact:true}).click();
+ await expect.poll(()=>admission.length).toBe(1);
+ await expect(page.getByText('The current-period count path could not be confirmed. No change was approved.')).toBeVisible();
+ expect(writes).toEqual([]);expect(legacy).toEqual([]);
+ ready=true;await panel.getByRole('button',{name:'Save Draft',exact:true}).click();
+ await expect.poll(()=>writes.length).toBe(1);
+ expect(admission).toHaveLength(2);expect(legacy).toEqual([]);
+ expect(writes[0]).toMatchObject({p_action:'create',p_business_date:'2027-01-01',p_branch_id:BRANCH_ID,p_warehouse_id:WAREHOUSE_ID,p_count_type:'cycle',p_items:[{raw_material_id:MATERIAL_ID,product_id:null,counted_quantity:7},{raw_material_id:second,product_id:null,counted_quantity:4}]});
+ await expect(panel).not.toBeVisible();
+});
