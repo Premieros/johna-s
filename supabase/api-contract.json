@@ -1,5 +1,5 @@
 {
-  "generated_at": "2027-01-01T23:16:52.049Z",
+  "generated_at": "2027-01-01T23:40:50.640Z",
   "source": "scripts/db/gen-contract.js (extracted from src/api/domains + src)",
   "rpcs": [
     {
@@ -764,6 +764,18 @@
         "bundle_digest",
         "bundle_id",
         "keys",
+        "scope_digest",
+        "scope_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_owner_program_stock_page",
+      "params": [
+        "branch_id",
+        "bundle_digest",
+        "bundle_id",
+        "limit",
+        "offset",
         "scope_digest",
         "scope_id"
       ]

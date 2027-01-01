@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {accounting} from '@/api';
+import {OwnerProgramStockReview} from './OwnerProgramStockReview';
 import type {FiscalProgramBalanceBundle,FiscalProgramBalanceRow} from '@/api/domains/accounting';
 const hash=/^[0-9a-f]{32}$/;
 const fields=['recorded_event_count','unresolved_event_count','verified_journal_count','verified_inventory_movement_count','quantity_only_movement_count','unresolved_core_count','verified_cash_groups','unresolved_cash_groups','party_count','reconciled_party_count','no_recorded_party_count','unresolved_party_count','party_scope_blockers','stock_coordinate_count','stock_quantity_known_count','stock_value_known_count','stock_scope_issue_count'];
@@ -51,6 +52,7 @@ export function OwnerProgramBalanceReview({branch,scopeReference,scopeDigest,vis
   {m&&<div className="space-y-1" data-testid="owner-program-balance-summary">
    <p>{l('العملاء والموردون المطابقون','Matched customers/suppliers')}: {m.reconciled_party_count} / {m.party_count} · {l('بلا التزام مسجل','No recorded obligation')}: {m.no_recorded_party_count} · {l('تحتاج مطابقة','Needs reconciliation')}: {m.unresolved_party_count}</p>
    <p>{l('المخزون','Stock')}: {l('الكميات المطابقة','Matched quantities')} {m.stock_quantity_known_count}/{m.stock_coordinate_count} · {l('القيم المطابقة','Matched values')} {m.stock_value_known_count}/{m.stock_coordinate_count}</p>
+   {bundle?.bundle_reference&&bundle.bundle_digest&&<OwnerProgramStockReview key={bundle.bundle_reference} branch={branch} scopeReference={scopeReference} scopeDigest={scopeDigest} bundleReference={bundle.bundle_reference} bundleDigest={bundle.bundle_digest} ar={ar}/>}
    <p>{l('حركات الخزينة والدرج المطابقة','Matched treasury/drawer groups')}: {m.verified_cash_groups} · {l('غير مكتمل','Incomplete')}: {m.unresolved_cash_groups}</p>
    <p>{l('القيود المثبتة','Recorded journals')}: {m.verified_journal_count} · {l('حركات المخزون المثبتة','Recorded stock movements')}: {m.verified_inventory_movement_count} · {l('تحتاج مصدرًا أو تاريخًا','Need source or date evidence')}: {m.unresolved_core_count+m.unresolved_event_count}</p>
    <p>{l('هذه مراجعة مرصودة فقط؛ لم يُقفل الماضي أو يُعدّل أي رصيد.','This is a recorded-source review only; no historical lock or balance change.')}</p>

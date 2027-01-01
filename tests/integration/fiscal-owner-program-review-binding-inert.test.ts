@@ -103,7 +103,7 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
    for(const fn of ['submit_stock_count','approve_stock_count','apply_stock_count'])expect(await write(`SELECT public.${fn}($1) r`,[count.stock_count_id],ids.users.super_admin)).toMatchObject({success:true});return count.stock_count_id;
   };
   const productCount=await nativeCount({product_id:purchased,counted_quantity:productBalance+1,reason:'QA recorded surplus'});
-  expect(await write('SELECT public.set_raw_material_price($1,$2,6,$3) r',[rawId,ids.branchA,'QA explicit latest approved price'],ids.users.super_admin)).toMatchObject({success:true});
+  const approvedPrice=await write('SELECT public.set_raw_material_price($1,$2,6,$3) r',[rawId,ids.branchA,'QA explicit latest approved price'],ids.users.super_admin);expect(approvedPrice).toMatchObject({success:true,event_id:expect.any(String)});
   const rawCount=await nativeCount({raw_material_id:rawId,counted_quantity:rawBalance-1,reason:'QA recorded raw shortage'});
   const wasteCategory=randomUUID();await db.query("INSERT INTO public.waste_categories(id,name,name_en,is_active) VALUES($1,'QA observed waste','QA observed waste',true)",[wasteCategory]);
   const wasteId=await write("SELECT public.create_waste_entry($1,$2,'damaged',1,99,NULL,NULL,NULL,$3,$4,NULL) r",[ids.branchA,wasteCategory,purchased,ids.whA],ids.users.super_admin);
@@ -168,6 +168,18 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   expect(pg,JSON.stringify(pg)).toMatchObject({success:true,bundle_reference:program.bundle_reference,recorded_candidate_only:true,ready:false});
   expect((pg.rows as unknown[]).length).toBe(keys.length);
   expect(await read('SELECT public.get_fiscal_owner_program_balance_page($1,$2,$3,$4,$5,$6) r',pageArgs,ids.users.cashier_b)).toMatchObject({success:false,error:'FISCAL_PROGRAM_OWNER_SCOPE_REQUIRED'});
+  const stockPageSql='SELECT public.get_fiscal_owner_program_stock_page($1,$2,$3,$4,$5,$6,$7) r',stockPageArgs=[ids.branchA,result.scope_reference,result.scope_digest,program.bundle_reference,program.bundle_digest,0,25];
+  const stockPage=await read(stockPageSql,stockPageArgs);
+  expect(stockPage).toMatchObject({success:true,branch_id:ids.branchA,scope_reference:result.scope_reference,bundle_reference:program.bundle_reference,bundle_digest:program.bundle_digest,terminal_date:end,opening_date:opening,offset:0,limit:25,recorded_candidate_only:true,current_balance:false,historically_certified:false,ready:false});
+  expect(Number(stockPage.total)).toBeGreaterThan(0);
+  const stockRows=stockPage.rows as Array<{key:string;item_label:string|null;warehouse_label:string|null;terminal_quantity:number|null;terminal_recorded_value:number|null;usable:boolean}>;
+  expect(stockRows.length).toBe(Math.min(Number(stockPage.total),25));expect(new Set(stockRows.map(x=>x.key)).size).toBe(stockRows.length);
+  expect(stockRows.some(x=>typeof x.item_label==='string'&&typeof x.warehouse_label==='string')).toBe(true);
+  expect(JSON.stringify(stockRows)).not.toContain('source_manifest');
+  expect(await read(stockPageSql,stockPageArgs,ids.users.cashier_b)).toMatchObject({success:false,error:'FISCAL_PROGRAM_OWNER_SCOPE_REQUIRED'});
+  expect(await read(stockPageSql,[...stockPageArgs.slice(0,4),'0'.repeat(32),0,25])).toMatchObject({success:false,error:'FISCAL_PROGRAM_PAGE_INVALID'});
+  expect(await read(stockPageSql,[...stockPageArgs.slice(0,6),26])).toMatchObject({success:false,error:'FISCAL_PROGRAM_PAGE_INVALID'});
+
   const dry=await write('SELECT public.prepare_fiscal_owner_atomic_dry_run($1,$2,$3,$4) r',[ids.branchA,result.scope_reference,result.scope_digest,randomUUID()]);
   expect(dry,JSON.stringify(dry)).toMatchObject({success:true,owner_reporting_document_choices_bound:1,ready:false,opening_applied:false,receipt_created:false});
   const plan=await write('SELECT public.prepare_fiscal_owner_reporting_openings($1,$2,$3,$4) r',[ids.branchA,dry.dry_run_reference,dry.dry_run_digest,randomUUID()]);
@@ -188,9 +200,24 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   const openProof=(await db.query("SELECT x->'proof' proof FROM private.fiscal_owner_final_review_binding r CROSS JOIN LATERAL jsonb_array_elements(r.coverage_manifest)x WHERE r.id=$1 AND x->>'kind'='open_work'",[binding.binding_reference])).rows[0].proof;
   const expectedEvents=(await db.query("SELECT count(*)::int n FROM private.fiscal_late_existing_event e JOIN private.fiscal_owner_program_balance_bundle b ON b.observation_id=e.observation_id WHERE b.id=$1 AND e.branch_id=$2",[program.bundle_reference,ids.branchA])).rows[0].n;
   expect(openProof.event_coverage).toMatchObject({success:true,event_count:expectedEvents,financial_complete:false,event_coverage_digest:expect.stringMatching(/^[0-9a-f]{32}$/)});
-  expect(openProof.event_coverage.event_count).toBe(openProof.event_coverage.recorded_effect_count+openProof.event_coverage.event_unresolved_count);
+  expect(openProof.event_coverage.event_count).toBe(openProof.event_coverage.recorded_effect_count+openProof.event_coverage.recorded_metadata_count+openProof.event_coverage.event_unresolved_count);
   expect(openProof.event_coverage.event_unresolved_count).toBeGreaterThan(0);
   expect(openProof.event_coverage.recorded_effect_count).toBeGreaterThan(0);
+  expect(openProof.event_coverage.recorded_metadata_count).toBeGreaterThan(0);
+  expect(openProof.event_coverage.family_summary.raw_price_event.recorded_metadata_count).toBeGreaterThan(0);
+  await db.query("SELECT set_config('app.user_id',$1,true)",[owner]);
+  const priceProofSql="SELECT private.fiscal_late_explicit_price_metadata(b,e) proof FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='raw_price_event' AND e.source_id=$2";
+  expect((await db.query(priceProofSql,[program.bundle_reference,approvedPrice.event_id])).rows[0].proof).toMatchObject({recorded_pricing_metadata_only:true,financial_posting_certified:false,physical_stock_certified:false});
+  await db.query('SAVEPOINT altered_price_metadata');try{
+   await db.query('UPDATE public.raw_material_price_events SET unit_cost=unit_cost+1 WHERE id=$1',[approvedPrice.event_id]);
+   expect((await db.query(priceProofSql,[program.bundle_reference,approvedPrice.event_id])).rows[0].proof).toBeNull();
+  }finally{await db.query('ROLLBACK TO SAVEPOINT altered_price_metadata');await db.query('RELEASE SAVEPOINT altered_price_metadata');}
+  await db.query('SAVEPOINT altered_price_read_model');try{
+   await db.query("UPDATE private.raw_approved_price_read_model SET unit_cost=unit_cost+1 WHERE source_kind='raw_material_price_events' AND source_id=$1",[approvedPrice.event_id]);
+   expect((await db.query(priceProofSql,[program.bundle_reference,approvedPrice.event_id])).rows[0].proof).toBeNull();
+  }finally{await db.query('ROLLBACK TO SAVEPOINT altered_price_read_model');await db.query('RELEASE SAVEPOINT altered_price_read_model');}
+  expect((await db.query(priceProofSql,[program.bundle_reference,approvedPrice.event_id])).rows[0].proof).toMatchObject({recorded_pricing_metadata_only:true});
+
   expect(openProof.event_coverage.family_summary.sale.recorded_effect_count).toBeGreaterThan(0);
   expect(openProof.event_coverage.family_summary.sale_payment.recorded_effect_count).toBeGreaterThanOrEqual(2);
   expect(openProof.event_coverage.family_summary.purchase.recorded_effect_count).toBeGreaterThanOrEqual(2);
@@ -255,7 +282,7 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   expect(openProof.old_origin_count).toBeGreaterThan(0);
   expect(openProof.new_origin_count).toBeGreaterThan(0);
   expect(openProof.current_source_count).toBe(openProof.old_origin_count+openProof.new_origin_count+openProof.unresolved_count);
-  expect(final.open_work_boundaries).toEqual([expect.objectContaining({branch_id:ids.branchA,available:true,old_origin_count:openProof.old_origin_count,new_origin_count:openProof.new_origin_count,unresolved_count:openProof.unresolved_count,offline_queue_verified:false,event_count:expectedEvents,recorded_effect_count:openProof.event_coverage.recorded_effect_count,event_unresolved_count:openProof.event_coverage.event_unresolved_count})]);
+  expect(final.open_work_boundaries).toEqual([expect.objectContaining({branch_id:ids.branchA,available:true,old_origin_count:openProof.old_origin_count,new_origin_count:openProof.new_origin_count,unresolved_count:openProof.unresolved_count,offline_queue_verified:false,event_count:expectedEvents,recorded_effect_count:openProof.event_coverage.recorded_effect_count,recorded_metadata_count:openProof.event_coverage.recorded_metadata_count,event_unresolved_count:openProof.event_coverage.event_unresolved_count})]);
 
   expect(await write(bind,[...finalArgs,final.preview_digest,bindReq,true])).toMatchObject({success:true,binding_reference:binding.binding_reference});
   // A legitimate new operational posting after review invalidates the recorded program bundle.

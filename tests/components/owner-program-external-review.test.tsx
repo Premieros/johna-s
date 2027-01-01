@@ -1,10 +1,11 @@
 import {fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {beforeEach,describe,expect,it,vi} from 'vitest';
-const state=vi.hoisted(()=>({cardLoad:vi.fn(),cardSave:vi.fn(),program:vi.fn(),programPage:vi.fn(),preview:vi.fn(),bind:vi.fn()}));
-vi.mock('@/api',()=>({accounting:{getOwnerPeriodCardSettlementCandidates:state.cardLoad,saveOwnerPeriodCardSettlementCandidates:state.cardSave,prepareFiscalOwnerProgramBalances:state.program,getFiscalOwnerProgramBalancePage:state.programPage,getFiscalOwnerFinalReviewPreview:state.preview,bindFiscalOwnerFinalReview:state.bind}}));
+const state=vi.hoisted(()=>({cardLoad:vi.fn(),cardSave:vi.fn(),program:vi.fn(),programPage:vi.fn(),stockPage:vi.fn(),preview:vi.fn(),bind:vi.fn()}));
+vi.mock('@/api',()=>({accounting:{getOwnerPeriodCardSettlementCandidates:state.cardLoad,saveOwnerPeriodCardSettlementCandidates:state.cardSave,prepareFiscalOwnerProgramBalances:state.program,getFiscalOwnerProgramBalancePage:state.programPage,getFiscalOwnerProgramStockPage:state.stockPage,getFiscalOwnerFinalReviewPreview:state.preview,bindFiscalOwnerFinalReview:state.bind}}));
 vi.mock('@/hooks/useBranches',()=>({useBranches:()=>({branches:[{id:'A',name:'QA branch'}]})}));
 import {OwnerCardSettlementCandidates} from '@/features/reporting/OwnerCardSettlementCandidates';
 import {OwnerProgramBalanceReview,programNeedsNoReentry} from '@/features/reporting/OwnerProgramBalanceReview';
+import {OwnerProgramStockReview} from '@/features/reporting/OwnerProgramStockReview';
 import {OwnerFinalReviewBinding} from '@/features/reporting/OwnerFinalReviewBinding';
 const a='a'.repeat(32),b='b'.repeat(32),c='c'.repeat(32),d='d'.repeat(32),e='e'.repeat(32),f='f'.repeat(32);
 const safe={proposal_only:true,operational_balance_changed:false,period_sealed:false,historically_certified:false};
@@ -43,6 +44,18 @@ describe('actual owner evidence and recorded source controls',()=>{
   expect(await screen.findByTestId('owner-program-balance-summary')).toHaveTextContent('Matched customers/suppliers');
   await waitFor(()=>expect(onRows).toHaveBeenCalledWith({[c]:rows[0],[d]:rows[1]}));
   expect(programNeedsNoReentry(rows[0].status)).toBe(true);expect(programNeedsNoReentry(rows[1].status)).toBe(false);
+ });
+ it('reads exact archived warehouse coordinate values, never changes missing value to zero, and rejects stale scope',async()=>{
+  const page={success:true,branch_id:'A',scope_reference:'scope',bundle_reference:'bundle',bundle_digest:b,terminal_date:'2026-12-31',opening_date:'2027-01-01',offset:0,limit:25,total:1,rows:[{key:c,kind:'raw',item_label:'Archived raw',warehouse_label:'Archived warehouse',terminal_quantity:0,terminal_recorded_value:null,recorded_currency:null,new_movement_quantity_as_observed:2,quantity_as_observed:2,quantity_status:'recorded_quantity_reconciled',value_status:'unresolved',usable:true}],recorded_candidate_only:true,historically_certified:false,current_balance:false,operational_balance_changed:false,ready:false};
+  state.stockPage.mockResolvedValueOnce({data:page,error:null}).mockResolvedValueOnce({data:{...page,branch_id:'foreign'},error:null});
+  render(<OwnerProgramStockReview branch="A" scopeReference="scope" scopeDigest={a} bundleReference="bundle" bundleDigest={b} ar={false}/>);
+  const button=screen.getByRole('button',{name:'View recorded stock details'});fireEvent.click(button);
+  expect(await screen.findByText('Archived raw')).toBeVisible();
+  expect(screen.getByText('Archived warehouse')).toBeVisible();
+  const row=screen.getByRole('row',{name:/Archived raw/});expect(row).toHaveTextContent('Archived warehouse0—22');
+  expect(state.stockPage).toHaveBeenCalledWith({p_branch_id:'A',p_scope_id:'scope',p_scope_digest:a,p_bundle_id:'bundle',p_bundle_digest:b,p_offset:0,p_limit:25},expect.anything());
+  fireEvent.click(button);expect(await screen.findByRole('alert')).toHaveTextContent('Could not read the bound stock evidence.');
+  expect(screen.queryByText('Archived raw')).toBeNull();
  });
  it('requires a new recorded balance match after an operational source changes',async()=>{
   state.preview.mockResolvedValue({data:{success:false,error:'FISCAL_FINAL_REVIEW_PROGRAM_CHANGED'},error:null});

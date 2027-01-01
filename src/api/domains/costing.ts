@@ -46,7 +46,7 @@ async function rawPriceIntentKey(p:RawPriceInput){
  return 'jonas-fiscal-raw-price:'+Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
 }
 async function setRawPrice(p:RawPriceInput):ApiResult<RawPriceResult>{
- const direct=await rpc<RawPriceResult>('set_raw_material_price',p);
+ const direct:Awaited<ApiResult<RawPriceResult>>=await rpc('set_raw_material_price', p);
  const refusal=direct.error?.message||direct.data?.error||'';
  if(!refusal.includes('FISCAL_UNBOUND_WRITER_AFTER_RECEIPT'))return direct;
  let key:string;

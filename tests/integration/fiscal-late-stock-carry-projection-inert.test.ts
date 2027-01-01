@@ -66,6 +66,19 @@ describe.skipIf(!local)('whole recorded stock carry from actual current count wi
   const p=(await q(reader,[ids.branchA,proof.projection_reference,'product',product,ids.whA]))[0].r;
   expect(p,JSON.stringify(p)).toMatchObject({success:true,quantity_status:'recorded_quantity_reconciled',recorded_current_lot_quantity:7,recorded_old_quantity_candidate:5,verified_new_quantity_movement:2,value_status:'unresolved',recorded_old_value_candidate:null});
   expect((await q(sql,args))[0].r).toEqual(proof);
+  const terminal='SELECT private.fiscal_late_stock_terminal_coordinate($1,$2,$3,$4,$5,$6) r';
+  const rawArgs=[ids.branchA,proof.projection_reference,'raw',raw,ids.whA,through];
+  const rawTerminal=(await q(terminal,rawArgs))[0].r;
+  expect(rawTerminal).toMatchObject({success:true,terminal_date:through,opening_date:today,terminal_quantity:5,terminal_recorded_value:25,recorded_currency:'EGP',new_movement_quantity_as_observed:2,quantity_as_observed:7,new_recorded_movement_value_as_observed:14,receipt_bound:false,physical_count_verified:false,current_balance:false,complete:false});
+  expect((await q(terminal,[ids.branchA,proof.projection_reference,'product',product,ids.whA,through]))[0].r).toMatchObject({success:true,terminal_quantity:5,terminal_recorded_value:null});
+  expect((await q(terminal,[ids.branchA,proof.projection_reference,'raw',raw,ids.whB,through]))[0].r).toMatchObject({success:false});
+  expect((await q(terminal,[...rawArgs.slice(0,5),today]))[0].r).toMatchObject({success:false});
+  expect((await q('SELECT private.fiscal_late_stock_terminal_receipt($1,$2,$3,$4,$5) r',[ids.branchA,randomUUID(),'raw',raw,ids.whA]))[0].r).toMatchObject({success:false,error:'FISCAL_STOCK_RECEIPT_REQUIRED'});
+  await q('SAVEPOINT later_catalog');try{
+   await q('UPDATE public.raw_materials SET default_cost=99 WHERE id=$1',[raw]);
+   expect((await q(terminal,rawArgs))[0].r).toEqual(rawTerminal);
+  }finally{await q('ROLLBACK TO SAVEPOINT later_catalog');await q('RELEASE SAVEPOINT later_catalog');}
+
   await q("RESET app.user_id");
   expect(await q("SELECT id,md5(to_jsonb(x)::text) digest FROM public.inventory_ledger x WHERE id=ANY($1::bigint[]) ORDER BY id",[[rawOldLedger,prodOldLedger]])).toEqual(hashes);
   expect((await q("SELECT count(*)::int n FROM private.fiscal_prospective_receipt WHERE organization_id=$1",[org]))[0].n).toBe(0);

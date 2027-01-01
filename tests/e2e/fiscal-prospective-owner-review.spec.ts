@@ -76,6 +76,9 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
    const p=route.request().postDataJSON();programPrepares.push(p);
    return route.fulfill({json:{success:true,bundle_reference:'qa-program',bundle_digest:'a'.repeat(32),scope_reference:p.p_scope_id,scope_digest:p.p_scope_digest,summary:programSummary,program_recorded_sources_prepared:true,external_documents_required:['cash_count','bank_statement','card_provider_statements'],historically_certified:false,operational_balance_changed:false,opening_applied:false,receipt_created:false,source_financial_complete:false,ready:false}});
   }
+  if(path.endsWith('/rpc/get_fiscal_owner_program_stock_page')){
+   const p=route.request().postDataJSON();return route.fulfill({json:{success:true,branch_id:p.p_branch_id,scope_reference:p.p_scope_id,bundle_reference:p.p_bundle_id,bundle_digest:p.p_bundle_digest,terminal_date:'2026-12-31',opening_date:'2027-01-01',observed_at:'2027-01-01T03:00:00Z',offset:p.p_offset,limit:p.p_limit,total:1,rows:[{key:'7'.repeat(32),kind:'raw',item_label:'QA archived material',warehouse_label:'QA archived warehouse',terminal_quantity:5,terminal_recorded_value:null,recorded_currency:null,new_movement_quantity_as_observed:2,quantity_as_observed:7,quantity_status:'recorded_quantity_reconciled',value_status:'unresolved',usable:true}],recorded_candidate_only:true,historically_certified:false,current_balance:false,operational_balance_changed:false,ready:false}});
+  }
   if(path.endsWith('/rpc/get_fiscal_owner_program_balance_page')){
    const p=route.request().postDataJSON();const rows=(p.p_keys as string[]).map(key=>({key,status:key===evidenceKeys.warehouse?'recorded_stock_candidate':key===evidenceKeys.customer?'unresolved':'external_document_required',recorded_old_book_candidate:null,recorded_current_document_debt:null,stock_coordinates:key===evidenceKeys.warehouse?1:null,stock_quantity_known:key===evidenceKeys.warehouse?1:null,stock_value_known:key===evidenceKeys.warehouse?1:null}));
    return route.fulfill({json:{success:true,scope_reference:p.p_scope_id,bundle_reference:p.p_bundle_id,bundle_digest:p.p_bundle_digest,rows,recorded_candidate_only:true,historically_certified:false,operational_balance_changed:false,ready:false}});
@@ -193,7 +196,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   if(path.endsWith('/rpc/get_inventory_item_statement'))return route.fulfill({status:400,json:{message:'FISCAL_PERIOD_FINANCIAL_ARCHIVE_REQUIRED'}});
   if(path.endsWith('/rpc/get_fiscal_recorded_financial_archive')){
    const p=route.request().postDataJSON();archiveReads.push(p);
-   if(p.p_mode==='inventory')return route.fulfill({json:{success:true,branch_id:branch,period_side:'new',mode:'inventory',period_start:p.p_from,period_end:p.p_to,archive_available:false,complete:false,known_old_quantity:null,known_old_value:null,known_new_quantity:null,known_new_value:null,recorded_raw_count_movement:{success:true,recorded_count_available:true,recorded_count_documents:1,recorded_quantity_delta:-2,recorded_approved_movement_value:-14,approved_price_basis:true,opening_assessed:false,full_balance:false}}});
+   if(p.p_mode==='inventory')return route.fulfill({json:{success:true,branch_id:branch,period_side:'new',mode:'inventory',period_start:p.p_from,period_end:p.p_to,archive_available:false,complete:false,known_old_quantity:null,known_old_value:null,known_new_quantity:null,known_new_value:null,recorded_terminal_stock:{success:true,receipt_bound:true,branch_id:branch,item_kind:'raw',item_id:p.p_item_id,warehouse_id:p.p_warehouse_id,terminal_date:'2026-12-31',opening_date:'2027-01-01',observed_at:'2027-01-01T03:00:00Z',terminal_quantity:5,terminal_recorded_value:25,recorded_currency:'EGP',new_movement_quantity_as_observed:-2,quantity_as_observed:3,current_balance:false,physical_count_verified:false,complete:false},recorded_raw_count_movement:{success:true,recorded_count_available:true,recorded_count_documents:1,recorded_quantity_delta:-2,recorded_approved_movement_value:-14,approved_price_basis:true,opening_assessed:false,full_balance:false}}});
    return route.fulfill({json:{success:true,branch_id:branch,period_side:'old',mode:'ledger',period_start:p.p_from,period_end:p.p_to,
     archive_available:true,complete:false,posting_dates_only:true,date_conflicts:0,rows:[{entry_date:'2026-12-31',entry_number:'QA-ARCHIVED',account_code:'1000',account_name:'Cash',debit:20,credit:0}]}});
   }
@@ -351,6 +354,11 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const program=lateHoldings.getByTestId('owner-program-balance-review');
  await program.getByRole('button',{name:'Match recorded balances'}).click();
  await expect(program.getByTestId('owner-program-balance-summary')).toContainText('Matched quantities');
+ const stockReview=program.getByTestId('owner-program-stock-review');
+ await stockReview.getByRole('button',{name:'View recorded stock details'}).click();
+ await expect(stockReview.getByRole('row').filter({hasText:'QA archived material'})).toContainText('QA archived warehouse');
+ await expect(stockReview.getByRole('row').filter({hasText:'QA archived material'}).getByRole('cell').nth(3)).toHaveText('—');
+ await expect(stockReview).toContainText('Missing values are not zero');
  await expect(lateHoldings.getByTestId('program-coordinate-status').filter({hasText:'Matched stock candidate'})).toBeVisible();
  await expect(lateHoldings.getByLabel('QA Warehouse document status')).toHaveCount(0);
  expect(programPrepares).toEqual([{p_branch_id:branch,p_scope_id:'qa-holdings-late',p_scope_digest:'d'.repeat(32),p_request_id:expect.any(String)}]);
@@ -446,6 +454,12 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await expect(rawCount).toContainText('Recorded raw count movements at last approved price');
  await expect(rawCount).toContainText('14.00');
  await expect(rawCount).toContainText('movement value is not the full stock quantity or ending valuation');
+ const terminalStock=page.getByTestId('fiscal-recorded-terminal-stock');
+ await expect(terminalStock).toContainText('Terminal stock from recorded source');
+ await expect(terminalStock).toContainText('25.00');
+ await expect(terminalStock).toContainText('2026-12-31');
+ await expect(terminalStock).toContainText('2027-01-01');
+ await expect(terminalStock).toContainText('not physical count or today’s balance');
  expect(archiveReads[1]).toMatchObject({p_branch_id:branch,p_mode:'inventory',p_item_type:'raw_material',p_item_id:rawId,p_warehouse_id:warehouseId,p_from:'2027-01-01',p_to:'2027-01-01'});
  await page.evaluate(()=>{window.location.hash='/reports?type=sales&from=2026-12-31&to=2026-12-31';});
  await page.getByTestId('run-report-button').click();
