@@ -543,11 +543,13 @@ export function TreasuryPage() {
             <Button size="sm" variant="outline" disabled={loading || !effectiveBranchFilter} onClick={() => void loadOverview(true)}>{isAr ? 'تحديث الرصيد' : 'Refresh recorded balance'}</Button>
             <DataTable columns={balanceColumns} data={mainTreasuryAccounts} loading={loading || (!!effectiveBranchFilter && loadedScope !== scopeKey && !overviewError)} error={overviewError} emptyMessage={t('noData')} />
           </DesignPanel>
+          {periodBoundary?<p role="status" className="rounded border border-ui-border p-3">{isAr?'حركة الخزنة الرئيسية بين الفترات غير مرتبطة بمصدر الإغلاق بعد.':'Main treasury period movements are not yet bound to the closing source.'}</p>:<>
           {statementPanel}
           <DesignPanel title={isAr ? 'حركة الخزنة الرئيسية' : 'Main Treasury Movements'} testId="treasury-transactions-panel">
             <DataTable columns={txColumns} data={transactions} loading={txLoading} error={txError} emptyMessage={t('noData')} />
             <DesignPagination loaded={transactions.length} total={txTotal} hasMore={txHasMore} loadingMore={loadingMoreTx} onLoadMore={loadMoreTx} />
           </DesignPanel>
+          </>}
         </>
       )}
 
