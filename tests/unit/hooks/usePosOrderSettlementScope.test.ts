@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks=vi.hoisted(()=>({permissions:{canEditOrder:false,canDiscount:false},discount:vi.fn(),fetch:vi.fn(),invoice:vi.fn(),pay:vi.fn(),show:vi.fn(),base:{activeOrderId:'a',activeTable:null,orderType:'takeaway',tableId:null,cart:[],discountType:'amount' as 'amount'|'percent',discountAmount:0,paidAmount:0,paymentMethod:'cash',checkoutOpen:false,resetWorkspace:vi.fn(),setCheckoutOpen:vi.fn(),setPaidAmount:vi.fn(),setDiscountType:vi.fn(),setDiscountAmount:vi.fn()}}));
-vi.mock('@/api',()=>({supabase:{},floorPlan:{setCheckoutDiscount:mocks.discount}}));
+const mocks=vi.hoisted(()=>({permissions:{canEditOrder:false,canDiscount:false},discount:vi.fn(),transfer:vi.fn(),fetch:vi.fn(),invoice:vi.fn(),pay:vi.fn(),show:vi.fn(),base:{activeOrderId:'a',activeTable:null,orderType:'takeaway',tableId:null,cart:[],discountType:'amount' as 'amount'|'percent',discountAmount:0,paidAmount:0,paymentMethod:'cash',checkoutOpen:false,resetWorkspace:vi.fn(),setCheckoutOpen:vi.fn(),setPaidAmount:vi.fn(),setDiscountType:vi.fn(),setDiscountAmount:vi.fn()}}));
+vi.mock('@/api',()=>({supabase:{rpc:mocks.transfer},floorPlan:{setCheckoutDiscount:mocks.discount}}));
 vi.mock('@/context/LanguageContext',()=>({useLanguage:()=>({lang:'en',t:(s:string)=>s})}));
 vi.mock('@/components/Toast',()=>({useToast:()=>({show:mocks.show})}));
 vi.mock('@/features/pos/hooks/usePosPermissions',()=>({usePosPermissions:()=>mocks.permissions}));
@@ -217,4 +217,46 @@ it('clears a terminal server order instead of leaving its closed cart available 
  const {result}=renderHook(()=>usePosOrder(input));
  await act(async()=>{expect(await result.current.completeSale()).toBe(false);});
  expect(mocks.base.resetWorkspace).toHaveBeenCalledOnce();expect(mocks.pay).not.toHaveBeenCalled();
+});
+
+describe('bounded POS transfer diagnostics', () => {
+  it('keeps a known occupied-table guard separate from technical failures', async () => {
+    mocks.transfer.mockResolvedValueOnce({data:{success:false,error:'TARGET_TABLE_OCCUPIED'},error:null});
+    const {result}=renderHook(()=>usePosOrder(input));
+    await act(async()=>{expect(await result.current.transferOrderToTable('order-private','from-private','target-private')).toBe(false);});
+    expect(mocks.transfer).toHaveBeenCalledTimes(1);
+    expect(mocks.show).toHaveBeenCalledWith('The target table already has an active order.','error',{
+      action:'pos_order_transfer',source:'TARGET_TABLE_OCCUPIED',issueKind:'expected',
+    });
+  });
+  it('retains only the API identifier, never additional error payload', async () => {
+    mocks.transfer.mockResolvedValueOnce({data:null,error:{code:'PGRST116',message:'Ordinary visible message',details:'private-value',stack:'private-stack'}});
+    const {result}=renderHook(()=>usePosOrder(input));
+    await act(async()=>{expect(await result.current.transferOrderToTable('order-private','from-private','target-private')).toBe(false);});
+    expect(mocks.transfer).toHaveBeenCalledTimes(1);
+    expect(mocks.show).toHaveBeenCalledWith('Ordinary visible message','error',{
+      action:'pos_order_transfer',source:'PGRST116',issueKind:'technical',
+    });
+  });
+  it('keeps an unrecognized value technical and bounded without guessing a cause', async () => {
+    mocks.transfer.mockRejectedValueOnce({code:'PRIVATE_CUSTOMER_TOKEN',message:'private customer data'});
+    const {result}=renderHook(()=>usePosOrder(input));
+    await act(async()=>{expect(await result.current.transferOrderToTable('order-private','from-private','target-private')).toBe(false);});
+    expect(mocks.show).toHaveBeenCalledWith('Order transfer failed','error',{
+      action:'pos_order_transfer',source:'CLIENT_ERROR',issueKind:'technical',
+    });
+  });
+  it('preserves payment refusal and gives a distinct discount-save phase', async () => {
+    mocks.permissions.canDiscount=true;
+    mocks.fetch.mockResolvedValue(preview('a','branch-a','warehouse-a'));
+    mocks.discount.mockResolvedValueOnce({data:{success:false,error:'MANAGER_APPROVAL_REQUIRED'},error:null});
+    const {result,rerender}=renderHook(()=>usePosOrder(input));
+    act(()=>result.current.setDiscountAmount(5));
+    mocks.base.discountAmount=5; rerender();
+    await act(async()=>{expect(await result.current.completeSale()).toBe(false);});
+    expect(mocks.pay).not.toHaveBeenCalled();
+    expect(mocks.show).toHaveBeenCalledWith('MANAGER_APPROVAL_REQUIRED','error',{
+      action:'pos_settlement_discount_save',source:'MANAGER_APPROVAL_REQUIRED',issueKind:'expected',
+    });
+  });
 });
