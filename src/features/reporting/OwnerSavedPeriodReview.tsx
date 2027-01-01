@@ -5,6 +5,7 @@ import {useAuth} from '@/context/AuthContext';
 import {useLanguage} from '@/context/LanguageContext';
 import {useCan} from '@/lib/permissions';
 import {useReportPermissionVersion} from '@/hooks/useReportPermissionVersion';
+import {OwnerOpeningCandidates} from './OwnerOpeningCandidates';
 
 const statuses:Record<FiscalSavedPeriodReviewStatus,[string,string]>={
  recorded_consistent:['قفلة محفوظة متسقة زمنيًا','Saved close with consistent dates'],
@@ -113,6 +114,7 @@ function Review({branch,ar,onAuthorityLost}:{branch:string;ar:boolean;onAuthorit
     <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-sm"><thead><tr>{[l('الفرع','Branch'),l('التاريخ','Date'),l('حالة المصدر','Source status'),l('صافي النقدي المسجل','Recorded net cash'),l('الفيزا المسجلة','Recorded card'),l('عملة المصدر','Saved currency')].map(x=><th key={x} className="p-2 text-start">{x}</th>)}</tr></thead><tbody>{pageRows.map(r=><tr key={r.branch_id+':'+r.business_date} className="border-t"><td className="p-2">{result.branches?.find(b=>b.branch_id===r.branch_id)?.name}</td><td className="p-2">{r.business_date}</td><td className="p-2">{l(...statuses[r.source_status])}</td><td className="p-2 text-end">{money(r.recorded_cash)}</td><td className="p-2 text-end">{money(r.recorded_card)}</td><td className="p-2">{r.recorded_currency??'—'}</td></tr>)}</tbody></table></div>
     <div className="flex gap-3"><button type="button" disabled={page===0} onClick={()=>setPage(p=>p-1)}>{l('السابق','Previous')}</button><span>{filtered.length?page*25+1:0}–{Math.min((page+1)*25,filtered.length)} / {filtered.length}</span><button type="button" disabled={(page+1)*25>=filtered.length} onClick={()=>setPage(p=>p+1)}>{l('التالي','Next')}</button></div>
    </>}
+   {result&&period&&<OwnerOpeningCandidates key={period.from+':'+period.to} branch={branch} from={period.from} to={period.to} ar={ar}/>}
    <p>{l('المتبقي قبل الاعتماد: إثبات أرصدة الخزائن والبنوك والفيزا والمخزون والمديونيات، وإكمال حماية التسجيل والتقارير للفترتين.','Before confirmation: verify treasury, bank, card, inventory and party balances, and complete posting/report isolation for both periods.')}</p>
    <button type="button" disabled className="rounded border px-3 py-2 opacity-60">{l('اعتماد الإغلاق النهائي (غير متاح)','Confirm final close (unavailable)')}</button>
   </>}
