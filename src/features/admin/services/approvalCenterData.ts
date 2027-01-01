@@ -1,4 +1,4 @@
-import { supabase } from '@/api';
+import { supabase, inventory } from '@/api';
 
 export type ApprovalQueueItem = {
   source_type: 'manager_approval' | 'waste' | 'stock_count' | 'warehouse_transfer';
@@ -43,6 +43,10 @@ export async function decideOperationalApproval(params: {
   approve: boolean;
   reason: string | null;
 }): Promise<ApprovalDecisionResult> {
+  if(params.sourceType==='waste'){
+    const fiscal=await inventory.routeFiscalWasteAction(params.approve?'approve':'reject','approval_queue',null,params.sourceId,{reason:params.reason});
+    if(fiscal.handled)return fiscal.result||{success:false,error:'FISCAL_PRODUCT_WASTE_FAILED'};
+  }
   const { data, error } = await supabase.rpc('decide_operational_approval', {
     p_source_type: params.sourceType,
     p_source_id: params.sourceId,

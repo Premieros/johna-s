@@ -1,3 +1,4 @@
+import { fiscalWasteMessage } from '@/lib/fiscalWasteMessages';
 import { useMovementActors } from '@/hooks/useMovementActors';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Plus, Check, X, BarChart3 } from 'lucide-react';
@@ -125,7 +126,7 @@ export function WasteCenterPage() {
       setForm(EMPTY_FORM);
       void load();
     } catch (err) {
-      show(String((err as Error).message ?? err), 'error');
+      show(fiscalWasteMessage(String((err as Error).message ?? err),ar), 'error');
     }
   };
 
@@ -144,7 +145,7 @@ export function WasteCenterPage() {
       show(approve ? (ar ? 'تم الاعتماد' : 'Approved') : (ar ? 'تم الرفض' : 'Rejected'), 'success');
       void load();
     } catch (err) {
-      show(String((err as Error).message ?? err), 'error');
+      show(fiscalWasteMessage(String((err as Error).message ?? err),ar), 'error');
     }
   };
 

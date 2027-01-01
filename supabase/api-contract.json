@@ -755,6 +755,14 @@
       ]
     },
     {
+      "name": "get_fiscal_product_waste_state",
+      "params": [
+        "action",
+        "branch_id",
+        "waste_id"
+      ]
+    },
+    {
       "name": "get_fiscal_purchase_admission_state",
       "params": [
         "branch_id",
@@ -1434,6 +1442,19 @@
         "supplier_id",
         "treasury_id",
         "warehouse_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_product_waste_action",
+      "params": [
+        "action",
+        "branch_id",
+        "business_date",
+        "expected_digest",
+        "operation_id",
+        "origin",
+        "payload",
+        "waste_id"
       ]
     },
     {

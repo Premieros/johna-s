@@ -2,6 +2,36 @@ import type { ApiResult } from '../types';
 import type { RpcResult, LowStockAlertRow, StockValuationRow, StockValuationSummaryRow, ExpiringBatchRow, RawStockSummaryRow } from '@/lib/types';
 import { rpc } from '../rpc';
 
+type FiscalWasteAction='create'|'approve'|'reject';
+type FiscalWasteOrigin='direct'|'approval_queue';
+type FiscalWasteState=RpcResult & {mode?:'legacy'|'fiscal';ready?:boolean;business_date?:string;source_digest?:string|null};
+type FiscalWasteResult=RpcResult & {waste_id?:string;replay?:boolean;recorded_value?:number|null;gl_posted?:boolean};
+type WasteIntent={operation_id:string;business_date:string;source_digest:string|null};
+function getFiscalProductWasteState(p:{p_action:FiscalWasteAction;p_branch_id:string|null;p_waste_id:string|null}):ApiResult<FiscalWasteState>{return rpc('get_fiscal_product_waste_state',p);}
+function processFiscalProductWasteAction(p:{p_operation_id:string;p_action:FiscalWasteAction;p_origin:FiscalWasteOrigin;p_branch_id:string|null;p_waste_id:string|null;p_business_date:string;p_expected_digest:string|null;p_payload:Record<string,unknown>}):ApiResult<FiscalWasteResult>{return rpc('process_fiscal_product_waste_action',p);}
+async function routeFiscalWasteAction(action:FiscalWasteAction,origin:FiscalWasteOrigin,branch:string|null,waste:string|null,payload:Record<string,unknown>):Promise<{handled:boolean;result?:FiscalWasteResult}>{
+ const state=await getFiscalProductWasteState({p_action:action,p_branch_id:branch,p_waste_id:waste});
+ if(state.error)throw new Error(state.error.message);
+ if(state.data?.success!==true)return {handled:true,result:{success:false,error:state.data?.error||'FISCAL_PRODUCT_WASTE_NOT_READY'}};
+ if(state.data.mode==='legacy')return {handled:false};
+ if(state.data.mode!=='fiscal')return {handled:true,result:{success:false,error:'FISCAL_PRODUCT_WASTE_NOT_READY'}};
+ let key:string,pending:WasteIntent|null=null;
+ try{
+  const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([action,origin,branch,waste,payload])));
+  key='jonas-fiscal-waste:'+Array.from(new Uint8Array(h),x=>x.toString(16).padStart(2,'0')).join('');
+  const raw=sessionStorage.getItem(key);
+  if(raw){pending=JSON.parse(raw) as WasteIntent;if(typeof pending.operation_id!=='string'||typeof pending.business_date!=='string'||!(pending.source_digest===null||typeof pending.source_digest==='string'))throw Error('Invalid retry');}
+  else{
+   if(state.data.ready!==true||!state.data.business_date)return {handled:true,result:{success:false,error:state.data.error||'FISCAL_PRODUCT_WASTE_NOT_READY'}};
+   pending={operation_id:crypto.randomUUID(),business_date:state.data.business_date,source_digest:state.data.source_digest??null};sessionStorage.setItem(key,JSON.stringify(pending));
+  }
+ }catch{return {handled:true,result:{success:false,error:'FISCAL_PRODUCT_WASTE_OPERATION_ID_REQUIRED'}};}
+ if(!pending)return {handled:true,result:{success:false,error:'FISCAL_PRODUCT_WASTE_OPERATION_ID_REQUIRED'}};
+ const result=await processFiscalProductWasteAction({p_operation_id:pending.operation_id,p_action:action,p_origin:origin,p_branch_id:branch,p_waste_id:waste,p_business_date:pending.business_date,p_expected_digest:pending.source_digest,p_payload:payload});
+ if(result.error)throw new Error(result.error.message);
+ if(result.data)try{sessionStorage.removeItem(key);}catch{/* server receipt still guards exact retry */}
+ return {handled:true,result:result.data||{success:false,error:'FISCAL_PRODUCT_WASTE_FAILED'}};
+}
 export type FiscalRawDirectAdjustmentState={success:boolean;mode?:'legacy'|'fiscal';ready?:boolean;error?:string;business_date?:string;branch_id?:string;warehouse_id?:string;raw_material_id?:string;unit_id?:string;unit_name?:string;recorded_quantity?:number;approved_unit_cost?:number;price_source?:string;price_at?:string;price_source_digest?:string;stock_digest?:string;decrease_supported?:boolean};
 type TransferRequestInput = { p_from_warehouse_id: string; p_to_warehouse_id: string; p_branch_id: string; p_items: { item_type: 'raw_material'; item_id: string; destination_item_id: string; quantity: number; unit_cost: number }[]; p_reason: string | null; p_notes: string | null };
 type TransferRequestState={success:boolean;mode?:'legacy'|'fiscal';ready?:boolean;business_date?:string;error?:string};
@@ -94,6 +124,7 @@ function routeExistingCount(action:Exclude<CountDocumentAction,'create'>,countId
 }
 
 export const inventory = {
+  routeFiscalWasteAction,
   getRawMaterialStockSummary(p: { p_branch_id: string | null; p_offset: number; p_limit: number }): ApiResult<RawStockSummaryRow[]> { return rpc('get_raw_material_stock_summary', p); },
   adjustStock(p: { p_inventory_id: string; p_new_quantity: number; p_reason: string | null }): ApiResult<RpcResult> { return rpc('adjust_stock', p); },
   getFiscalRawDirectAdjustmentState(p:{p_branch_id:string;p_warehouse_id:string;p_raw_material_id:string},signal?:AbortSignal):ApiResult<FiscalRawDirectAdjustmentState>{return rpc('get_fiscal_raw_direct_adjustment_state',p,signal);},
