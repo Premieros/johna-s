@@ -10,14 +10,14 @@ const categories=[
  ['employee_receivable','مديونيات الموظفين','Employee receivables'],
  ['supplier_payable','مديونيات الموردين','Supplier payables'],['stock','المخزون','Stock']
 ] as const;
-export function BoundOwnerOpeningReview({branch,day,ar}:{branch:string;day:string;ar:boolean}){
+export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:string;day:string;ar:boolean;onBoundDay:(day:string|null)=>void}){
  const {branches}=useBranches();
  const [plan,setPlan]=useState<Plan|null>(null),[error,setError]=useState(false),[busy,setBusy]=useState(false);
  const [choices,setChoices]=useState<Record<string,Record<string,{mode:string;reason:string;amount:string}>>>({});
  const [validated,setValidated]=useState(false);
  const generation=useRef(0);
  const controller=useRef<AbortController|null>(null);
- useEffect(()=>()=>{generation.current++;controller.current?.abort();},[]);
+ useEffect(()=>()=>{generation.current++;controller.current?.abort();onBoundDay(null);},[onBoundDay]);
  const label=(a:string,b:string)=>ar?a:b;
  async function request(check:boolean){
   if(busy)return;
@@ -48,10 +48,10 @@ export function BoundOwnerOpeningReview({branch,day,ar}:{branch:string;day:strin
    if(token!==generation.current)return;
    const p=result.data;
    if(result.error||p?.success!==true||p.through_date!==day||p.ready!==false||p.owner_confirmation_available!==false||p.opening_applied!==false||p.receipt_created!==false||!p.source_digest||!p.proposals?.[branch]||Object.keys(p.proposals).some(id=>!branches.some(b=>b.id===id&&b.is_active))){
-    setPlan(null);setChoices({});setError(true);return;
+    setPlan(null);onBoundDay(null);setChoices({});setError(true);return;
    }
-   setPlan(p);if(!check)setChoices({});else setValidated(true);
-  }catch{if(token===generation.current){setPlan(null);setChoices({});setError(true);}}
+   setPlan(p);onBoundDay(day);if(!check)setChoices({});else setValidated(true);
+  }catch{if(token===generation.current){setPlan(null);onBoundDay(null);setChoices({});setError(true);}}
   finally{if(token===generation.current)setBusy(false);}
  }
  function edit(id:string,category:string,patch:Partial<{mode:string;reason:string;amount:string}>){
