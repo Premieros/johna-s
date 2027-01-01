@@ -7,7 +7,7 @@ const url=getDbUrl(),local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new
 describe.skipIf(!local)('actual owner recorded source bundle and explicit final review binding',()=>{
  let db:pg.Client,ids:RlsIds,available=false,org='',cashId='',cashName='';
  let start='',end='',opening='';
- beforeAll(async()=>{db=openDb(url!);await db.connect();await db.query('BEGIN');ids=await seedRlsFixture(db);available=await canImpersonate(db);if(!available)return;
+ beforeAll(async()=>{db=openDb(url!);await db.connect();await db.query("BEGIN; SET LOCAL timezone='Africa/Cairo'");ids=await seedRlsFixture(db);available=await canImpersonate(db);if(!available)return;
   const dates=(await db.query("SELECT (date_trunc('month',d)-interval '1 month')::date::text start,(date_trunc('month',d)::date-1)::text stop,date_trunc('month',d)::date::text opening,d::text today FROM (SELECT (statement_timestamp() AT TIME ZONE 'Africa/Cairo')::date d)x")).rows[0];start=dates.start;end=dates.stop;opening=dates.opening;
   await db.query("INSERT INTO public.branch_settings(branch_id,currency,business_day_mode,business_day_start,business_day_end) VALUES($1,'EGP','fixed_time','00:00','00:00') ON CONFLICT(branch_id) DO UPDATE SET currency='EGP',business_day_mode=excluded.business_day_mode,business_day_start=excluded.business_day_start,business_day_end=excluded.business_day_end",[ids.branchA]);
   await db.query("INSERT INTO public.business_day_state(branch_id,business_date,started_at,updated_at) VALUES($1,$2,transaction_timestamp(),transaction_timestamp()) ON CONFLICT(branch_id) DO UPDATE SET business_date=excluded.business_date,started_at=excluded.started_at,updated_at=excluded.updated_at",[ids.branchA,dates.today]);
@@ -16,6 +16,9 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   const a=(await db.query<{id:string;account_name:string}>("SELECT id,account_name FROM public.treasury_accounts WHERE branch_id=$1 AND account_type='cash' AND scope='branch' AND is_active ORDER BY is_primary DESC,id LIMIT 1",[ids.branchA])).rows[0];cashId=a.id;cashName=a.account_name;
   const times=(await db.query("SELECT ($1::date::timestamp AT TIME ZONE 'Africa/Cairo') ws,($2::date::timestamp AT TIME ZONE 'Africa/Cairo') we",[end,opening])).rows[0];
   await db.query("INSERT INTO public.daily_closes(branch_id,business_date,status,created_at,closed_at,report_snapshot) VALUES($1,$2,'closed',$3,$3,$4::jsonb)",[ids.branchA,end,times.we,JSON.stringify({success:true,business_day_mode:'fixed_time',window_start:(times.ws as Date).toISOString(),window_end:(times.we as Date).toISOString(),cash_after_outflows:18.45,cash_sales:18.45,currency:'EGP',payment_methods:[{method:'card',sales_total:12}]})]);
+  // Current fixture includes a new-period open shift; add a prior-origin shift as a separate outstanding item.
+  // The source is left open, never force-closed, and is rolled back with the synthetic test transaction.
+  await db.query("INSERT INTO public.shifts(branch_id,cashier_id,opened_at,created_at,status,opening_amount) VALUES($1,$2,$3::timestamptz-interval '1 hour',$3::timestamptz-interval '1 hour','open',0)",[ids.branchA,ids.users.owner,times.we]);
  },30000);
  afterAll(async()=>{if(db){await db.query('ROLLBACK').catch(()=>{});await db.end();}});
  it('prepares actual program source evidence and binds the exact owner-reviewed external card proposal, never seals',async ctx=>{
@@ -84,7 +87,13 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   const matrix=(await db.query("SELECT coverage_manifest FROM private.fiscal_owner_final_review_binding WHERE id=$1",[binding.binding_reference])).rows[0].coverage_manifest as Array<{kind:string;covered:boolean;status:string}>;
   expect(matrix.length).toBe(final.coverage_count);
   expect(matrix.filter(x=>!x.covered).length).toBe(final.coverage_unresolved_count);
-  expect(matrix).toEqual(expect.arrayContaining([expect.objectContaining({kind:'treasury',covered:true,status:'OWNER_EXTERNAL_DOCUMENT_BOUND'}),expect.objectContaining({kind:'open_work',covered:false,status:'OPEN_WORK_OR_OFFLINE_WRITER_FENCE_UNVERIFIED'})]));
+  expect(matrix).toEqual(expect.arrayContaining([expect.objectContaining({kind:'treasury',covered:true,status:'OWNER_EXTERNAL_DOCUMENT_BOUND'}),expect.objectContaining({kind:'open_work',covered:false,status:'OLD_PERIOD_OPEN_WORK_REQUIRES_RESOLUTION',proof:expect.objectContaining({success:true,historical_status_verified:false,offline_queue_verified:false,writer_fence_proven:false})})]));
+  const openProof=(await db.query("SELECT x->'proof' proof FROM private.fiscal_owner_final_review_binding r CROSS JOIN LATERAL jsonb_array_elements(r.coverage_manifest)x WHERE r.id=$1 AND x->>'kind'='open_work'",[binding.binding_reference])).rows[0].proof;
+  expect(openProof.old_origin_count).toBeGreaterThan(0);
+  expect(openProof.new_origin_count).toBeGreaterThan(0);
+  expect(openProof.current_source_count).toBe(openProof.old_origin_count+openProof.new_origin_count+openProof.unresolved_count);
+  expect(final.open_work_boundaries).toEqual([expect.objectContaining({branch_id:ids.branchA,available:true,old_origin_count:openProof.old_origin_count,new_origin_count:openProof.new_origin_count,unresolved_count:openProof.unresolved_count,offline_queue_verified:false})]);
+
   expect(await write(bind,[...finalArgs,final.preview_digest,bindReq,true])).toMatchObject({success:true,binding_reference:binding.binding_reference});
   // A legitimate new operational posting after review invalidates the recorded program bundle.
   // The owner must obtain a fresh source view; no booking is replayed or adjusted.
@@ -99,6 +108,14 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   expect(['FISCAL_FINAL_REVIEW_PROGRAM_CHANGED','FISCAL_FINAL_REVIEW_SOURCE_CHANGED']).toContain(staleProgram.error);
   expect(await write(bind,[...finalArgs,final.preview_digest,randomUUID(),true])).toMatchObject({success:false});
   await db.query('ROLLBACK TO SAVEPOINT changed_program');
+  // Normalizing timestamps is not permission to accept a changed historical report.
+  await db.query('SAVEPOINT changed_terminal');
+  await db.query("UPDATE public.daily_closes SET report_snapshot=report_snapshot||jsonb_build_object('cash_after_outflows',999) WHERE branch_id=$1 AND business_date=$2",[ids.branchA,end]);
+  await db.query("SELECT set_config('app.user_id',$1,true)",[owner]);
+  const terminal=(await db.query("SELECT private.fiscal_late_existing_windows(a,statement_timestamp()) windows FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_observed_archive a ON a.id=b.archive_id WHERE b.id=$1",[program.bundle_reference])).rows[0].windows;
+  expect(terminal).toEqual(expect.arrayContaining([expect.objectContaining({branch:ids.branchA,terminal_valid:false,terminal_digest:null})]));
+  expect(await write(bind,[...finalArgs,final.preview_digest,randomUUID(),true])).toMatchObject({success:false});
+  await db.query('ROLLBACK TO SAVEPOINT changed_terminal');
   const alternate={[cardKey]:{mode:'documented_none',all_providers:true,document_date:opening,reference:'QA changed documented none'}};
   const newer=await write('SELECT public.save_owner_period_card_settlement_candidates($1,$2,$3,$4,$5,$6,$7::jsonb) r',[ids.branchA,start,end,cardScope.scope_digest,randomUUID(),'branches',JSON.stringify(alternate)]);
   expect(newer).toMatchObject({success:true,scope_complete:true});
