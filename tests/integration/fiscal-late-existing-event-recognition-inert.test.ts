@@ -33,10 +33,12 @@ describe.skipIf(!local)('existing post-cutoff source date recognition (no replay
   // Synthetic existing rows, not replayed through any posting function.
   async function journal(label:string,effective:string,at:Date){return row("INSERT INTO public.journal_entries(entry_number,branch_id,entry_date,description,created_at) VALUES($1,$2,$3,'QA source',$4) RETURNING id",[label+randomUUID(),ids.branchA,effective,at]);}
   src.journal=await journal('J',day,overnight);src.old=await journal('OLD',through,oldEvent);src.late=await journal('LATE',through,overnight);src.conflict=await journal('CONFLICT',next,overnight);src.gap=await journal('GAP',next,gap);
+  await q("INSERT INTO public.journal_entry_lines(journal_entry_id,account_id,debit,credit,created_at) VALUES($1,$2,10,0,$4),($1,$3,0,10,$4)",[src.journal,ids.coaCashA,ids.coaBankA,overnight]);
   src.open=await row("INSERT INTO public.journal_entries(entry_number,branch_id,entry_date,description,created_at) VALUES($1,$2,$3,'QA open',clock_timestamp()) RETURNING id",[randomUUID(),ids.branchA,today]);
   const sh=await row("INSERT INTO public.shifts(branch_id,cashier_id,opened_at,closed_at,status,opening_amount,created_at) VALUES($1,$2,$3,$4,'closed',0,$3) RETURNING id",[ids.branchA,ids.users.cashier,cutoff,newEnd]);
   src.drawer=await row("INSERT INTO public.shift_operations(shift_id,operation_type,amount,payment_method,created_at) VALUES($1,'sale',10,'cash',$2) RETURNING id",[sh,overnight]);
-  src.inventory=await row("INSERT INTO public.inventory_ledger(product_id,branch_id,warehouse_id,quantity,unit_cost,total_cost,entry_type,reference_number,created_at) VALUES($1,$2,$3,1,10,10,'sale',$4,$5) RETURNING id",[ids.prodA,ids.branchA,ids.whA,randomUUID(),overnight]);
+  src.inventory=await row("INSERT INTO public.inventory_ledger(product_id,branch_id,warehouse_id,quantity,unit_cost,total_cost,before_qty,after_qty,entry_type,reference_number,created_at) VALUES($1,$2,$3,-1,10,-10,10,9,'sale',$4,$5) RETURNING id",[ids.prodA,ids.branchA,ids.whA,randomUUID(),overnight]);
+  src.quantityOnly=await row("INSERT INTO public.inventory_ledger(product_id,branch_id,warehouse_id,quantity,unit_cost,total_cost,before_qty,after_qty,entry_type,reference_number,created_at) VALUES($1,$2,$3,1,2,3,9,10,'adjustment',$4,$5) RETURNING id",[ids.prodA,ids.branchA,ids.rows.warehouses.own,randomUUID(),overnight]);
   src.treasury=await row("INSERT INTO public.treasury_transactions(branch_id,organization_id,from_branch_id,to_branch_id,from_account_id,to_account_id,transaction_type,amount,reference_number,created_at) VALUES($1,$2,$1,$3,$4,$5,'transfer',10,$6,$7) RETURNING id",[ids.branchA,org,sibling,cashA,cashSibling,randomUUID(),overnight]);
   src.sale=await row("INSERT INTO public.sales(invoice_number,branch_id,warehouse_id,subtotal,discount_amount,tax_amount,total,paid_amount,payment_method,status,created_at) VALUES($1,$2,$3,10,0,0,10,10,'cash','completed',$4) RETURNING id",[randomUUID(),ids.branchA,ids.whA,overnight]);
   src.tender=await row("INSERT INTO public.sale_payments(sale_id,branch_id,payment_method,amount,created_at) VALUES($1,$2,'cash',10,$3) RETURNING id",[src.sale,ids.branchA,overnight]);
@@ -91,6 +93,25 @@ describe.skipIf(!local)('existing post-cutoff source date recognition (no replay
   expect((await q(readSql,[ids.branchA,obs,'journal',src.journal,'entry',through,day]))[0].r).toMatchObject({success:false,error:'FISCAL_LATE_EVENT_RANGE_UNSUPPORTED'});
   expect((await q(readSql,[sibling,obs,'treasury',src.treasury,'in',day,day]))[0].r).toMatchObject({success:false,error:'FISCAL_LATE_EVENT_DATE_UNKNOWN'});
   expect((await q(prepSql,args))[0].r).toEqual(result);
+  const coreSql='SELECT private.fiscal_prepare_late_existing_core_projection($1,$2,$3) r',coreArgs=[ids.branchA,obs,randomUUID()];
+  const core=(await q(coreSql,coreArgs))[0].r;
+  expect(core,JSON.stringify(core)).toMatchObject({success:true,recorded_movements_only:true,full_balance:false,source_financial_complete:false,ready:false,receipt_created:false});
+  expect(core.verified_journal_count).toBeGreaterThanOrEqual(1);expect(core.verified_inventory_count).toBeGreaterThanOrEqual(1);
+  expect(core.quantity_only_count).toBeGreaterThanOrEqual(1);expect(core.unresolved_count).toBeGreaterThan(0);
+  const pin=await q("SELECT source_id,proof_status,payload FROM private.fiscal_late_existing_core_pin WHERE projection_id=$1",[core.projection_reference]);
+  expect(pin.find(x=>x.source_id===src.journal)).toMatchObject({proof_status:'verified_journal',payload:{debits:10,credits:10}});
+  expect(pin.find(x=>x.source_id===src.open)).toMatchObject({proof_status:'unresolved'});
+  expect(pin.find(x=>x.source_id===src.inventory)).toMatchObject({proof_status:'verified_inventory',payload:{quantity:-1,before_quantity:10,after_quantity:9,recorded_movement_value:-10}});
+  expect(pin.find(x=>x.source_id===src.quantityOnly)).toMatchObject({proof_status:'quantity_only',payload:{quantity:1,recorded_movement_value:null}});
+  const coreRead='SELECT private.fiscal_late_existing_core_report($1,$2,$3,$4,$5) r';
+  const gl=(await q(coreRead,[ids.branchA,core.projection_reference,day,day,'journal']))[0].r;
+  expect(gl,JSON.stringify(gl)).toMatchObject({success:true,rows:expect.arrayContaining([expect.objectContaining({account_id:ids.coaCashA,recorded_debit:10,recorded_credit:0,recorded_movement:10}),expect.objectContaining({account_id:ids.coaBankA,recorded_debit:0,recorded_credit:10,recorded_movement:-10})]),recorded_movements_only:true,full_balance:false,complete:false});
+  expect(gl.unresolved_source_count).toBeGreaterThan(0);
+  const stock=(await q(coreRead,[ids.branchA,core.projection_reference,day,day,'inventory']))[0].r;
+  expect(stock,JSON.stringify(stock)).toMatchObject({success:true,rows:expect.arrayContaining([expect.objectContaining({warehouse_id:ids.whA,item_id:ids.prodA,recorded_quantity:-1,recorded_movement_value:-10}),expect.objectContaining({warehouse_id:ids.rows.warehouses.own,item_id:ids.prodA,recorded_quantity:1,recorded_movement_value:null,missing_cost_sources:1})]),full_balance:false,complete:false});
+  expect((await q(coreRead,[ids.branchA,core.projection_reference,through,day,'journal']))[0].r).toMatchObject({success:false,error:'FISCAL_LATE_CORE_RANGE_UNSUPPORTED'});
+  expect((await q(coreSql,coreArgs))[0].r).toEqual(core);
+
   await q("SELECT set_config('app.user_id',$1,true)",[ids.users.cashier_b]);expect((await q(prepSql,args))[0].r).toMatchObject({success:false,error:'FISCAL_LATE_EVENT_ACCESS_REQUIRED'});
   await q("RESET app.user_id");
   expect(await q("SELECT id,md5(to_jsonb(t)::text) digest FROM public.treasury_transactions t WHERE id=$1",[src.treasury])).toEqual(originals);
