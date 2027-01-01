@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { accounting } from '@/api';
+import {useFiscalReviewEligibility} from './FiscalReviewEligibility';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { useSettings } from '@/context/SettingsContext';
@@ -52,19 +53,9 @@ function OwnerPreview({branch,userId,ar}:{branch:string|null;userId:string;ar:bo
 }
 type PreviewProps={branch:string;name:string|null;currency:string|null;start:string|null;cutoff:string|null;mode:string|null;ar:boolean};
 function Eligibility(props:PreviewProps){
- const [allowed,setAllowed]=useState(false);
- const {branch}=props;
- useEffect(()=>{
-  let current=true;
-  const controller=new AbortController();
-  void (async()=>{
-   try{const r=await accounting.canReviewFiscalPeriod({p_branch_id:branch},controller.signal);if(current)setAllowed(r.error===null&&r.data===true);}
-   catch{if(current)setAllowed(false);}
-  })();
-  return()=>{current=false;controller.abort();};
- },[branch]);
+ const {allowed,deny}=useFiscalReviewEligibility(props.branch);
  if(!allowed)return null;
- return <Preview {...props} onAuthorityLost={()=>setAllowed(false)}/>;
+ return <Preview {...props} onAuthorityLost={deny}/>;
 }
 function Preview({branch,name,currency,start,cutoff,mode,ar,onAuthorityLost}:PreviewProps&{onAuthorityLost:()=>void}){
  const [open,setOpen]=useState(false);const [busy,setBusy]=useState(false);

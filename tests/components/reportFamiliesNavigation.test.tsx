@@ -97,6 +97,7 @@ describe('basic report navigation', () => {
     actor.role='owner';
     for(const p of ['history.unlimited','reports.financial','accounts.view','accounting.reconciliation.manage'])permissions.add(p);
     open('/reports?type=month_review');
+    expect(await screen.findByRole('button',{name:'Start period close review'})).toBeTruthy();
     fireEvent.click(await screen.findByRole('button',{name:'Period close (review)'}));
     expect(screen.getByText('Preserve the previous period when protection is enabled')).toBeTruthy();
     expect(screen.getByTestId('prospective-readiness-blockers')).toBeTruthy();

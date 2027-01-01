@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {accounting} from '@/api';
+import {useFiscalReviewEligibility} from './FiscalReviewEligibility';
 import type {FiscalSavedPeriodReview,FiscalSavedPeriodReviewStatus} from '@/api/domains/accounting';
 import {useAuth} from '@/context/AuthContext';
 import {useLanguage} from '@/context/LanguageContext';
@@ -33,11 +34,9 @@ export function OwnerSavedPeriodReview({branch}:{branch:string|null}){
  return <Eligibility key={JSON.stringify([user.id,branch,permissionVersion])} branch={branch} ar={lang==='ar'}/>;
 }
 function Eligibility({branch,ar}:{branch:string;ar:boolean}){
- const [allowed,setAllowed]=useState(false);
- useEffect(()=>{const c=new AbortController();let current=true;void accounting.canReviewFiscalPeriod({p_branch_id:branch},c.signal).then(r=>{if(current)setAllowed(!r.error&&r.data===true);}).catch(()=>{if(current)setAllowed(false);});
- return()=>{current=false;c.abort();};},[branch]);
+ const {allowed,deny}=useFiscalReviewEligibility(branch);
  if(!allowed)return null;
- return <Review branch={branch} ar={ar} onAuthorityLost={()=>setAllowed(false)}/>;
+ return <Review branch={branch} ar={ar} onAuthorityLost={deny}/>;
 }
 function Review({branch,ar,onAuthorityLost}:{branch:string;ar:boolean;onAuthorityLost:()=>void}){
  const l=(a:string,b:string)=>ar?a:b;

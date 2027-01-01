@@ -13,6 +13,7 @@ import { todayISO } from '@/lib/format';
 import type { WorkspaceView } from './reportWorkspace';
 import { FiscalClosePreview } from './FiscalClosePreview';
 import {OwnerSavedPeriodReview} from './OwnerSavedPeriodReview';
+import {FiscalReviewEligibilityProvider} from './FiscalReviewEligibility';
 
 const steps = [
  { key:'sales',ar:'راجع صافي المبيعات والخصومات والمرتجعات',en:'Review net sales, discounts and returns',noteAr:'طابق الفواتير مع التحصيل، وراجع الطلبات المفتوحة من شاشة الطلبات النشطة.',noteEn:'Reconcile invoices with collections and review open orders in Active Orders.' },
@@ -88,8 +89,10 @@ export function MonthCloseReview({ views,onSelect }: { views: WorkspaceView[]; o
   } catch (error) { setExportError({scope,message:userFacingErrorMessage(error,lang)}); }
  }
  return <section className="space-y-3" data-testid="month-close-review">
-  <OwnerSavedPeriodReview branch={branch||null}/>
-  <FiscalClosePreview branch={branch||null}/>
+  <FiscalReviewEligibilityProvider branch={branch||null}>
+    <OwnerSavedPeriodReview branch={branch||null}/>
+    <FiscalClosePreview branch={branch||null}/>
+  </FiscalReviewEligibilityProvider>
   <div className="flex flex-wrap items-center gap-3"><label className="font-bold">{ar?'شهر المراجعة':'Review month'} <input type="month" value={month} onChange={event=>setMonth(event.target.value)} className="rounded border border-ui-border bg-ui-surface p-2" /></label><p className="text-sm text-ui-muted">{ar?'افتح كل تقرير للفترة نفسها وراجع نتائجه. هذه قائمة مراجعة، وليست شهادة باكتمال الإغلاق.':'Open each report for the same period and review its results. This is a checklist, not confirmation of a completed close.'}</p></div>
   {!history.unlimited && <p role="alert" className="rounded bg-ui-warning-soft p-3">{ar?'صلاحية التاريخ الحالي قد تحدّ من البيانات الظاهرة؛ يلزم الاطلاع الكامل على الشهر قبل اعتماده.':'Your history permission may limit visible data. Complete month visibility is required before approval.'}</p>}
   <button type="button" disabled={!valid||busy} onClick={()=>void loadSummary()} className="rounded bg-ui-primary px-4 py-2 font-bold text-ui-primary-fg disabled:opacity-50">{busy?(ar?'جارٍ تحميل الملخص…':'Loading summary…'):(ar?'عرض ملخص الشهر':'Show month summary')}</button>
