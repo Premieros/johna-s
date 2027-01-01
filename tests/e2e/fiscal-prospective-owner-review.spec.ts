@@ -11,7 +11,8 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   user:{id:actor,aud:'authenticated',role:'authenticated',email:profile.email,user_metadata:{},app_metadata:{}}};
  const branchRow={id:branch,name:'QA owner branch',name_en:'QA owner branch',organization_id:org,is_active:true};
  const config={branch_id:branch,business_day_mode:'fixed_time',business_day_start:'08:00:00',business_day_end:'03:00:00',auto_close_shift_at_day_end:false,currency:'EGP'};
- const consulted:unknown[]=[],planReads:unknown[]=[],mutations:string[]=[];
+ const consulted:unknown[]=[],planReads:unknown[]=[],periodReads:unknown[]=[],mutations:string[]=[];
+ let receiptMode=false;
  await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
  await page.setViewportSize({width:390,height:844});
  await mockSupabaseRealtime(page);
@@ -38,7 +39,15 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
     stock:{historical_amount:null,whole_category_assessed:false,known_evidence_protected:true,proposal:null,applied:false}
    }}}});
   }
+  if(path.endsWith('/rpc/get_accessible_treasury_accounts'))return route.fulfill({json:[]});
+  if(path.endsWith('/rpc/get_fiscal_period_treasury_report')){
+   const p=route.request().postDataJSON();periodReads.push(p);const older=p.p_to==='2026-12-31';
+   return route.fulfill({json:{success:true,branch_id:branch,through_date:'2026-12-31',next_start:'2027-01-01',period_side:older?'old':'new',period_start:p.p_from,period_end:p.p_to,
+    rows:[{kind:'close',daily_close_id:older?'qa-old':'qa-new',business_date:p.p_to,cash:older?10000:25,card:older?20000:4,bank:older?null:0}],
+    reporting_ending:older?null:{cash:125,card:4,bank:60},physical_balance_verified:false,historically_certified:false}});
+  }
   if(path.endsWith('/rpc/get_branch_treasury_final_closes')){
+   if(receiptMode)return route.fulfill({json:{success:false,error:'FISCAL_PERIOD_EXPLICIT_RANGE_REQUIRED',branch_id:branch,through_date:'2026-12-31',next_start:'2027-01-01'}});
    consulted.push(route.request().postDataJSON());return route.fulfill({json:{success:true,branch_id:branch,rows:[
     {kind:'close',daily_close_id:'qa-only-close',business_date:'2026-12-31',cash_after_outflows:100.55,card:70.12}
    ]}});
@@ -85,5 +94,20 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   {p_branch_id:branch,p_through_date:'2026-12-31',p_expected_digest:'qa-bound-digest',p_choices:{[branch]:{bank:{mode:'default_zero_unverified',reason:'QA pending only',amount:0}}}}
  ]);
  await expect(scope.getByRole('button',{name:/Confirm close \(unavailable\)|اعتماد الإغلاق \(غير متاح\)/})).toBeDisabled();
+ expect(mutations).toEqual([]);
+ receiptMode=true;
+ await page.evaluate(()=>{window.location.hash='/treasury';});
+ const period=page.getByTestId('fiscal-treasury-period-review');
+ await expect(period).toBeVisible();
+ await period.getByRole('button',{name:'Read period statement'}).click();
+ await expect(period).toContainText('Original saved closings');
+ await expect(period).toContainText('10,000.00');
+ await expect(period.getByTestId('fiscal-reporting-ending')).toHaveCount(0);
+ await period.getByRole('button',{name:'First new day'}).click();
+ await period.getByRole('button',{name:'Read period statement'}).click();
+ await expect(period).toContainText('New-period movements only');
+ await expect(period.getByTestId('fiscal-reporting-ending')).toContainText('125.00');
+ await expect(period).not.toContainText('10,000.00');
+ expect(periodReads).toEqual([{p_branch_id:branch,p_from:'2026-12-31',p_to:'2026-12-31'},{p_branch_id:branch,p_from:'2027-01-01',p_to:'2027-01-01'}]);
  expect(mutations).toEqual([]);
 });
