@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {accounting} from '@/api';
-import type {FiscalOwnerHoldingsEvidence,FiscalOwnerHoldingsRow,FiscalOwnerAtomicDryRun} from '@/api/domains/accounting';
+import type {FiscalOwnerHoldingsEvidence,FiscalOwnerHoldingsRow,FiscalOwnerAtomicDryRun,FiscalOwnerReportingOpeningPlan} from '@/api/domains/accounting';
 import {useBranches} from '@/hooks/useBranches';
 
 type Props={branch:string;sourceClass:'selected_period_review'|'late_coordinate_review';reviewReference:string;sourceDigest:string;ar:boolean};
@@ -26,9 +26,11 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
  const [input,setInput]=useState<Record<string,Input>>({}),[dirty,setDirty]=useState<string[]>([]);
  const [dryRun,setDryRun]=useState<FiscalOwnerAtomicDryRun|null>(null);
  const dryRequest=useRef<string|null>(null);
+ const [openingPlan,setOpeningPlan]=useState<FiscalOwnerReportingOpeningPlan|null>(null);
+ const openingIntent=useRef<{digest:string;request:string}|null>(null);
  const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[saved,setSaved]=useState(false);
  const generation=useRef(0),controller=useRef<AbortController|null>(null),prepareRequest=useRef<string|null>(null),saveRequest=useRef<{id:string;payload:string}|null>(null);
- useEffect(()=>{generation.current++;controller.current?.abort();prepareRequest.current=null;saveRequest.current=null;dryRequest.current=null;setDryRun(null);setScope(null);setPage(null);setInput({});setDirty([]);setFilterBranch('');setKind('');setOffset(0);setBusy(false);setMessage('');setSaved(false);
+ useEffect(()=>{generation.current++;controller.current?.abort();prepareRequest.current=null;saveRequest.current=null;dryRequest.current=null;setDryRun(null);openingIntent.current=null;setOpeningPlan(null);setScope(null);setPage(null);setInput({});setDirty([]);setFilterBranch('');setKind('');setOffset(0);setBusy(false);setMessage('');setSaved(false);
  return()=>{generation.current++;controller.current?.abort();};},[branch,sourceClass,reviewReference,sourceDigest]);
  function begin(){const token=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;setBusy(true);setMessage('');return{token,abort};}
  function validScope(p:FiscalOwnerHoldingsEvidence|null|undefined){
@@ -54,7 +56,7 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
  }
  async function prepare(){
   if(busy||dirty.length)return;
-  const {token,abort}=begin();setSaved(false);setDryRun(null);dryRequest.current=null;
+  const {token,abort}=begin();setSaved(false);setDryRun(null);dryRequest.current=null;openingIntent.current=null;setOpeningPlan(null);
   const req=prepareRequest.current??crypto.randomUUID();prepareRequest.current=req;
   try{
    const r=await accounting.prepareFiscalOwnerHoldingsEvidence({p_branch_id:branch,p_source_class:sourceClass,p_review_id:reviewReference,p_source_digest:sourceDigest,p_request_id:req},abort.signal);
@@ -71,8 +73,8 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
   catch{if(token===generation.current)setMessage(l('تعذر عرض القائمة.','Checklist could not be displayed.'));}
   finally{if(token===generation.current)setBusy(false);}
  }
- function edit(key:string,patch:Partial<Input>){setDryRun(null);dryRequest.current=null;setInput(old=>({...old,[key]:{...(old[key]??blank),...patch}}));setDirty(old=>old.includes(key)?old:[...old,key]);setSaved(false);saveRequest.current=null;}
- function discard(){setDryRun(null);dryRequest.current=null;if(page?.rows)setInput(seedInput(page.rows));setDirty([]);setSaved(false);saveRequest.current=null;}
+ function edit(key:string,patch:Partial<Input>){setDryRun(null);dryRequest.current=null;openingIntent.current=null;setOpeningPlan(null);setInput(old=>({...old,[key]:{...(old[key]??blank),...patch}}));setDirty(old=>old.includes(key)?old:[...old,key]);setSaved(false);saveRequest.current=null;}
+ function discard(){setDryRun(null);dryRequest.current=null;openingIntent.current=null;setOpeningPlan(null);if(page?.rows)setInput(seedInput(page.rows));setDirty([]);setSaved(false);saveRequest.current=null;}
  async function save(){
   if(busy||!scope||!page?.rows||!dirty.length)return;
   const entries:Record<string,Entry>={};
@@ -98,13 +100,13 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
     ||!positiveInt(p.saved_document_candidates)||!positiveInt(p.saved_unavailable)||p.saved_document_candidates+p.saved_unavailable!==Object.keys(entries).length){
     setMessage(l('تعذر حفظ المستندات أو تغير النطاق. لم يتم تعديل أي رصيد.','Documents could not be saved or the scope changed. No balance was changed.'));return;
    }
-   setDryRun(null);dryRequest.current=null;setSaved(true);await loadPage(scope,offset,filterBranch,kind,token,abort.signal);
+   setDryRun(null);dryRequest.current=null;openingIntent.current=null;setOpeningPlan(null);setSaved(true);await loadPage(scope,offset,filterBranch,kind,token,abort.signal);
   }catch{if(token===generation.current)setMessage(l('تعذر حفظ المستندات.','Documents could not be saved.'));}
   finally{if(token===generation.current)setBusy(false);}
  }
  async function checkAtomicReadiness(){
   if(!scope||busy||dirty.length)return;
-  const {token,abort}=begin();setDryRun(null);
+  const {token,abort}=begin();setDryRun(null);setOpeningPlan(null);
   const req=dryRequest.current??crypto.randomUUID();dryRequest.current=req;
   try{
    const r=await accounting.prepareFiscalOwnerAtomicDryRun({p_branch_id:branch,p_scope_id:scope.scope_reference!,p_scope_digest:scope.scope_digest!,p_request_id:req},abort.signal);
@@ -127,6 +129,33 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
    }
    setDryRun(p);
   }catch{if(token===generation.current)setMessage(l('تعذر فحص جاهزية الإغلاق.','Could not check period closure readiness.'));}
+  finally{if(token===generation.current)setBusy(false);}
+ }
+ async function materializeReportingOpenings(){
+  if(!scope||!dryRun?.dry_run_reference||!dryRun.dry_run_digest||busy||dirty.length||sourceClass!=='late_coordinate_review')return;
+  const digest=dryRun.dry_run_digest,req=openingIntent.current?.digest===digest?openingIntent.current.request:crypto.randomUUID();
+  openingIntent.current={digest,request:req};
+  const {token,abort}=begin();setOpeningPlan(null);
+  try{
+   const r=await accounting.prepareFiscalOwnerReportingOpenings({p_branch_id:branch,p_dry_run_id:dryRun.dry_run_reference,p_dry_run_digest:digest,p_request_id:req},abort.signal);
+   if(token!==generation.current)return;
+   const p=r.data;
+   if(r.error||!p?.success){
+    setMessage(p?.error==='FISCAL_OPENING_DRY_RUN_STALE'?l('تغير المستند أو المصدر. أعد فحص الجاهزية.','Evidence or source changed. Check readiness again.'):
+     p?.error==='FISCAL_OPENING_CURRENCY_UNVERIFIED'?l('عملة افتتاح الحساب غير مثبتة.','The account opening currency is not verified.'):
+     l('تعذر تجهيز افتتاح التقارير من المصادر المطابقة.','Could not prepare reporting openings from the matched sources.'));return;
+   }
+   if(p.dry_run_reference!==dryRun.dry_run_reference||p.dry_run_digest!==digest||p.opening_date!==scope.opening_date
+    ||!p.plan_reference||typeof p.line_manifest_digest!=='string'||!keyPattern.test(p.line_manifest_digest)||!positiveInt(p.line_count)||p.line_count===0||p.line_count>2000
+    ||!positiveInt(p.unresolved_count)||p.line_count+p.unresolved_count!==scope.coordinate_count||!Array.isArray(p.rows)||p.rows.length!==p.line_count
+    ||!p.rows.every(x=>scope.branch_scope?.includes(x.branch_id)&&typeof x.account_label==='string'&&['cash','bank'].includes(x.account_type)&&typeof x.amount==='number'&&Number.isFinite(x.amount)
+      &&currencyPattern.test(x.currency)&&['owner_document_reporting_opening','owner_missing_terminal_reporting_zero'].includes(x.source_mode))
+    ||p.reporting_openings_materialized!==true||p.historical_amounts_verified!==false||p.operational_balance_changed!==false||p.known_obligations_preserved!==true
+    ||p.whole_holdings_assessed!==false||p.archive_complete!==false||p.writer_fence_complete!==false||p.owner_confirmation_available!==false||p.ready!==false||p.opening_applied!==false||p.receipt_created!==false){
+     setMessage(l('تعذر التأكد من مادة الافتتاح. لم يُعتمد أي رصيد.','The opening materialization was not verified. No opening was approved.'));return;
+   }
+   setOpeningPlan(p);
+  }catch{if(token===generation.current)setMessage(l('تعذر تجهيز افتتاح التقارير.','Could not prepare reporting openings.'));}
   finally{if(token===generation.current)setBusy(false);}
  }
  return <section data-testid="owner-holdings-evidence-draft" className="space-y-3 rounded border border-ui-border p-3 text-sm">
@@ -164,6 +193,15 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
    <p>{l('أيام الإقفالات المحفوظة المطابقة','Consistent saved close days')}: {dryRun.pinned_consistent_days??'—'} · {l('فروع بمصادر قيود مسجلة','Branches with recorded GL sources')}: {dryRun.recorded_gl_branch_count??'—'} · {l('أيام سابقة غير محسومة','Unresolved former-period dates')}: {dryRun.unresolved_old_dates??'—'}</p>
    {!dryRun.registry_revision_scope_complete&&<p>{l('سجل حماية الفروع غير مكتمل ولم يُنشأ تلقائيًا.','The branch revision registry is incomplete and was not initialized automatically.')}</p>}
    <p>{l('المتبقي: إثبات الأرصدة، واكتمال الأرشيف، وحماية كل مسارات التسجيل. لم يتغير أي رصيد أو فترة.','Remaining: verify holdings, complete the archive, and fence every posting route. No balance or period was changed.')}</p>
+   {sourceClass==='late_coordinate_review'&&(dryRun.owner_reporting_document_choices_bound??0)+(dryRun.owner_reporting_zero_choices_bound??0)>0&&<button type="button" disabled={busy||dirty.length>0} onClick={()=>void materializeReportingOpenings()} data-testid="owner-materialize-reporting-openings" className="rounded border px-3 py-2">{l('تجهيز افتتاح التقارير من الاختيارات المطابقة (بدون اعتماد)','Prepare matched reporting openings (without approval)')}</button>}
+   {openingPlan&&<section data-testid="owner-reporting-opening-plan" className="rounded border p-3">
+    <h4 className="font-bold">{l('افتتاح تقارير مجهز فقط، لم يُعتمد','Prepared reporting openings only, not approved')}</h4>
+    <p>{l('تاريخ بداية التقارير','Reporting opening date')}: {openingPlan.opening_date} · {l('نطاقات أخرى غير مثبتة','Other unresolved coordinates')}: {openingPlan.unresolved_count}</p>
+    <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-sm"><thead><tr><th className="p-2 text-start">{l('الفرع / الحساب','Branch / account')}</th><th className="p-2">{l('افتتاح تقارير مقترح','Prepared reporting opening')}</th><th className="p-2">{l('مصدر الاختيار','Choice source')}</th></tr></thead><tbody>{openingPlan.rows?.map((row,i)=><tr key={i} className="border-t"><td className="p-2">{branches.find(b=>b.id===row.branch_id)?.name} · {row.account_label}</td>
+    <td className="p-2 text-end">{new Intl.NumberFormat(ar?'ar-EG-u-nu-latn':'en',{minimumFractionDigits:2,maximumFractionDigits:2}).format(row.amount)} {row.currency}</td><td className="p-2">{row.source_mode==='owner_document_reporting_opening'?l('مستند اختاره المالك، غير متحقق مستقلاً','Owner-selected document, not independently verified'):l('صفر اختاره المالك للتقارير فقط','Owner-selected reporting zero only')}</td></tr>)}</tbody></table></div>
+    <p>{l('لم يتغير أي رصيد فعلي أو دين أو مخزون. القفل النهائي غير متاح.','No operational balance, debt or stock changed. Final close is unavailable.')}</p>
+   </section>}
+
   </section>}
   {busy&&<p role="status">{l('جارٍ الفحص','Checking…')}</p>}{message&&<p role="alert">{message}</p>}
   {saved&&<p role="status" data-testid="holdings-candidates-saved">{l('تم حفظ مراجع المستندات للمراجعة فقط. لم يتم التحقق من الأرصدة أو إغلاق الفترة.','Evidence references saved for review only. Holdings are not verified and no period was sealed.')}</p>}

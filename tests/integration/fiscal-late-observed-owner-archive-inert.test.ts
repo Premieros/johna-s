@@ -126,7 +126,9 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
    await db.query("UPDATE public.customers SET name='QA changed unrelated evidence scope' WHERE id=$1",[ids.custB]);
    expect((await runAs(db,ids.users.owner,saveEvidence,saveEvidenceArgs)).rows[0]?.r).toEqual(savedEvidence);
   }finally{await db.query('ROLLBACK TO SAVEPOINT foreign_holdings_evidence');await db.query('RELEASE SAVEPOINT foreign_holdings_evidence');}
-  const cash=review.accounts.find((a:{type:string;scope_valid:boolean})=>a.type==='cash'&&a.scope_valid);
+  const branchCash=(await db.query<{id:string}>("SELECT id FROM public.treasury_accounts WHERE branch_id=$1 AND account_type='cash' AND scope='branch' AND is_active ORDER BY is_primary DESC,id LIMIT 1",[ids.branchA])).rows[0].id;
+  const branchCashKey=(await db.query<{key:string}>("SELECT md5($1::text||':'||$2::text||':'||$3::text) key",[review.review_reference,ids.branchA,branchCash])).rows[0].key;
+  const cash=review.accounts.find((a:{key:string;type:string;scope_valid:boolean})=>a.key===branchCashKey&&a.type==='cash'&&a.scope_valid);
   expect(cash).toBeTruthy();if(!cash)throw new Error('fixture cash account missing');expect(cash.reporting_zero_candidate_available).toBe(false);
   const preserve={gl:'preserve_known',settlements:'preserve_known',parties:'preserve_known',stock:'preserve_known',open_work:'preserve_known'};
   const accountChoices:Record<string,Record<string,unknown>>=Object.fromEntries(review.accounts.map((a:{key:string;scope_valid:boolean})=>[a.key,{mode:a.scope_valid?'carry_recorded':'defer_unverified'}]));
@@ -163,6 +165,21 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
    known_obligations_preserved:true,owner_document_independently_verified:false,historical_amounts_verified:false,whole_holdings_assessed:false,
    registry_revision_scope_complete:false,writer_fence_complete:false,archive_complete:false,owner_confirmation_available:false,ready:false,opening_applied:false,receipt_created:false});
   expect((await runAs(db,ids.users.owner,dryCall,dryArgs)).rows[0]?.r).toEqual({...dry,replay:true});
+  const materialize='SELECT public.prepare_fiscal_owner_reporting_openings($1,$2,$3,$4) r',openingRequest=randomUUID(),materializeArgs=[ids.branchA,dry.dry_run_reference,dry.dry_run_digest,openingRequest];
+  const opening=(await runAsPersist(db,ids.users.owner,materialize,materializeArgs)).rows[0]?.r as Record<string,unknown>;
+  expect(opening,JSON.stringify(opening)).toMatchObject({success:true,line_count:1,reporting_openings_materialized:true,historical_amounts_verified:false,operational_balance_changed:false,known_obligations_preserved:true,ready:false,opening_applied:false,receipt_created:false,replay:false,
+   rows:[expect.objectContaining({branch_id:ids.branchA,account_type:'cash',currency:'EGP',amount:0,source_mode:'owner_document_reporting_opening'})]});
+  expect((await runAs(db,ids.users.owner,materialize,materializeArgs)).rows[0]?.r).toEqual({...opening,replay:true});
+  expect((await runAs(db,ids.users.super_admin,materialize,materializeArgs)).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_HOLDINGS_SCOPE_UNKNOWN'});
+  expect((await runAs(db,ids.users.owner,'SELECT * FROM private.fiscal_owner_reporting_opening_plan_line')).error).toMatch(/permission denied/);
+  const finalSql='SELECT private.fiscal_confirm_late_owner_reporting_plan($1,$2,$3,$4) r',finalArgs=[ids.branchA,opening.plan_reference,opening.line_manifest_digest,randomUUID()];
+  expect((await runAs(db,ids.users.owner,finalSql,finalArgs)).error).toMatch(/permission denied/);
+  await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
+  try{
+   expect((await db.query(finalSql,finalArgs)).rows[0].r).toMatchObject({success:false,error:'FISCAL_FINAL_COMPREHENSIVE_EVIDENCE_REQUIRED',ready:false,receipt_created:false,opening_applied:false});
+  }finally{await db.query('RESET app.user_id');}
+  expect((await db.query("SELECT count(*)::int n FROM private.fiscal_prospective_receipt WHERE organization_id=$1",[org])).rows[0].n).toBe(0);
+
   expect((await db.query("SELECT count(*)::int n FROM private.fiscal_owner_atomic_dry_run WHERE scope_id=$1",[evidence.scope_reference])).rows[0].n).toBe(1);
   expect((await db.query("SELECT count(*)::int n FROM private.fiscal_prospective_receipt WHERE organization_id=$1",[org])).rows[0].n).toBe(0);
   await db.query('SAVEPOINT stale_atomic_source');try{
@@ -172,6 +189,7 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
   await db.query('SAVEPOINT stale_atomic_evidence');try{
    expect((await runAsPersist(db,ids.users.owner,saveEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,randomUUID(),JSON.stringify({[cashEvidenceKey]:{...docChoice,document_amount:'1'}})])).rows[0]?.r).toMatchObject({success:true});
    expect((await runAs(db,ids.users.owner,dryCall,dryArgs)).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_ATOMIC_DRY_RUN_STALE'});
+   expect((await runAs(db,ids.users.owner,materialize,materializeArgs)).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_OPENING_DRY_RUN_STALE'});
   }finally{await db.query('ROLLBACK TO SAVEPOINT stale_atomic_evidence');await db.query('RELEASE SAVEPOINT stale_atomic_evidence');}
   expect((await runAs(db,ids.users.owner,"SELECT coordinate_acceptances FROM private.fiscal_owner_atomic_dry_run")).error).toMatch(/permission denied/);
 
@@ -187,7 +205,8 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
   const missingArgs=[ids.branchA,missingArchive.archive_reference,missingArchive.source_digest];
   const missingCoordinate=(await runAsPersist(db,ids.users.owner,captureCoords,[...missingArgs,randomUUID()])).rows[0]?.r as CoordReview;
   expect(missingCoordinate,JSON.stringify(missingCoordinate)).toMatchObject({success:true,opening_date:'2020-12-31',physical_holdings_assessed:false});
-  const missingCash=missingCoordinate.accounts.find((x:{type:string;scope_valid:boolean})=>x.type==='cash'&&x.scope_valid);
+  const missingBranchCashKey=(await db.query<{key:string}>("SELECT md5($1::text||':'||$2::text||':'||$3::text) key",[missingCoordinate.review_reference,ids.branchA,branchCash])).rows[0].key;
+  const missingCash=missingCoordinate.accounts.find((x:{key:string;type:string;scope_valid:boolean})=>x.key===missingBranchCashKey&&x.type==='cash'&&x.scope_valid);
   if(!missingCash)throw new Error('fixture missing-terminal cash account missing');expect(missingCash.reporting_zero_candidate_available).toBe(true);
   const missingAccounts:Record<string,Record<string,unknown>>=Object.fromEntries(missingCoordinate.accounts.map((x:{key:string})=>[x.key,{mode:'defer_unverified'}]));
   missingAccounts[missingCash.key]={mode:'default_zero_unverified',amount:0,reason:'QA missing terminal, reporting only'};
@@ -199,7 +218,9 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
    FROM private.fiscal_owner_holdings_evidence_scope s CROSS JOIN LATERAL jsonb_array_elements(s.coordinates)x
    WHERE s.id=$1 AND x->>'kind'='treasury' AND md5($2::text||':'||(x->>'branch_id')||':'||(x->>'id'))=$3`,[missingEvidence.scope_reference,missingCoordinate.review_reference,missingCash.key])).rows[0].key;
   expect((await runAsPersist(db,ids.users.owner,saveEvidence,[ids.branchA,missingEvidence.scope_reference,missingEvidence.scope_digest,randomUUID(),JSON.stringify({[missingKey]:{mode:'unavailable'}})])).rows[0]?.r).toMatchObject({success:true,saved_unavailable:1});
-  expect((await runAsPersist(db,ids.users.owner,dryCall,[ids.branchA,missingEvidence.scope_reference,missingEvidence.scope_digest,randomUUID()])).rows[0]?.r).toMatchObject({success:true,owner_reporting_zero_choices_bound:1,historical_amounts_verified:false,known_obligations_preserved:true,ready:false,receipt_created:false});
+  const missingDry=(await runAsPersist(db,ids.users.owner,dryCall,[ids.branchA,missingEvidence.scope_reference,missingEvidence.scope_digest,randomUUID()])).rows[0]?.r as Record<string,unknown>;
+  expect(missingDry).toMatchObject({success:true,owner_reporting_zero_choices_bound:1,historical_amounts_verified:false,known_obligations_preserved:true,ready:false,receipt_created:false});
+  expect((await runAsPersist(db,ids.users.owner,materialize,[ids.branchA,missingDry.dry_run_reference,missingDry.dry_run_digest,randomUUID()])).rows[0]?.r).toMatchObject({success:true,line_count:1,known_obligations_preserved:true,ready:false,receipt_created:false,rows:[expect.objectContaining({amount:0,currency:'EGP',account_type:'cash',source_mode:'owner_missing_terminal_reporting_zero'})]});
 
   expect((await db.query("SELECT count(*)::int n FROM private.fiscal_prospective_capture WHERE organization_id=$1",[org])).rows[0].n).toBe(0);
   expect((await db.query("SELECT count(*)::int n FROM private.fiscal_prospective_receipt WHERE organization_id=$1",[org])).rows[0].n).toBe(0);

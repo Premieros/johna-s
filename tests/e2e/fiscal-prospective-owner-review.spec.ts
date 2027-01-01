@@ -71,10 +71,14 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   if(path.endsWith('/rpc/get_my_disabled_organization_modules'))return route.fulfill({json:[]});
   if(path.endsWith('/rpc/get_login_email'))return route.fulfill({json:{success:true,email:profile.email}});
   if(path.endsWith('/rpc/can_review_fiscal_period'))return route.fulfill({json:route.request().postDataJSON().p_branch_id===branch});
+  if(path.endsWith('/rpc/prepare_fiscal_owner_reporting_openings')){
+   const payload=route.request().postDataJSON();
+   return route.fulfill({json:{success:true,plan_reference:'qa-opening-plan',dry_run_reference:payload.p_dry_run_id,dry_run_digest:payload.p_dry_run_digest,opening_date:'2027-01-01',line_manifest_digest:'f'.repeat(32),line_count:1,unresolved_count:2,replay:false,materialized_at:'2027-01-01T06:23:00Z',reporting_openings_materialized:true,historical_amounts_verified:false,operational_balance_changed:false,known_obligations_preserved:true,whole_holdings_assessed:false,archive_complete:false,writer_fence_complete:false,owner_confirmation_available:false,ready:false,opening_applied:false,receipt_created:false,rows:[{branch_id:branch,account_label:'QA Cash',account_type:'cash',amount:0,currency:'EGP',source_mode:'owner_document_reporting_opening'}]}});
+  }
   if(path.endsWith('/rpc/prepare_fiscal_owner_atomic_dry_run')){
    const payload=route.request().postDataJSON();const s=evidenceScopes.get(payload.p_scope_id);if(!s||s.scope_digest!==payload.p_scope_digest)return route.fulfill({json:{success:false,error:'FISCAL_HOLDINGS_SCOPE_UNKNOWN'}});
    return route.fulfill({json:{...s,dry_run_reference:'qa-dry-run',dry_run_digest:'e'.repeat(32),prepared_at:'2027-01-01T06:22:00Z',replay:false,
-    current_source_coordinates_bound:3,owner_document_candidates:1,owner_reporting_document_choices_bound:0,owner_reporting_zero_choices_bound:0,treasury_choices_unresolved:1,known_obligation_coordinates_preserved_unassessed:2,invalid_scope_coordinates:0,
+    current_source_coordinates_bound:3,owner_document_candidates:1,owner_reporting_document_choices_bound:s.source_class==='late_coordinate_review'?1:0,owner_reporting_zero_choices_bound:0,treasury_choices_unresolved:s.source_class==='late_coordinate_review'?0:1,known_obligation_coordinates_preserved_unassessed:2,invalid_scope_coordinates:0,
     owner_document_independently_verified:false,historical_amounts_verified:false,pinned_consistent_days:null,recorded_gl_branch_count:1,unresolved_old_dates:2,registry_revision_scope_complete:false,writer_fence_complete:false,archive_complete:false}});
   }
   if(path.endsWith('/rpc/prepare_fiscal_owner_holdings_evidence')){
@@ -332,6 +336,12 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await expect(lateHoldings.getByTestId('holdings-candidates-saved')).toContainText('Holdings are not verified and no period was sealed.');
  await lateHoldings.getByTestId('owner-atomic-readiness-check').click();
  await expect(lateHoldings.getByTestId('owner-atomic-readiness-result')).toContainText('Closure is not ready yet');
+ await lateHoldings.getByTestId('owner-materialize-reporting-openings').click();
+ const opening=lateHoldings.getByTestId('owner-reporting-opening-plan');
+ await expect(opening).toContainText('Prepared reporting openings only, not approved');
+ await expect(opening).toContainText('0.00 EGP');
+ await expect(opening).toContainText('No operational balance, debt or stock changed. Final close is unavailable.');
+
 
  expect(evidencePrepares[1]).toMatchObject({p_branch_id:branch,p_source_class:'late_coordinate_review',p_review_id:'qa-coordinate-review',p_source_digest:'qa-coordinate-digest'});
  expect(evidenceSaves[1]).toMatchObject({p_entries:{[evidenceKeys.customer]:{mode:'unavailable'}}});

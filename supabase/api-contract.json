@@ -731,6 +731,14 @@
       ]
     },
     {
+      "name": "get_fiscal_owner_saved_period_review",
+      "params": [
+        "branch_id",
+        "from_date",
+        "to_date"
+      ]
+    },
+    {
       "name": "get_fiscal_period_treasury_report",
       "params": [
         "branch_id",
@@ -1368,6 +1376,15 @@
         "review_id",
         "source_class",
         "source_digest"
+      ]
+    },
+    {
+      "name": "prepare_fiscal_owner_reporting_openings",
+      "params": [
+        "branch_id",
+        "dry_run_digest",
+        "dry_run_id",
+        "request_id"
       ]
     },
     {
