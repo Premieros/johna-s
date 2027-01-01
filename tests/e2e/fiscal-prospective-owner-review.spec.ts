@@ -70,6 +70,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const bound=scope.getByTestId('bound-owner-opening-review');
  await bound.getByRole('button',{name:'Review opening plan'}).click();
  await expect(bound).toContainText('Selected sources bound; complete holdings not verified.');
+ await expect(scope.getByTestId('prospective-opening-draft')).toHaveCount(0);
  await bound.getByLabel('Bank plan choice').selectOption('default_zero_unverified');
  await bound.getByLabel('Bank plan reason').fill('QA pending only');
  await bound.getByRole('button',{name:'Check choices against source'}).click();
