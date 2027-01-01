@@ -123,7 +123,8 @@ describe.skipIf(!dbUrl)('system health branch pulse and user issue telemetry', (
       [ids.branchA]);
     expect(result.error).toBeUndefined();
     expect(result.rows[0].r).toMatchObject({ success: true });
-    const issues = result.rows[0].r.issues as Array<Record<string, unknown>>;
+    const payload = result.rows[0].r as { issues?: Array<Record<string, unknown>> };
+    const issues = payload.issues ?? [];
     for (const [action, code, kind] of cases) {
       expect(issues).toEqual(expect.arrayContaining([expect.objectContaining({
         branch_id: ids.branchA, screen: '/pos', action, error_code: code, issue_kind: kind,
