@@ -4,7 +4,15 @@ import { rpc } from '../rpc';
 
 export type FiscalSavedPeriodReviewStatus='not_elapsed_or_not_saved'|'missing_saved_close'|'duplicate_saved_close'|'not_final'|'saved_window_unverified'|'saved_window_conflicting'|'recorded_consistent';
 export type FiscalSavedPeriodReview={success:boolean;error?:string;period_start?:string;through_date?:string;source_class?:'original_saved_daily_closes';review_only?:boolean;period_sealed?:boolean;opening_applied?:boolean;historically_certified?:boolean;owner_confirmation_available?:boolean;branches?:Array<{branch_id:string;name:string}>;rows?:Array<{branch_id:string;business_date:string;source_status:FiscalSavedPeriodReviewStatus;source_rows:number;recorded_cash:number|null;recorded_card:number|null;recorded_currency:string|null}>;summary?:{expected_dates:number;recorded_consistent:number;missing_saved_close:number;not_elapsed_or_not_saved:number;unresolved_saved_dates:number;inactive_branch_count:number}};
+export type FiscalOpeningCandidateMode='document_candidate'|'unavailable'|'new_reporting_zero';
+export type FiscalOpeningCandidateRow={key:string;branch_id:string;branch_name:string;account_label:string;account_type:'cash'|'bank';account_scope:'branch'|'organization';currency:string;zero_eligible:boolean};
+export type FiscalOpeningCandidateChoice={key:string;mode:FiscalOpeningCandidateMode;amount:number|null;document_date:string|null;reference:string|null};
+export type FiscalOpeningCandidateScope={success:boolean;error?:string;scope_digest?:string;opening_date?:string;rows?:FiscalOpeningCandidateRow[];uncovered_accounts?:number;latest?:{reference:string;saved_at:string;scope_current:boolean;choices:FiscalOpeningCandidateChoice[]}|null;proposal_only?:boolean;operational_balance_changed?:boolean;period_sealed?:boolean;historically_certified?:boolean};
+export type FiscalOpeningCandidateInput={mode:'document_candidate';amount:number;document_date:string;reference:string}|{mode:'unavailable'|'new_reporting_zero'};
+export type FiscalOpeningCandidateSave={success:boolean;error?:string;reference?:string;saved_at?:string;count?:number;proposal_only?:boolean;operational_balance_changed?:boolean;period_sealed?:boolean;historically_certified?:boolean};
 export const accounting = {
+  getOwnerPeriodOpeningCandidates(p:{p_branch_id:string;p_from_date:string;p_to_date:string},signal?:AbortSignal):ApiResult<FiscalOpeningCandidateScope>{return rpc('get_owner_period_opening_candidates',p,signal);},
+  saveOwnerPeriodOpeningCandidates(p:{p_branch_id:string;p_from_date:string;p_to_date:string;p_scope_digest:string;p_request_id:string;p_choices:Record<string,FiscalOpeningCandidateInput>},signal?:AbortSignal):ApiResult<FiscalOpeningCandidateSave>{return rpc('save_owner_period_opening_candidates',p,signal);},
   canReviewFiscalPeriod(p:{p_branch_id:string},signal?:AbortSignal):ApiResult<boolean>{return rpc('can_review_fiscal_period',p,signal);},
   getFiscalOwnerSavedPeriodReview(p:{p_branch_id:string;p_from_date:string;p_to_date:string},signal?:AbortSignal):ApiResult<FiscalSavedPeriodReview>{return rpc('get_fiscal_owner_saved_period_review',p,signal);},
   postShiftExpense(p: {
