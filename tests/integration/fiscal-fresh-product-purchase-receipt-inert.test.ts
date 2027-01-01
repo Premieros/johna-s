@@ -244,6 +244,58 @@ describe.skipIf(skip).each(['legacy','approved'] as const)('native inactive fini
       expect(await snapshot()).toEqual(after);
     }
     expect(await cashBalance()).toBe(oldCash-20);expect(await payable()).toBe(oldAP+30);expect(await closing(calendar)).toEqual(newClosing);
+    // Actual authenticated receipt-era batch entry, in an isolated rollback
+    // fixture. Legacy single-line results and the original closure are untouched.
+    await client.query('SAVEPOINT product_batch_receipt_fixture');
+    try{
+      const secondProduct=randomUUID();
+      await q("INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active,product_type) VALUES($1,'QA second ready product',$2,0,14,true,'ready')",[secondProduct,branchId]);
+      const secondBases=await q<{id:string}>("SELECT id FROM public.product_units WHERE product_id=$1 AND is_base",[secondProduct]);
+      const secondUnit=secondBases.length?secondBases[0].id:(await q<{id:string}>("INSERT INTO public.product_units(product_id,unit_name,conversion_factor,sale_price,cost_price,is_base) VALUES($1,'piece',1,14,7,true) RETURNING id",[secondProduct]))[0].id;
+      const items=[{product_id:productId,unit_id:baseUnitId,quantity:2,unit_cost:10},{product_id:secondProduct,unit_id:secondUnit,quantity:3,unit_cost:7}];
+      async function authenticated<T>(who:string,fn:()=>Promise<T>){
+        await q("SELECT set_config('app.user_id',$1,true)",[who]);await q('SET LOCAL ROLE authenticated');
+        try{return await fn();}finally{await q('RESET ROLE').catch(()=>{});await q('RESET app.user_id').catch(()=>{});}
+      }
+      const admission=async(who=manageUserId,products=[productId,secondProduct],method='cash')=>(await authenticated(who,()=>q<{r:R}>("SELECT public.get_fiscal_product_purchase_batch_admission($1,$2,$3) r",[branchId,products,method])))[0].r;
+      const batch=async(key:string,invoice:string,method='cash',lines=items,who=manageUserId,account:string|null=method==='cash'?treasuryId:null)=>(await authenticated(who,()=>q<{r:R}>("SELECT public.process_fiscal_product_purchase_batch($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9) r",[key,branchId,calendar,supplierId,warehouseId,account,invoice,JSON.stringify(lines),method])))[0].r;
+      expect(await admission()).toMatchObject({success:true,mode:'legacy'});
+      const terminalBounds={[branchId]:{daily_close_id:oldClose,digest:(originalClose as {digest:string}).digest,window_end:'2026-09-02T01:00:00Z',confirmed_new_start:'2026-09-02'}};
+      const cap=(await q<{id:string}>("INSERT INTO private.fiscal_prospective_capture(organization_id,request_id,owner_id,through_date,branch_revisions,boundaries) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",[orgId,randomUUID(),userId,oldDate,{[branchId]:2},{[branchId]:{cutoff_at:'2026-09-02T01:00:00Z'}}]))[0].id;
+      await q("INSERT INTO private.fiscal_prospective_receipt(organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings) VALUES($1,$2,$3,$4,$5,$6,$7,'{}','{}')",[orgId,cap,randomUUID(),userId,oldDate,{[branchId]:2},terminalBounds]);
+      const unchanged=await snapshot();const bk=randomUUID(),bn='QA-BATCH-'+randomUUID();
+      expect(await admission()).toMatchObject({success:true,mode:'fiscal',ready:false,error:'FISCAL_FRESH_PRODUCT_BATCH_NOT_READY'});
+      expect(await batch(bk,bn)).toMatchObject({success:false,error:'FISCAL_FRESH_PRODUCT_BATCH_NOT_READY'});
+      expect(await snapshot()).toEqual(unchanged);
+      await q("CREATE OR REPLACE FUNCTION private.fiscal_fresh_product_batch_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$ SELECT true $$");
+      expect(await admission()).toMatchObject({success:true,mode:'fiscal',ready:true,business_date:calendar,eligible_cash_account_id:treasuryId,items:expect.arrayContaining([expect.objectContaining({product_id:productId,unit_id:baseUnitId}),expect.objectContaining({product_id:secondProduct,unit_id:secondUnit})])});
+      expect(await admission(viewUserId)).toMatchObject({success:false,error:'NOT_ALLOWED'});
+      expect(await admission(otherBranchManageUserId)).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
+      expect(await batch(bk,bn,'cash',[items[0],items[0]])).toMatchObject({success:false,error:'FISCAL_PURCHASE_INPUT_UNSUPPORTED'});
+      expect(await batch(bk,bn,'cash',[{...items[0],unit_id:otherUnitId},items[1]])).toMatchObject({success:false,error:'FISCAL_PRODUCT_BASE_UNIT_UNVERIFIED'});
+      expect(await batch(bk,bn,'cash',items,manageUserId,bankId)).toMatchObject({success:false,error:'FISCAL_CASH_FUNDING_SOURCE_UNVERIFIED'});
+      expect(await snapshot()).toEqual(unchanged);
+      const firstBefore=await productQty(),beforeAP=await payable();
+      const posted=await batch(bk,bn);
+      expect(posted,JSON.stringify(posted)).toMatchObject({success:true,replay:false,committed_revision:3});
+      expect(posted.batch_ids).toHaveLength(2);expect(posted.ledger_ids).toHaveLength(2);expect(posted.stock_transaction_ids).toHaveLength(2);
+      expect(await productQty()).toBe(firstBefore+2);
+      expect(Number((await q<{n:string}>("SELECT COALESCE(sum(quantity),0)::text n FROM public.inventory WHERE product_id=$1 AND branch_id=$2 AND warehouse_id=$3",[secondProduct,branchId,warehouseId]))[0].n)).toBe(3);
+      expect(await payable()).toBe(beforeAP);
+      const document=(await q<{n:number;total:string}>("SELECT count(*)::int n,sum(total)::numeric total FROM public.purchase_items WHERE purchase_id=$1",[posted.purchase_id]))[0];expect(document.n).toBe(2);expect(Number(document.total)).toBe(41);
+      const postedState=await snapshot();expect(await batch(bk,bn,'cash',[...items].reverse())).toEqual({...posted,replay:true});
+      expect(await batch(bk,bn,'cash',[{...items[0],quantity:4},items[1]])).toMatchObject({success:false,error:'FISCAL_PURCHASE_OPERATION_CONFLICT'});
+      expect(await snapshot()).toEqual(postedState);
+      const creditBatch=await batch(randomUUID(),'QA-BATCH-CREDIT-'+randomUUID(),'credit');
+      expect(creditBatch,JSON.stringify(creditBatch)).toMatchObject({success:true,replay:false,committed_revision:4});
+      expect(await payable()).toBe(beforeAP+41);expect(await oldDigest()).toEqual(originalClose);
+      const afterBatch=await snapshot();
+      await client.query('SAVEPOINT batch_failure');try{
+        await q("CREATE FUNCTION private.qa_batch_receipt_failure() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'QA_BATCH_RECEIPT_FAILURE'; END $f$; CREATE TRIGGER qa_batch_receipt_failure BEFORE INSERT ON private.fiscal_fresh_purchase_receipt FOR EACH ROW EXECUTE FUNCTION private.qa_batch_receipt_failure();");
+        await expect(batch(randomUUID(),'QA-BATCH-FAIL-'+randomUUID())).rejects.toThrow(/QA_BATCH_RECEIPT_FAILURE/);
+      }finally{await client.query('ROLLBACK TO SAVEPOINT batch_failure');await client.query('RELEASE SAVEPOINT batch_failure');}
+      expect(await snapshot()).toEqual(afterBatch);
+    }finally{await client.query('ROLLBACK TO SAVEPOINT product_batch_receipt_fixture');await client.query('RELEASE SAVEPOINT product_batch_receipt_fixture');}
     const mismatch=await stateFor(calendar===(await setStart('00:00')).calendar?'23:59:59.999999':'00:00');
     expect(mismatch).not.toBe(calendar);
     expect(await issue(randomUUID(),'QA-WRONG-DATE-'+randomUUID(),calendar)).toMatchObject({success:false,error:'FISCAL_PURCHASE_DATE_UNVERIFIED'});

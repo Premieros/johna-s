@@ -13,6 +13,8 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const branchRow={id:branch,name:'QA owner branch',name_en:'QA owner branch',organization_id:org,is_active:true};
  const config={branch_id:branch,business_day_mode:'fixed_time',business_day_start:'08:00:00',business_day_end:'03:00:00',auto_close_shift_at_day_end:false,currency:'EGP'};
  const captureRequests:unknown[]=[];
+ const batchProducts=['00000000-0000-0000-0000-000000000201','00000000-0000-0000-0000-000000000202'],batchUnits=['00000000-0000-0000-0000-000000000203','00000000-0000-0000-0000-000000000204'],batchSupplier='00000000-0000-0000-0000-000000000205';
+ let batchMode=false,batchReady=false;const batchAdmissions:unknown[]=[],batchWrites:unknown[]=[],batchSerials:unknown[]=[],legacyBatchWrites:unknown[]=[];
  const selectedReviewReads:unknown[]=[],selectedReviewSaves:unknown[]=[];let storedReviewChoices:unknown=null;
  const reviewResult={success:true,available:true,review_reference:'qa-selected-review',saved_at:'2027-01-01T05:30:00Z',period_start:'2026-01-01',through_date:'2026-12-31',source_digest:'qa-bound-digest',proposal_digest:'qa-checked-proposal',choice_count:2,category_count:3,coverage_rechecked:true,current_review_bound:true,ready:false,historically_certified:false,whole_holdings_assessed:false,committed_fence_complete:false,archive_complete:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false};
  const evidencePrepares:unknown[]=[],evidenceSaves:unknown[]=[];
@@ -37,6 +39,16 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   if(/\/rpc\/(?:.*prospective.*|.*confirm.*fiscal.*|.*fiscal.*confirm.*|day_close|close_shift|seed_opening_balances)$/.test(path))mutations.push(path);
   if(path.endsWith('/users'))return one(profile);
   if(path.endsWith('/branches'))return one(branchRow);
+  if(batchMode&&path.endsWith('/products'))return route.fulfill({json:batchProducts.map((id,i)=>({id,name:'QA Batch Product '+(i+1),branch_id:branch,is_active:true,product_type:'ready',cost_price:0,sale_price:20}))});
+  if(batchMode&&path.endsWith('/suppliers'))return route.fulfill({json:[{id:batchSupplier,name:'QA Batch Supplier',branch_id:branch,is_active:true}]});
+  if(batchMode&&path.endsWith('/rpc/get_raw_material_current_prices'))return route.fulfill({json:[]});
+  if(path.endsWith('/rpc/get_fiscal_product_purchase_batch_admission')){
+   const payload=route.request().postDataJSON();batchAdmissions.push(payload);
+   return route.fulfill({json:batchReady?{success:true,mode:'fiscal',ready:true,business_date:'2027-02-01',items:batchProducts.map((id,i)=>({product_id:id,unit_id:batchUnits[i],unit_name:'piece'})),eligible_cash_account_id:null,eligible_cash_account_name:null}:{success:true,mode:'fiscal',ready:false,error:'FISCAL_FRESH_PRODUCT_BATCH_NOT_READY'}});
+  }
+  if(path.endsWith('/rpc/next_purchase_document_number')){batchSerials.push(route.request().postDataJSON());return route.fulfill({json:{success:true,number:'QA-BATCH-101'}});}
+  if(path.endsWith('/rpc/process_fiscal_product_purchase_batch')){batchWrites.push(route.request().postDataJSON());return route.fulfill({json:{success:true,purchase_id:'00000000-0000-0000-0000-000000000206'}});}
+  if(path.endsWith('/rpc/process_purchase')){legacyBatchWrites.push(route.request().postDataJSON());return route.fulfill({json:{success:false,error:'UNEXPECTED_LEGACY_PURCHASE'}});}
   if(path.endsWith('/raw_materials'))return route.fulfill({json:[{id:rawId,name:'QA recorded raw',branch_id:branch,is_active:true}]});
   if(path.endsWith('/warehouses'))return route.fulfill({json:[{id:warehouseId,name:'QA source warehouse',branch_id:branch,is_active:true}]});
   if(path.endsWith('/branch_settings'))return one(config);
@@ -375,4 +387,31 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  expect(lateDateReports).toEqual([{p_branch_id:branch,p_day:'2026-12-30'}]);
  expect(frozenEnrichment).toEqual([]);
  expect(mutations).toEqual([]);
+ // Actual purchase form enters two distinct complete ready product lines.
+ // Receipt admission refuses before consuming a serial; only the exact
+ // enabled synthetic batch route is used when the readiness mock permits it.
+ batchMode=true;
+ await page.evaluate(()=>{window.location.hash='/purchases';});
+ await expect(page.getByTestId('purchases-table-panel')).toBeVisible();
+ await page.getByRole('button',{name:'Add',exact:true}).click();
+ await expect(page.getByLabel('Product 1',{exact:true})).toBeVisible();
+ await page.getByLabel('Product 1',{exact:true}).selectOption(batchProducts[0]);
+ await page.getByLabel('Quantity 1',{exact:true}).fill('2');
+ await page.getByLabel('Cost 1',{exact:true}).fill('10');
+ await page.getByRole('button',{name:'Add purchase line'}).click();
+ await page.getByLabel('Product 2',{exact:true}).selectOption(batchProducts[1]);
+ await page.getByLabel('Quantity 2',{exact:true}).fill('3');
+ await page.getByLabel('Cost 2',{exact:true}).fill('7');
+ await page.getByLabel(/Payment Method/i).selectOption('credit');
+ await page.getByRole('button',{name:'Save',exact:true}).click();
+ await expect.poll(()=>batchAdmissions.length).toBe(1);
+ await expect(page.getByText('The new period requires a purchase with supported source and units. This operation is not available without verification.')).toBeVisible();
+ expect(batchSerials).toEqual([]);expect(batchWrites).toEqual([]);expect(legacyBatchWrites).toEqual([]);
+ batchReady=true;
+ await page.getByRole('button',{name:'Save',exact:true}).click();
+ await expect.poll(()=>batchWrites.length).toBe(1);
+ expect(batchAdmissions).toHaveLength(2);expect(batchSerials).toEqual([{p_type:'purchase'}]);
+ expect(batchWrites[0]).toMatchObject({p_branch_id:branch,p_business_date:'2027-02-01',p_supplier_id:batchSupplier,p_warehouse_id:warehouseId,p_treasury_id:null,p_invoice_number:'QA-BATCH-101',p_payment_method:'credit',
+ p_items:[{product_id:batchProducts[0],unit_id:batchUnits[0],quantity:2,unit_cost:10},{product_id:batchProducts[1],unit_id:batchUnits[1],quantity:3,unit_cost:7}]});
+ expect(legacyBatchWrites).toEqual([]);
 });

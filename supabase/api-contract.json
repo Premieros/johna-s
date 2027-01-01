@@ -730,6 +730,14 @@
       ]
     },
     {
+      "name": "get_fiscal_product_purchase_batch_admission",
+      "params": [
+        "branch_id",
+        "payment_method",
+        "product_ids"
+      ]
+    },
+    {
       "name": "get_fiscal_purchase_admission_state",
       "params": [
         "branch_id",
@@ -1345,6 +1353,20 @@
         "notes",
         "operation_id",
         "reason",
+        "warehouse_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_product_purchase_batch",
+      "params": [
+        "branch_id",
+        "business_date",
+        "invoice_number",
+        "items",
+        "operation_id",
+        "payment_method",
+        "supplier_id",
+        "treasury_id",
         "warehouse_id"
       ]
     },
