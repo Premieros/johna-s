@@ -12,7 +12,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const branchRow={id:branch,name:'QA owner branch',name_en:'QA owner branch',organization_id:org,is_active:true};
  const config={branch_id:branch,business_day_mode:'fixed_time',business_day_start:'08:00:00',business_day_end:'03:00:00',auto_close_shift_at_day_end:false,currency:'EGP'};
  const consulted:unknown[]=[],planReads:unknown[]=[],periodReads:unknown[]=[],mutations:string[]=[],sourcePlanReads:Array<{p_request_id:string;p_branch_id:string;p_through_date:string;p_limit:number}>=[];
- const obligationReads:unknown[]=[],archiveReads:unknown[]=[],savedSalesReads:unknown[]=[];let receiptMode=false,lateMode=false;const lateArchiveRequests:unknown[]=[];const frozenEnrichment:string[]=[];
+ const obligationReads:unknown[]=[],archiveReads:unknown[]=[],savedSalesReads:unknown[]=[];let receiptMode=false,lateMode=false;const lateArchiveRequests:unknown[]=[],lateBasisRequests:unknown[]=[],lateProposalRequests:unknown[]=[];const frozenEnrichment:string[]=[];
  await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
  await page.addInitScript(()=>{
   const w=window as unknown as {__frozenPrinted?:string;open:typeof window.open};
@@ -41,6 +41,14 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
    if(lateMode)return route.fulfill({json:{success:false,error:'FISCAL_OPENING_CAPTURE_UNAVAILABLE'}});
    const done=sourcePlanReads.length>=2;
    return route.fulfill({json:{success:true,ready:false,scan_complete:done,candidate_count:21,processed:done?21:20,verified_selected_sources:done?9:8,unresolved_sources:12,coverage_available:done,whole_holdings_assessed:false,opening_applied:false,receipt_created:false}});
+  }
+  if(path.endsWith('/rpc/get_fiscal_late_opening_basis')){
+   lateBasisRequests.push(route.request().postDataJSON());
+   return route.fulfill({json:{success:true,archive_class:'late_observed_saved_closes',archive_reference:'qa-late-archive',source_digest:'qa-late-digest',opening_date:'2027-01-01',branches:{[branch]:{expected_days:365,consistent_days:100,missing_days:263,unresolved_days:2,terminal_status:'recorded_consistent',recorded_terminal_cash_net:125,recorded_terminal_card_sales:50,historical_holdings_assessed:false,operational_obligations_protected:true}},previous_proposal_digest:null,previous_choices:null,ready:false,owner_confirmation_available:false,historically_certified:false,whole_holdings_assessed:false,opening_applied:false,receipt_created:false}});
+  }
+  if(path.endsWith('/rpc/save_fiscal_late_opening_proposal')){
+   lateProposalRequests.push(route.request().postDataJSON());
+   return route.fulfill({json:{success:true,proposal_digest:'qa-draft',submitted_at:'2027-01-01T06:03:00Z',opening_date:'2027-01-01',document_candidates:1,deferred_unknown:1,preserve_known:1,explicit_reporting_zero_candidates:0,operational_obligations_protected:true,owner_document_candidates_verified:false,ready:false,historically_certified:false,whole_holdings_assessed:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false}});
   }
   if(path.endsWith('/rpc/prepare_fiscal_late_observed_archive')){
    lateArchiveRequests.push(route.request().postDataJSON());
@@ -154,6 +162,18 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await expect(lateArchive).toContainText('Missing: 263');
  await expect(lateArchive).toContainText('No zero balances were assumed');
  expect(lateArchiveRequests).toEqual([{p_branch_id:branch,p_period_start:'2026-01-01',p_through_date:'2026-12-31',p_request_id:expect.any(String)}]);
+ const lateDraft=bound.getByTestId('late-owner-opening-draft');
+ await lateDraft.getByRole('button',{name:'Review opening proposals from archive'}).click();
+ await expect(lateDraft).toContainText('These are not physical treasury balances.');
+ await expect(lateDraft).toContainText('125.00');
+ await lateDraft.getByLabel('Cash late opening choice').selectOption('owner_document_candidate');
+ await lateDraft.getByLabel('Cash proposed amount').fill('0');
+ await lateDraft.getByLabel('Cash document reference or reason').fill('QA counted opening document');
+ await lateDraft.getByLabel('Bank late opening choice').selectOption('carry_known');
+ await lateDraft.getByRole('button',{name:'Save opening proposal only'}).click();
+ await expect(lateDraft.getByTestId('late-owner-proposal-saved')).toContainText('no opening was approved and no period was sealed');
+ expect(lateBasisRequests).toEqual([{p_branch_id:branch,p_archive_id:'qa-late-archive',p_source_digest:'qa-late-digest'}]);
+ expect(lateProposalRequests).toEqual([{p_branch_id:branch,p_archive_id:'qa-late-archive',p_source_digest:'qa-late-digest',p_request_id:expect.any(String),p_choices:{[branch]:{cash:{mode:'owner_document_candidate',amount:0,opening_date:'2027-01-01',reference:'QA counted opening document'},bank:{mode:'carry_known'},card:{mode:'defer_unverified'}}}}]);
  await expect(scope.getByRole('button',{name:/Confirm close \(unavailable\)|اعتماد الإغلاق \(غير متاح\)/})).toBeDisabled();
  expect(mutations).toEqual([]);
  receiptMode=true;

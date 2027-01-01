@@ -647,6 +647,14 @@
       ]
     },
     {
+      "name": "get_fiscal_late_opening_basis",
+      "params": [
+        "archive_id",
+        "branch_id",
+        "source_digest"
+      ]
+    },
+    {
       "name": "get_fiscal_obligation_report",
       "params": [
         "as_of",
@@ -1584,6 +1592,16 @@
         "branch_id",
         "enabled",
         "name"
+      ]
+    },
+    {
+      "name": "save_fiscal_late_opening_proposal",
+      "params": [
+        "archive_id",
+        "branch_id",
+        "choices",
+        "request_id",
+        "source_digest"
       ]
     },
     {

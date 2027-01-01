@@ -44,6 +44,27 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
   expect((await runAs(db,ids.users.owner,call,args)).rows[0]?.r).toEqual(archive);
   expect((await runAs(db,ids.users.owner,call,[ids.branchA,'2020-12-30',end,request])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_REQUEST_CONFLICT'});
   expect((await runAs(db,ids.users.owner,call,[ids.branchB,start,end,request])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_OWNER_REQUIRED'});
+  const basisCall='SELECT public.get_fiscal_late_opening_basis($1,$2,$3) r';
+  const basisArgs=[ids.branchA,archive.archive_reference,archive.source_digest];
+  const basis=(await runAs(db,ids.users.owner,basisCall,basisArgs)).rows[0]?.r;
+  expect(basis).toMatchObject({success:true,opening_date:'2021-01-01',ready:false,whole_holdings_assessed:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false,
+   branches:{[ids.branchA]:{expected_days:3,consistent_days:1,missing_days:1,unresolved_days:1,terminal_status:'saved_conflicting',recorded_terminal_cash_net:null,recorded_terminal_card_sales:null,historical_holdings_assessed:false,operational_obligations_protected:true}}});
+  expect((await runAs(db,ids.users.cashier_b,basisCall,basisArgs)).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_LATE_ARCHIVE_SOURCE_UNKNOWN'});
+  const saveCall='SELECT public.save_fiscal_late_opening_proposal($1,$2,$3,$4,$5::jsonb) r',proposalRequest=randomUUID();
+  const choices={[ids.branchA]:{cash:{mode:'owner_document_candidate',amount:0,opening_date:'2021-01-01',reference:'QA original counted opening document'},bank:{mode:'carry_known'},card:{mode:'defer_unverified'}}};
+  const saveArgs=[...basisArgs,proposalRequest,JSON.stringify(choices)];
+  const proposal=(await runAsPersist(db,ids.users.owner,saveCall,saveArgs)).rows[0]?.r;
+  expect(proposal,JSON.stringify(proposal)).toMatchObject({success:true,document_candidates:1,deferred_unknown:1,preserve_known:1,explicit_reporting_zero_candidates:0,operational_obligations_protected:true,
+   owner_document_candidates_verified:false,ready:false,historically_certified:false,whole_holdings_assessed:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false});
+  expect((await runAs(db,ids.users.owner,saveCall,saveArgs)).rows[0]?.r).toEqual(proposal);
+  expect((await runAs(db,ids.users.owner,basisCall,basisArgs)).rows[0]?.r).toMatchObject({previous_choices:choices});
+  const unauthorizedChoices={[ids.branchA]:{...choices[ids.branchA],stock:{mode:'default_zero_unverified',amount:0}}};
+  expect((await runAs(db,ids.users.owner,saveCall,[...basisArgs,randomUUID(),JSON.stringify(unauthorizedChoices)])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_LATE_OPENING_SCOPE_INVALID'});
+  const zeroChoices={[ids.branchA]:{...choices[ids.branchA],cash:{mode:'default_zero_unverified',amount:0,reason:'QA missing source'}}};
+  expect((await runAs(db,ids.users.owner,saveCall,[...basisArgs,randomUUID(),JSON.stringify(zeroChoices)])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_LATE_OPENING_DECISION_UNSUPPORTED'});
+  const missingArchive=(await runAsPersist(db,ids.users.owner,call,[ids.branchA,start,'2020-12-30',randomUUID()])).rows[0]?.r as {archive_reference:string;source_digest:string};
+  const missingProposal=(await runAsPersist(db,ids.users.owner,saveCall,[ids.branchA,missingArchive.archive_reference,missingArchive.source_digest,randomUUID(),JSON.stringify(zeroChoices)])).rows[0]?.r;
+  expect(missingProposal).toMatchObject({success:true,explicit_reporting_zero_candidates:1,historically_certified:false,operational_obligations_protected:true,opening_applied:false,receipt_created:false});
   expect((await db.query("SELECT count(*)::int n FROM private.fiscal_prospective_capture WHERE organization_id=$1",[org])).rows[0].n).toBe(0);
   expect((await db.query("SELECT count(*)::int n FROM private.fiscal_prospective_receipt WHERE organization_id=$1",[org])).rows[0].n).toBe(0);
   expect((await db.query("SELECT id,md5(to_jsonb(c)::text) digest,to_jsonb(c) row FROM public.daily_closes c WHERE id=ANY($1::uuid[]) ORDER BY business_date",[[first,last]])).rows).toEqual(original);

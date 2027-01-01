@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {accounting} from '@/api';
 import {useBranches} from '@/hooks/useBranches';
 import {proposedMinor} from './ProspectiveOpeningDraft';
+import {LateOwnerOpeningDraft} from './LateOwnerOpeningDraft';
 
 type Plan=NonNullable<Awaited<ReturnType<typeof accounting.previewFiscalOwnerOpening>>['data']>;
 type LateArchive=NonNullable<Awaited<ReturnType<typeof accounting.prepareFiscalLateObservedArchive>>['data']>;
@@ -135,6 +136,7 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
   {sourceMessage&&<p role="alert">{sourceMessage}</p>}
   {captureUnavailable&&<button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={()=>void prepareLateArchive()}>{label('حفظ أرشيف القفلات الأصلية المرصودة الآن','Save original closings observed now')}</button>}
   {lateArchive?.summary&&<section data-testid="fiscal-late-observed-archive" className="rounded border p-2 text-sm"><p>{label('أرشيف مرصود بعد نهاية الفترة، وليس إثباتًا تاريخيًا أو إغلاقًا.','Observed after the period cutoff; not historical certification or a seal.')} · {lateArchive.observed_at}</p><p>{label('الفروع','Branches')}: {lateArchive.summary.branch_count} · {label('قفلات متسقة مسجلة','Consistent saved closings')}: {lateArchive.summary.recorded_consistent} / {lateArchive.summary.expected_days} · {label('مفقودة','Missing')}: {lateArchive.summary.missing_saved_close} · {label('غير مثبتة أو متعارضة','Unverified or conflicting')}: {lateArchive.summary.saved_unverified+lateArchive.summary.saved_conflicting}</p><p>{label('لم تُفترض أرصدة صفرية، ولم يُعتمد أي افتتاح أو تُغلق الفترة.','No zero balances were assumed, no opening was approved and the period was not sealed.')}</p></section>}
+  {lateArchive?.archive_reference&&lateArchive.source_digest&&<LateOwnerOpeningDraft key={lateArchive.archive_reference} branch={branch} archiveReference={lateArchive.archive_reference} sourceDigest={lateArchive.source_digest} ar={ar}/>}
   <button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={()=>void request(false)}>{label('فحص خطة الافتتاح','Review opening plan')}</button>
   {busy&&<span role="status">{label('جارٍ الفحص','Checking…')}</span>}
   {error&&<p role="alert">{label('المصدر أو النطاق أو الاختيار غير مؤكد. أعد الفحص؛ لم يُعتمد أي رصيد.','Source, scope or choice not verified. Review again; no balance approved.')}</p>}
