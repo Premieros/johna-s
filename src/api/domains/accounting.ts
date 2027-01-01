@@ -2,7 +2,11 @@ import type { ApiResult, JournalLineInput } from '../types';
 import type { RpcResult, TreasuryBalance, TreasurySource, TrialBalanceRow, JournalDto, JournalPageDto, ArAgingRow, ApAgingRow, ReconciliationDetail, EmployeeReceivablePeriodRow } from '@/lib/types';
 import { rpc } from '../rpc';
 
+export type FiscalSavedPeriodReviewStatus='not_elapsed_or_not_saved'|'missing_saved_close'|'duplicate_saved_close'|'not_final'|'saved_window_unverified'|'saved_window_conflicting'|'recorded_consistent';
+export type FiscalSavedPeriodReview={success:boolean;error?:string;period_start?:string;through_date?:string;source_class?:'original_saved_daily_closes';review_only?:boolean;period_sealed?:boolean;opening_applied?:boolean;historically_certified?:boolean;owner_confirmation_available?:boolean;branches?:Array<{branch_id:string;name:string}>;rows?:Array<{branch_id:string;business_date:string;source_status:FiscalSavedPeriodReviewStatus;source_rows:number;recorded_cash:number|null;recorded_card:number|null;recorded_currency:string|null}>;summary?:{expected_dates:number;recorded_consistent:number;missing_saved_close:number;not_elapsed_or_not_saved:number;unresolved_saved_dates:number;inactive_branch_count:number}};
 export const accounting = {
+  canReviewFiscalPeriod(p:{p_branch_id:string},signal?:AbortSignal):ApiResult<boolean>{return rpc('can_review_fiscal_period',p,signal);},
+  getFiscalOwnerSavedPeriodReview(p:{p_branch_id:string;p_from_date:string;p_to_date:string},signal?:AbortSignal):ApiResult<FiscalSavedPeriodReview>{return rpc('get_fiscal_owner_saved_period_review',p,signal);},
   postShiftExpense(p: {
     p_idempotency_key: string;
     p_branch_id: string;

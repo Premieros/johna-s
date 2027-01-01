@@ -114,6 +114,12 @@
       ]
     },
     {
+      "name": "can_review_fiscal_period",
+      "params": [
+        "branch_id"
+      ]
+    },
+    {
       "name": "close_shift",
       "params": [
         "actual_amount",
@@ -622,6 +628,14 @@
         "branch_id",
         "from",
         "to"
+      ]
+    },
+    {
+      "name": "get_fiscal_owner_saved_period_review",
+      "params": [
+        "branch_id",
+        "from_date",
+        "to_date"
       ]
     },
     {
