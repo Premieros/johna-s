@@ -7,7 +7,7 @@ import {installApprovedRawWriterFixture,activateApprovedRawFixture} from './appr
 const url=getDbUrl();
 const local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname);
 type Result={success?:boolean;error?:string;detail?:string;stock_count_id?:string;items_applied?:number;replay?:boolean;ready?:boolean};
-describe.skipIf(!local)('actual prospective approved raw count latest recorded price both directions',()=>{
+for(const alternateCutoff of [false,true])describe.skipIf(!local)('actual prospective approved raw count latest recorded price both directions '+(alternateCutoff?'branch-specific cutoff':'midnight cutoff'),()=>{
  let db:pg.Client,ids:RlsIds,available=false,org='',day='',oldDay='',oldClose='',oldDigest='';
  const rawPlus=randomUUID(),rawMinus=randomUUID(),rawMissing=randomUUID(),unit=randomUUID(),rawMultiPlus=randomUUID(),rawMultiMinus=randomUUID(),rawMultiKnown=randomUUID(),rawZeroA=randomUUID(),rawZeroB=randomUUID(),rawDirectPlus=randomUUID(),rawDirectMinus=randomUUID(),rawDirectMissing=randomUUID(),rawDirectRollback=randomUUID(),extraWarehouse=randomUUID();
  async function q(sql:string,args:unknown[]=[]){return (await db.query(sql,args)).rows;}
@@ -53,12 +53,13 @@ describe.skipIf(!local)('actual prospective approved raw count latest recorded p
   await q("INSERT INTO public.raw_material_batches(raw_material_id,branch_id,warehouse_id,batch_number,quantity,unit_cost,source_type,created_at) VALUES($1,$2,$3,'QA-DIRECT-OTHER-LOT',2,5,'opening','2020-01-01')",[rawDirectPlus,ids.branchA,extraWarehouse]);
   await q("INSERT INTO public.inventory_ledger(raw_material_id,branch_id,warehouse_id,quantity,unit_cost,total_cost,before_qty,after_qty,entry_type,reference_type,created_at) VALUES($1,$2,$3,2,5,10,0,2,'adjustment','opening','2020-01-01')",[rawDirectPlus,ids.branchA,extraWarehouse]);
   await q("UPDATE public.raw_material_inventory SET quantity=7 WHERE raw_material_id=$1 AND branch_id=$2",[rawDirectPlus,ids.branchA]);
-  await q("INSERT INTO public.branch_settings(branch_id,business_day_mode,business_day_start,business_day_end) VALUES($1,'fixed_time','00:00','00:00') ON CONFLICT(branch_id) DO UPDATE SET business_day_mode=EXCLUDED.business_day_mode,business_day_start=EXCLUDED.business_day_start,business_day_end=EXCLUDED.business_day_end",[ids.branchA]);
+  const cutoffTime=alternateCutoff?(await q("SELECT CASE WHEN localtime>time '06:00' THEN '06:00' WHEN localtime>time '01:00' THEN '01:00' WHEN localtime>time '00:00:01' THEN '00:00:01' ELSE '00:00:00.001' END t"))[0].t:'00:00';
+  await q("INSERT INTO public.branch_settings(branch_id,business_day_mode,business_day_start,business_day_end) VALUES($1,'fixed_time',$2::time,$2::time) ON CONFLICT(branch_id) DO UPDATE SET business_day_mode=EXCLUDED.business_day_mode,business_day_start=EXCLUDED.business_day_start,business_day_end=EXCLUDED.business_day_end",[ids.branchA,cutoffTime]);
   day=(await q('SELECT private.current_fixed_business_date($1,now())::text d',[ids.branchA]))[0].d;
   oldDay=(await q('SELECT ($1::date-1)::text d',[day]))[0].d;
-  await q("INSERT INTO public.business_day_state(branch_id,business_date,started_at) VALUES($1,$2,$2::date::timestamp AT TIME ZONE 'Africa/Cairo') ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at",[ids.branchA,day]);
+  await q("INSERT INTO public.business_day_state(branch_id,business_date,started_at) VALUES($1,$2,private.business_day_fixed_cutoff($1,$2::date-1)) ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at",[ids.branchA,day]);
   await q("INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start,evidence_revision) VALUES($1,$2,$3,0)",[ids.branchA,org,oldDay]);
-  oldClose=(await q("INSERT INTO public.daily_closes(branch_id,business_date,status,closed_at,created_at,report_snapshot) VALUES($1,$2,'closed',private.business_day_fixed_cutoff($1,$2),private.business_day_fixed_cutoff($1,$2),jsonb_build_object('success',true,'business_day_mode','fixed_time','window_start',$2::date::timestamp AT TIME ZONE 'Africa/Cairo','window_end',private.business_day_fixed_cutoff($1,$2))) RETURNING id",[ids.branchA,oldDay]))[0].id;
+  oldClose=(await q("INSERT INTO public.daily_closes(branch_id,business_date,status,closed_at,created_at,report_snapshot) VALUES($1,$2,'closed',private.business_day_fixed_cutoff($1,$2),private.business_day_fixed_cutoff($1,$2),jsonb_build_object('success',true,'business_day_mode','fixed_time','window_start',private.business_day_fixed_cutoff($1,$2::date-1),'window_end',private.business_day_fixed_cutoff($1,$2))) RETURNING id",[ids.branchA,oldDay]))[0].id;
   oldDigest=(await q('SELECT md5(to_jsonb(c)::text) d FROM public.daily_closes c WHERE id=$1',[oldClose]))[0].d;
   const capture=randomUUID(),receipt=randomUUID(),boundary={[ids.branchA]:{daily_close_id:oldClose,digest:oldDigest,window_end:(await q('SELECT private.business_day_fixed_cutoff($1,$2) d',[ids.branchA,oldDay]))[0].d,confirmed_new_start:day}};
   await q("INSERT INTO private.fiscal_prospective_capture(id,organization_id,request_id,owner_id,through_date,branch_revisions,boundaries) VALUES($1,$2,$3,$4,$5,$6,$7)",[capture,org,randomUUID(),ids.users.owner,oldDay,{[ids.branchA]:0},boundary]);
@@ -227,6 +228,8 @@ describe.skipIf(!local)('actual prospective approved raw count latest recorded p
    expect(await qty(raw)).toBe(target);
    const proof=(await q("SELECT * FROM private.fiscal_raw_direct_adjustment_receipt WHERE operation_id=$1",[op]))[0];
    expect(proof).toMatchObject({price_source_digest:basis.price_source_digest,price_source:expect.objectContaining({source_kind:'raw_material_price_events',reference_number:'QA-APPROVED-'+raw}),before_quantity:expect.any(String),after_quantity:expect.any(String)});
+   const windows=(await q("SELECT private.business_day_fixed_cutoff($1,$2::date-1) start,private.business_day_fixed_cutoff($1,$2::date) cutoff",[ids.branchA,day]))[0];
+   expect(proof.window_start).toEqual(windows.start);expect(proof.window_end).toEqual(windows.cutoff);
    expect((await q("SELECT quantity::float8 q,unit_cost::float8 cost,total_cost::float8 value,reference_type FROM public.inventory_ledger WHERE id=$1",[proof.ledger_id]))[0]).toEqual({q:target-5,cost,value:(target-5)*cost,reference_type:'raw_direct_adjustment'});
    const journal=await q("SELECT account_id,debit::float8 debit,credit::float8 credit FROM public.journal_entry_lines WHERE journal_entry_id=$1",[proof.journal_id]);
    const movement=(target-5)*cost;
@@ -236,6 +239,11 @@ describe.skipIf(!local)('actual prospective approved raw count latest recorded p
    const report=await call("SELECT public.get_fiscal_recorded_financial_archive($1,$2,$2,'inventory',NULL,'raw_material',$3,$4) r",[ids.branchA,day,raw,ids.whA],ids.users.owner);
    expect(report,JSON.stringify(report)).toMatchObject({success:true,period_side:'new',full_quantity:null,full_value:null,recorded_raw_direct_adjustment_movement:{success:true,recorded_adjustment_available:true,recorded_adjustment_documents:1,recorded_quantity_delta:target-5,recorded_approved_movement_value:movement,approved_price_basis:true,opening_assessed:false,full_balance:false}});
   }
+  await db.query('SAVEPOINT direct_report_source_changed');try{
+   await q("UPDATE public.inventory_ledger SET reference_number='QA-TAMPER' WHERE reference_type='raw_direct_adjustment' AND reference_id=$1",[plusOp]);
+   const changed=await call("SELECT public.get_fiscal_recorded_financial_archive($1,$2,$2,'inventory',NULL,'raw_material',$3,$4) r",[ids.branchA,day,rawDirectPlus,ids.whA],ids.users.owner);
+   expect(changed).toMatchObject({success:true,full_quantity:null,full_value:null,recorded_raw_direct_adjustment_movement:{success:false,error:'FISCAL_RAW_DIRECT_REPORT_SOURCE_CHANGED'}});
+  }finally{await db.query('ROLLBACK TO SAVEPOINT direct_report_source_changed');await db.query('RELEASE SAVEPOINT direct_report_source_changed');}
   expect(await revision()).toBe(27);
   expect((await q("SELECT quantity::float8 q,unit_cost::float8 cost FROM public.raw_material_batches WHERE batch_number='QA-DIRECT-OTHER-LOT'"))[0]).toEqual({q:2,cost:5});
   expect((await q("SELECT unit_cost::float8 cost FROM public.raw_material_batches WHERE batch_number=$1",['QA-LOT-'+rawDirectPlus]))[0].cost).toBe(5);

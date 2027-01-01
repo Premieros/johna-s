@@ -9,3 +9,5 @@ Increase invokes actual approved raw receipt with exactly that price and a disti
 Receipt-era first-new-day report verifies immutable ledger/journal/source digests and exposes signed recorded direct adjustment movement, never a physical, opening or full stock balance. UI provides explicit check/confirm and retry of ambiguous exact intent only, separate from approved-count draft.
 
 Independent readiness remains hard-false. This draft does not authorize production activation, grants, data alteration, deployment, or a fiscal seal.
+
+The immutable direct operation also binds the actual configured work-date window; first new day starts exactly at the saved old boundary. The archive keeps the canonical saved-close digest timezone, and checks UTC-normalized individual ledger/journal proof hashes separately. A source drift is refused, not recomputed. Both midnight and an alternative configured branch cutoff are native fixture cases.

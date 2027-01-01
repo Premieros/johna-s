@@ -9,12 +9,13 @@ CREATE TABLE private.fiscal_raw_direct_adjustment_receipt(
  organization_id uuid NOT NULL REFERENCES public.organizations(id),branch_id uuid NOT NULL REFERENCES public.branches(id),
  warehouse_id uuid NOT NULL REFERENCES public.warehouses(id),raw_material_id uuid NOT NULL REFERENCES public.raw_materials(id),
  unit_id uuid NOT NULL REFERENCES public.measurement_units(id),actor_id uuid NOT NULL REFERENCES public.users(id),work_date date NOT NULL,
+ window_start timestamptz NOT NULL,window_end timestamptz NOT NULL,
  request jsonb NOT NULL,price_source jsonb NOT NULL,price_source_digest text NOT NULL,before_batch_digest text NOT NULL,
  before_quantity numeric NOT NULL,after_quantity numeric NOT NULL,approved_unit_cost numeric NOT NULL CHECK(approved_unit_cost>0),
  ledger_id bigint NOT NULL UNIQUE REFERENCES public.inventory_ledger(id),journal_id uuid NOT NULL UNIQUE REFERENCES public.journal_entries(id),
  batch_id uuid NOT NULL REFERENCES public.raw_material_batches(id),ledger_digest text NOT NULL,journal_digest text NOT NULL,journal_lines_digest text NOT NULL,
  committed_revision bigint NOT NULL,result jsonb NOT NULL,created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
- CHECK(before_quantity>=0 AND after_quantity>=0 AND before_quantity<>after_quantity)
+ CHECK(before_quantity>=0 AND after_quantity>=0 AND before_quantity<>after_quantity),CHECK(window_start<window_end)
 );
 ALTER TABLE private.fiscal_raw_direct_adjustment_receipt ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON private.fiscal_raw_direct_adjustment_receipt FROM PUBLIC,anon,authenticated,service_role;
@@ -141,7 +142,8 @@ BEGIN
  END IF;
  SELECT started_at INTO start_at FROM public.business_day_state WHERE branch_id=p_branch_id AND business_date=day;
  cutoff:=private.business_day_fixed_cutoff(p_branch_id,day);
- IF start_at IS NULL OR cutoff IS NULL OR transaction_timestamp()<start_at OR statement_timestamp()>=cutoff
+ IF start_at IS NULL OR cutoff IS NULL OR start_at>=cutoff OR transaction_timestamp()<start_at OR statement_timestamp()>=cutoff
+ OR (day=r.through_date+1 AND (NOT COALESCE(pg_input_is_valid(r.final_boundaries->p_branch_id::text->>'window_end','timestamp with time zone'),false) OR start_at IS DISTINCT FROM (r.final_boundaries->p_branch_id::text->>'window_end')::timestamptz))
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_RAW_DIRECT_DATE_UNVERIFIED'); END IF;
  IF NOT public.user_may_access_branch(p_branch_id) OR NOT public.can_permission('inventory.adjust') OR NOT public.can_permission('inventory.view') OR NOT public.can_permission('raw_materials.view')
  OR NOT private.fiscal_report_receipt_scope_valid(p_branch_id,r.id) THEN RETURN jsonb_build_object('success',false,'error','FISCAL_SCOPE_CHANGED'); END IF;
@@ -199,6 +201,7 @@ BEGIN
  OR (SELECT quantity FROM public.raw_material_inventory WHERE raw_material_id=p_raw_material_id AND branch_id=p_branch_id) IS DISTINCT FROM (b->>'branch_before')::numeric+delta
  OR EXISTS(SELECT 1 FROM public.raw_material_batches WHERE raw_material_id=p_raw_material_id AND branch_id=p_branch_id AND quantity<0)
  THEN RAISE EXCEPTION 'FISCAL_RAW_DIRECT_STOCK_UNVERIFIED'; END IF;
+ IF private.fiscal_raw_direct_adjustment_price_source(p_branch_id,p_raw_material_id)->>'source_digest' IS DISTINCT FROM p_price_source_digest THEN RAISE EXCEPTION 'FISCAL_RAW_DIRECT_SOURCE_CHANGED'; END IF;
  lines:=jsonb_build_array(jsonb_build_object('account_key','inventory_rm','debit',greatest(delta*cost,0),'credit',greatest(-delta*cost,0),'note',btrim(p_reason)),
  jsonb_build_object('account_key','stock_variance','debit',greatest(-delta*cost,0),'credit',greatest(delta*cost,0),'note',btrim(p_reason)));
  jid:=public._post_journal_entry(p_branch_id,'raw_direct_adjustment',p_operation_id,reference,'Raw stock adjustment',lines);
@@ -214,16 +217,17 @@ BEGIN
  UPDATE private.fiscal_period_registry f SET evidence_revision=evidence_revision+1 WHERE f.organization_id=r.organization_id AND f.branch_id=p_branch_id AND f.evidence_revision=rev;
  GET DIAGNOSTICS affected=ROW_COUNT;IF affected<>1 THEN RAISE EXCEPTION 'FISCAL_SCOPE_UNKNOWN'; END IF;
  outcome:=jsonb_build_object('success',true,'replay',false,'operation_id',p_operation_id,'recorded_quantity',p_new_quantity,'approved_unit_cost',cost,'quantity_delta',delta,'movement_value',delta*cost,'committed_revision',rev+1);
- INSERT INTO private.fiscal_raw_direct_adjustment_receipt(operation_id,receipt_id,organization_id,branch_id,warehouse_id,raw_material_id,unit_id,actor_id,work_date,request,price_source,price_source_digest,before_batch_digest,before_quantity,after_quantity,approved_unit_cost,ledger_id,journal_id,batch_id,ledger_digest,journal_digest,journal_lines_digest,committed_revision,result)
- VALUES(p_operation_id,r.id,r.organization_id,p_branch_id,p_warehouse_id,p_raw_material_id,p_unit_id,actor,day,req,b->'source',b->>'source_digest',b->>'batch_digest',p_expected_quantity,p_new_quantity,cost,line.id,jid,bid,hashes->>'ledger',journal_hash,journal_lines_hash,rev+1,outcome);
+ INSERT INTO private.fiscal_raw_direct_adjustment_receipt(operation_id,receipt_id,organization_id,branch_id,warehouse_id,raw_material_id,unit_id,actor_id,work_date,window_start,window_end,request,price_source,price_source_digest,before_batch_digest,before_quantity,after_quantity,approved_unit_cost,ledger_id,journal_id,batch_id,ledger_digest,journal_digest,journal_lines_digest,committed_revision,result)
+ VALUES(p_operation_id,r.id,r.organization_id,p_branch_id,p_warehouse_id,p_raw_material_id,p_unit_id,actor,day,start_at,cutoff,req,b->'source',b->>'source_digest',b->>'batch_digest',p_expected_quantity,p_new_quantity,cost,line.id,jid,bid,hashes->>'ledger',journal_hash,journal_lines_hash,rev+1,outcome);
  RETURN outcome;
 END; $$;
 REVOKE ALL ON FUNCTION private.fiscal_raw_direct_adjustment_ready(uuid),private.fiscal_raw_direct_adjustment_price_source(uuid,uuid),private.fiscal_raw_direct_adjustment_basis(uuid,uuid,uuid),private.fiscal_raw_direct_batches_digest(uuid,uuid,uuid),private.fiscal_raw_direct_proof_hashes(bigint,uuid),
  public.get_fiscal_raw_direct_adjustment_state(uuid,uuid,uuid),public.process_fiscal_raw_direct_adjustment(uuid,uuid,uuid,uuid,uuid,date,numeric,numeric,text,text,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.get_fiscal_raw_direct_adjustment_state(uuid,uuid,uuid),public.process_fiscal_raw_direct_adjustment(uuid,uuid,uuid,uuid,uuid,date,numeric,numeric,text,text,text) TO authenticated;
 CREATE FUNCTION private.fiscal_recorded_raw_direct_adjustments(p_receipt uuid,p_branch uuid,p_wh uuid,p_raw uuid,p_day date)
-RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path=pg_catalog SET timezone='UTC' AS $$
-DECLARE r private.fiscal_prospective_receipt%ROWTYPE;f private.fiscal_raw_direct_adjustment_receipt%ROWTYPE;hashes jsonb;n integer:=0;qty numeric:=0;value numeric:=0;
+RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
+-- Preserve the canonical saved-close digest timezone; individual proof hashes normalize UTC separately.
+DECLARE r private.fiscal_prospective_receipt%ROWTYPE;f private.fiscal_raw_direct_adjustment_receipt%ROWTYPE;hashes jsonb;n integer:=0;qty numeric:=0;value numeric:=0;v_start timestamptz;v_end timestamptz;
 BEGIN
  IF auth.uid() IS NULL OR NOT public.can_review_fiscal_period(p_branch) OR NOT public.user_may_access_branch(p_branch) OR NOT public.can_permission('inventory.ledger.view')
  OR NOT public.can_permission('inventory.view') OR NOT public.can_permission('warehouses.view') OR NOT public.can_permission('raw_materials.view')
@@ -232,16 +236,26 @@ BEGIN
  IF NOT FOUND OR NOT private.fiscal_stage_owner(r.organization_id) OR NOT private.fiscal_report_receipt_scope_valid(p_branch,r.id)
  OR p_day<>r.through_date+1 OR private.fiscal_old_daily_report_guard(p_branch,r.through_date,NULL)->>'success' IS DISTINCT FROM 'true'
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_RAW_DIRECT_REPORT_BOUNDARY_UNVERIFIED'); END IF;
+ IF NOT COALESCE(pg_input_is_valid(r.final_boundaries->p_branch::text->>'window_end','timestamp with time zone'),false)
+ THEN RETURN jsonb_build_object('success',false,'error','FISCAL_RAW_DIRECT_REPORT_WINDOW_UNVERIFIED'); END IF;
+ v_start:=(r.final_boundaries->p_branch::text->>'window_end')::timestamptz;
+ SELECT min(window_end) INTO v_end FROM private.fiscal_raw_direct_adjustment_receipt WHERE receipt_id=r.id AND organization_id=r.organization_id AND branch_id=p_branch AND warehouse_id=p_wh AND raw_material_id=p_raw AND work_date=p_day;
+ IF v_end IS NULL THEN
+  IF EXISTS(SELECT 1 FROM public.inventory_ledger l WHERE l.branch_id=p_branch AND l.warehouse_id=p_wh AND l.raw_material_id=p_raw AND l.reference_type='raw_direct_adjustment' AND l.created_at>=v_start AND NOT EXISTS(SELECT 1 FROM private.fiscal_raw_direct_adjustment_receipt x WHERE x.ledger_id=l.id AND x.organization_id=r.organization_id AND x.branch_id=p_branch AND x.warehouse_id=p_wh AND x.raw_material_id=p_raw))
+  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_RAW_DIRECT_REPORT_UNBOUND_MOVEMENT'); END IF;
+ ELSE
+ IF v_start>=v_end OR EXISTS(SELECT 1 FROM private.fiscal_raw_direct_adjustment_receipt x WHERE x.receipt_id=r.id AND x.organization_id=r.organization_id AND x.branch_id=p_branch AND x.warehouse_id=p_wh AND x.raw_material_id=p_raw AND x.work_date=p_day AND (x.window_start<>v_start OR x.window_end<>v_end)) THEN RETURN jsonb_build_object('success',false,'error','FISCAL_RAW_DIRECT_REPORT_WINDOW_UNVERIFIED'); END IF;
  IF EXISTS(SELECT 1 FROM public.inventory_ledger l WHERE l.branch_id=p_branch AND l.warehouse_id=p_wh AND l.raw_material_id=p_raw
- AND l.reference_type='raw_direct_adjustment' AND (l.created_at AT TIME ZONE 'Africa/Cairo')::date=p_day
+ AND l.reference_type='raw_direct_adjustment' AND l.created_at>=v_start AND l.created_at<v_end
  AND NOT EXISTS(SELECT 1 FROM private.fiscal_raw_direct_adjustment_receipt x WHERE x.ledger_id=l.id AND x.receipt_id=r.id AND x.work_date=p_day))
  THEN RETURN jsonb_build_object('success',false,'error','FISCAL_RAW_DIRECT_REPORT_UNBOUND_MOVEMENT'); END IF;
+ END IF;
  FOR f IN SELECT * FROM private.fiscal_raw_direct_adjustment_receipt WHERE receipt_id=r.id AND organization_id=r.organization_id AND branch_id=p_branch AND warehouse_id=p_wh AND raw_material_id=p_raw AND work_date=p_day ORDER BY operation_id LOOP
   n:=n+1;IF n>500 THEN RETURN jsonb_build_object('success',false,'error','FISCAL_RAW_DIRECT_REPORT_LIMIT'); END IF;
   hashes:=private.fiscal_raw_direct_proof_hashes(f.ledger_id,f.journal_id);
   IF md5(f.price_source::text) IS DISTINCT FROM f.price_source_digest OR f.request->>'price_digest' IS DISTINCT FROM f.price_source_digest
   OR hashes->>'ledger' IS DISTINCT FROM f.ledger_digest OR hashes->>'journal' IS DISTINCT FROM f.journal_digest OR hashes->>'lines' IS DISTINCT FROM f.journal_lines_digest
-  OR NOT EXISTS(SELECT 1 FROM public.inventory_ledger l WHERE l.id=f.ledger_id AND l.reference_type='raw_direct_adjustment' AND l.reference_id=f.operation_id AND l.branch_id=p_branch AND l.warehouse_id=p_wh AND l.raw_material_id=p_raw AND l.quantity=f.after_quantity-f.before_quantity AND l.unit_cost=f.approved_unit_cost AND l.total_cost=(f.after_quantity-f.before_quantity)*f.approved_unit_cost)
+  OR NOT EXISTS(SELECT 1 FROM public.inventory_ledger l WHERE l.id=f.ledger_id AND l.reference_type='raw_direct_adjustment' AND l.reference_id=f.operation_id AND l.branch_id=p_branch AND l.warehouse_id=p_wh AND l.raw_material_id=p_raw AND l.quantity=f.after_quantity-f.before_quantity AND l.unit_cost=f.approved_unit_cost AND l.total_cost=(f.after_quantity-f.before_quantity)*f.approved_unit_cost AND l.created_at>=f.window_start AND l.created_at<f.window_end)
   OR NOT EXISTS(SELECT 1 FROM public.journal_entries j WHERE j.id=f.journal_id AND j.reference_type='raw_direct_adjustment' AND j.reference_id=f.operation_id AND j.branch_id=p_branch AND j.entry_date=p_day)
   THEN RETURN jsonb_build_object('success',false,'error','FISCAL_RAW_DIRECT_REPORT_SOURCE_CHANGED'); END IF;
   qty:=qty+f.after_quantity-f.before_quantity;value:=value+(f.after_quantity-f.before_quantity)*f.approved_unit_cost;
