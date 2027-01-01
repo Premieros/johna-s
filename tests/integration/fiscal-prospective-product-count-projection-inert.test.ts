@@ -10,7 +10,7 @@ describe.skipIf(skip)('Jonas inactive prospective selected product count project
  const org=randomUUID(),otherOrg=randomUUID(),branch=randomUUID(),otherBranch=randomUUID(),wh=randomUUID(),otherWh=randomUUID(),admin=randomUUID(),owner=randomUUID(),manager=randomUUID(),viewer=randomUUID(),otherManager=randomUUID(),product=randomUUID();
  const manageRole='qa_count_apply_'+randomUUID().slice(0,8),viewRole='qa_count_view_'+randomUUID().slice(0,8);
  const oldDate='2026-09-01',oldStamp='2026-09-01T09:30:00Z';
- let today:string;
+ let today:string;let receiptMode=false;
  const q=async<T=Record<string,unknown>>(sql:string,params:unknown[]=[]):Promise<T[]> => (await db.query(sql,params)).rows as T[];
  const asActor=async<T>(actor:string,run:()=>Promise<T>)=>{
   await q("SELECT set_config('app.user_id',$1,true)",[actor]);await db.query('SET LOCAL ROLE authenticated');
@@ -19,6 +19,19 @@ describe.skipIf(skip)('Jonas inactive prospective selected product count project
  const action=async(name:'submit_stock_count'|'approve_stock_count'|'apply_stock_count',id:string,actor=admin)=>
   (await asActor(actor,()=>q<{r:Result}>(`SELECT public.${name}($1) r`,[id])))[0].r;
  async function approvedCount(quantity:number){
+  if(receiptMode){
+   const items=JSON.stringify([{product_id:product,counted_quantity:quantity}]),op=randomUUID();
+   const create=()=>asActor(admin,()=>q<{r:Result}>("SELECT public.process_fiscal_count_document_action($1,'create',$2,$3,$4,NULL,'partial','synthetic current product count',$5::jsonb,NULL) r",[op,today,branch,wh,items]));
+   const created=(await create())[0].r;expect(created,JSON.stringify(created)).toMatchObject({success:true,replay:false});
+   const id=created.stock_count_id!;expect((await create())[0].r).toMatchObject({success:true,replay:true,stock_count_id:id});
+   for(const operation of ['submit','approve']){
+    const op=randomUUID();
+    const run=()=>asActor(admin,()=>q<{r:Result}>("SELECT public.process_fiscal_count_document_action($1,$2,$3,NULL,NULL,$4,NULL,NULL,NULL,NULL) r",[op,operation,today,id]));
+    const result=(await run())[0].r;expect(result,JSON.stringify(result)).toMatchObject({success:true,replay:false});
+    expect((await run())[0].r).toMatchObject({success:true,replay:true});
+   }
+   return id;
+  }
   const created=(await asActor(admin,()=>q<{r:Result}>("SELECT public.create_stock_count($1,$2,'partial','synthetic current product count',$3::jsonb) r",[branch,wh,JSON.stringify([{product_id:product,counted_quantity:quantity}])])))[0].r;
   expect(created.success).toBe(true);
   const id=created.stock_count_id!;expect(await action('submit_stock_count',id)).toMatchObject({success:true});
@@ -77,6 +90,7 @@ describe.skipIf(skip)('Jonas inactive prospective selected product count project
   const boundary={[branch]:{daily_close_id:oldClose,digest:oldDigest,window_start:bounds.start,window_end:bounds.cutoff,confirmed_new_start:today}};
   await q("INSERT INTO private.fiscal_prospective_capture(id,organization_id,request_id,owner_id,through_date,branch_revisions,boundaries) VALUES($1,$2,$3,$4,$5,$6,$7)",[capture,org,request,owner,through,{[branch]:0},boundary]);
   await q("INSERT INTO private.fiscal_prospective_receipt(id,organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'{}','{}')",[receipt,org,capture,request,owner,through,{[branch]:0},boundary]);
+  receiptMode=true;
   async function proj(actor=owner,selectedBranch=branch,selectedWh=wh,selectedProduct=product){
    await q("SELECT set_config('app.user_id',$1,true)",[actor]);
    const value=(await q<{r:Record<string,unknown>}>('SELECT private.fiscal_prospective_product_count_projection($1,$2,$3,$4) r',[org,selectedBranch,selectedWh,selectedProduct]))[0].r;
@@ -115,7 +129,7 @@ describe.skipIf(skip)('Jonas inactive prospective selected product count project
   try{
    await db.query("CREATE OR REPLACE FUNCTION private.fiscal_product_count_apply_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT false $qa$");
    expect(await action('apply_stock_count',current,manager)).toMatchObject({success:false,error:'TRANSACTION_FAILED',detail:'FISCAL_UNBOUND_WRITER_AFTER_RECEIPT'});
-   expect(await proj()).toEqual(opening);expect(await quantity()).toBe(5);expect(await revision()).toBe(0);
+   expect(await proj()).toEqual(opening);expect(await quantity()).toBe(5);expect(await revision()).toBe(3);
    // A malformed imported ledger row in this rollback-only fixture must
    // still fail the reader, even though the real writer now refuses it.
    await q("INSERT INTO public.inventory_ledger(branch_id,warehouse_id,product_id,batch_number,quantity,unit_cost,total_cost,before_qty,after_qty,entry_type,reference_type,reference_id,reference_number,created_by) VALUES($1,$2,$3,'QA-UNBOUND',2,5,10,5,7,'adjustment','stock_count',$4,'QA-UNBOUND',$5)",[branch,wh,product,current,manager]);
@@ -123,7 +137,7 @@ describe.skipIf(skip)('Jonas inactive prospective selected product count project
   }finally{await db.query('ROLLBACK TO SAVEPOINT native_unbound_count');await db.query('RELEASE SAVEPOINT native_unbound_count');}
   expect(await proj()).toEqual(opening);
   const applied=await action('apply_stock_count',current,manager);expect(applied).toMatchObject({success:true,items_applied:1});
-  expect(await quantity()).toBe(7);expect(await revision()).toBe(1);
+  expect(await quantity()).toBe(7);expect(await revision()).toBe(4);
   const proof=(await q<{work_date:string;before:string;after:string;cost:string;journal_id:string}>("SELECT effective_date::text AS work_date,before_quantity::text AS before,counted_quantity::text AS after,unit_cost::text AS cost,journal_id::text FROM private.fiscal_product_count_apply_source WHERE stock_count_id=$1",[current]))[0];
   expect(proof.work_date).toBe(today);expect(Number(proof.before)).toBe(5);expect(Number(proof.after)).toBe(7);expect(Number(proof.cost)).toBe(5);expect(proof.journal_id).toBe(applied.journal_entry_id);
   const projected=await proj();
@@ -135,13 +149,13 @@ describe.skipIf(skip)('Jonas inactive prospective selected product count project
   }finally{await db.query('ROLLBACK TO SAVEPOINT unlinked_lot');await db.query('RELEASE SAVEPOINT unlinked_lot');}
   expect(await proj()).toEqual(projected);
   expect(await action('apply_stock_count',current,manager)).toMatchObject({success:false,error:'COUNT_NOT_APPROVED',status:'applied'});
-  expect(await revision()).toBe(1);expect(await quantity()).toBe(7);
+  expect(await revision()).toBe(4);expect(await quantity()).toBe(7);
   expect((await state()).saved).toBe(frozen.saved);
   const bad=await approvedCount(9);
   await q("UPDATE public.account_mappings SET semantic_key='qa_missing_stock_variance' WHERE branch_id=$1 AND semantic_key='stock_variance'",[branch]);
   const beforeBad=await state();
   const result=await action('apply_stock_count',bad,manager);expect(result.success).toBe(false);expect(result.detail).toContain('ACCOUNT_NOT_FOUND');
-  expect(await state()).toEqual(beforeBad);expect(await quantity()).toBe(7);expect(await revision()).toBe(1);
+  expect(await state()).toEqual(beforeBad);expect(await quantity()).toBe(7);expect(await revision()).toBe(7);
   expect(await q('SELECT 1 FROM private.fiscal_product_count_apply_source WHERE stock_count_id=$1',[bad])).toHaveLength(0);
  });
 });

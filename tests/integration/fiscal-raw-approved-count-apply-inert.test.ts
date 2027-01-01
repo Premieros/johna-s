@@ -6,7 +6,7 @@ import {canImpersonate,runAsPersist,seedRlsFixture,type RlsIds} from './rls';
 import {installApprovedRawWriterFixture,activateApprovedRawFixture} from './approvedRawWriterFixture';
 const url=getDbUrl();
 const local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname);
-type Result={success?:boolean;error?:string;detail?:string;stock_count_id?:string;items_applied?:number};
+type Result={success?:boolean;error?:string;detail?:string;stock_count_id?:string;items_applied?:number;replay?:boolean;ready?:boolean};
 describe.skipIf(!local)('actual prospective approved raw count latest recorded price both directions',()=>{
  let db:pg.Client,ids:RlsIds,available=false,org='',day='',oldDay='',oldClose='',oldDigest='';
  const rawPlus=randomUUID(),rawMinus=randomUUID(),rawMissing=randomUUID(),unit=randomUUID();
@@ -19,10 +19,17 @@ describe.skipIf(!local)('actual prospective approved raw count latest recorded p
   }finally{await db.query('RELEASE SAVEPOINT fiscal_raw_count_rpc');}
  }
  async function count(raw:string,qty:number){
-  const r=await call("SELECT public.create_stock_count($1,$2,'cycle','QA approved price', $3::jsonb) r",[ids.branchA,ids.whA,JSON.stringify([{raw_material_id:raw,counted_quantity:qty,reason:'QA physical count'}])]);
-  expect(r).toMatchObject({success:true});const id=r.stock_count_id!;
-  expect(await call('SELECT public.submit_stock_count($1) r',[id])).toMatchObject({success:true});
-  expect(await call('SELECT public.approve_stock_count($1) r',[id])).toMatchObject({success:true});
+  const items=JSON.stringify([{raw_material_id:raw,counted_quantity:qty,reason:'QA physical count'}]);
+  const op=randomUUID();
+  const callCreate=()=>call("SELECT public.process_fiscal_count_document_action($1,'create',$2,$3,$4,NULL,'cycle','QA approved price',$5::jsonb,NULL) r",[op,day,ids.branchA,ids.whA,items]);
+  const r=await callCreate();
+  expect(r,JSON.stringify(r)).toMatchObject({success:true,replay:false});const id=r.stock_count_id!;
+  expect(await callCreate()).toMatchObject({success:true,replay:true,stock_count_id:id});
+  for(const action of ['submit','approve']){
+   const intent=randomUUID(),step=()=>call("SELECT public.process_fiscal_count_document_action($1,$2,$3,NULL,NULL,$4,NULL,NULL,NULL,NULL) r",[intent,action,day,id]);
+   const result=await step();expect(result,JSON.stringify(result)).toMatchObject({success:true,replay:false});
+   expect(await step()).toMatchObject({success:true,replay:true});
+  }
   return id;
  }
  async function revision(){return Number((await q('SELECT evidence_revision FROM private.fiscal_period_registry WHERE branch_id=$1',[ids.branchA]))[0].evidence_revision);}
@@ -59,10 +66,21 @@ describe.skipIf(!local)('actual prospective approved raw count latest recorded p
   expect((await q('SELECT private.fiscal_raw_count_price_sources_current() ok'))[0].ok).toBe(true);
   expect((await q('SELECT private.fiscal_raw_count_apply_ready($1) ok',[org]))[0].ok).toBe(false);
   for(const raw of [rawPlus,rawMinus])expect((await q('SELECT unit_cost::float8 cost,price_source source,reference_number ref FROM private.stock_count_raw_price($1,ARRAY[$2]::uuid[],statement_timestamp())',[ids.branchA,raw]))[0]).toEqual({cost:7,source:'pricing',ref:'QA-APPROVED-'+raw});
-  const plus=await count(rawPlus,7);
-  expect((await call('SELECT public.apply_stock_count($1) r',[plus])).success).toBe(false);expect(await qty(rawPlus)).toBe(5);expect(await revision()).toBe(0);
+  const blocked=await call("SELECT public.get_fiscal_count_document_state('create',$1,$2,NULL,'cycle',$3::jsonb) r",[ids.branchA,ids.whA,JSON.stringify([{raw_material_id:rawPlus,counted_quantity:7}])]);
+  expect(blocked).toMatchObject({success:true,ready:false});
+  const unauthorized=await call("SELECT public.get_fiscal_count_document_state('create',$1,$2,NULL,'cycle',$3::jsonb) r",[ids.branchA,ids.whA,JSON.stringify([{raw_material_id:rawPlus,counted_quantity:7}])],ids.users.cashier_b);
+  expect(unauthorized.success).toBe(false); 
+  expect((await call("SELECT public.create_stock_count($1,$2,'cycle','QA unbound',$3::jsonb) r",[ids.branchA,ids.whA,JSON.stringify([{raw_material_id:rawPlus,counted_quantity:7}])])).success).toBe(false);
+  expect(await qty(rawPlus)).toBe(5);expect(await revision()).toBe(0);
   await q("CREATE OR REPLACE FUNCTION private.fiscal_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$SELECT true$$");
   await q("CREATE OR REPLACE FUNCTION private.fiscal_raw_count_apply_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$SELECT true$$");
+  const plus=await count(rawPlus,7);
+  await db.query('SAVEPOINT stale_count_document');try{
+   await q('UPDATE public.stock_count_items SET counted_quantity=8 WHERE stock_count_id=$1',[plus]);
+   const stale=await call('SELECT public.apply_stock_count($1) r',[plus]);
+   expect(stale.success).toBe(false);expect(JSON.stringify(stale)).toMatch(/FISCAL_COUNT_DOCUMENT_(SOURCE_CHANGED|INTENT_REQUIRED)/);
+   expect(await qty(rawPlus)).toBe(5);expect(await revision()).toBe(3);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT stale_count_document');await db.query('RELEASE SAVEPOINT stale_count_document');}
   for(const [raw,target,id] of [[rawPlus,7,plus],[rawMinus,3,await count(rawMinus,3)]] as const){
    const result=await call('SELECT public.apply_stock_count($1) r',[id]);
    expect(result,JSON.stringify(result)).toMatchObject({success:true,items_applied:1});expect(await qty(raw)).toBe(target);
@@ -81,10 +99,22 @@ describe.skipIf(!local)('actual prospective approved raw count latest recorded p
    }finally{await db.query('ROLLBACK TO SAVEPOINT raw_count_report_unbound');await db.query('RELEASE SAVEPOINT raw_count_report_unbound');}
 
   }
-  expect(await revision()).toBe(2);
+  expect(await revision()).toBe(8);
   const missing=await count(rawMissing,7),before=await qty(rawMissing);
   const denied=await call('SELECT public.apply_stock_count($1) r',[missing]);expect(JSON.stringify(denied)).toContain('FISCAL_RAW_COUNT_APPROVED_PRICE_UNAVAILABLE');
-  expect(await qty(rawMissing)).toBe(before);expect(await revision()).toBe(2);
+  expect(await qty(rawMissing)).toBe(before);expect(await revision()).toBe(11);
+  const rejectedItems=JSON.stringify([{raw_material_id:rawMissing,counted_quantity:8,reason:'QA reject only'}]);
+  const rejectCreate=await call("SELECT public.process_fiscal_count_document_action($1,'create',$2,$3,$4,NULL,'partial','QA reject',$5::jsonb,NULL) r",[randomUUID(),day,ids.branchA,ids.whA,rejectedItems]);
+  expect(rejectCreate,JSON.stringify(rejectCreate)).toMatchObject({success:true});
+  const rejectedId=rejectCreate.stock_count_id!;
+  expect(await call("SELECT public.process_fiscal_count_document_action($1,'submit',$2,NULL,NULL,$3,NULL,NULL,NULL,NULL) r",[randomUUID(),day,rejectedId])).toMatchObject({success:true});
+  const rejectOp=randomUUID(),reject=()=>call("SELECT public.process_fiscal_count_document_action($1,'reject',$2,NULL,NULL,$3,NULL,NULL,NULL,'QA rejected') r",[rejectOp,day,rejectedId]);
+  expect(await reject()).toMatchObject({success:true,replay:false});
+  expect(await reject()).toMatchObject({success:true,replay:true});
+  expect(await call("SELECT public.process_fiscal_count_document_action($1,'reject',$2,NULL,NULL,$3,NULL,NULL,NULL,'changed') r",[rejectOp,day,rejectedId])).toMatchObject({success:false,error:'FISCAL_COUNT_DOCUMENT_OPERATION_CONFLICT'});
+  expect(await qty(rawMissing)).toBe(before);expect(await revision()).toBe(14);
+  expect((await q("SELECT status FROM public.stock_counts WHERE id=$1",[rejectedId]))[0].status).toBe('rejected');
+  expect((await q("SELECT count(*)::int n FROM public.inventory_ledger WHERE reference_type='stock_count' AND reference_id=$1",[rejectedId]))[0].n).toBe(0);
   expect((await q('SELECT md5(to_jsonb(c)::text) d FROM public.daily_closes c WHERE id=$1',[oldClose]))[0].d).toBe(oldDigest);
   expect((await q("SELECT count(*)::int n FROM public.inventory_ledger WHERE reference_type='stock_count' AND reference_id=$1",[missing]))[0].n).toBe(0);
  });

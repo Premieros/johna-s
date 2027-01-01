@@ -45,7 +45,7 @@ const branch = {
   is_active: true,
 };
 
-async function mockInventoryBackend(page: Page) {
+async function mockInventoryBackend(page: Page, fiscal=false) {
   await mockSupabaseRealtime(page);
   await page.route(`${SUPABASE_ORIGIN}/auth/v1/**`, async (route) => {
     const url = route.request().url();
@@ -93,6 +93,7 @@ async function mockInventoryBackend(page: Page) {
       return route.fulfill({ status: 200, contentType: 'application/json', body: '[]', headers: { 'content-range': '0-0/0' } });
     }
     if (path.endsWith('/rpc/get_raw_material_stock_summary')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: MATERIAL_ID, raw_material_id: MATERIAL_ID, branch_id: BRANCH_ID, quantity: 16, avg_cost: 3, min_stock: 0, raw_material: material, branch, price_source: 'pricing', priced_at: null, reference_number: null }]) });
+    if (path.endsWith('/rpc/get_fiscal_count_document_state')) return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(fiscal?{success:true,mode:'fiscal',ready:true,business_date:'2027-01-01'}:{success:true,mode:'legacy'})});
     if (path.includes('/rpc/')) {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true }) });
     }
@@ -151,4 +152,24 @@ test('explicit raw warehouse draft handoff mobile WebKit scroll layout', async (
   release();
   await expect(page.getByTestId('raw-adjustment-count-context')).not.toBeVisible();
   expect(writes).toHaveLength(1);
+});
+
+test('receipt-era raw count draft uses dated operation through actual handoff',async({page})=>{
+ await mockInventoryBackend(page,true);
+ const writes:{path:string;body:unknown}[]=[];
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/process_fiscal_count_document_action`,async route=>{
+  await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,stock_count_id:'synthetic-fiscal-draft',replay:false})});
+ });
+ page.on('request',request=>{
+  if(/\/rpc\/(create_stock_count|process_fiscal_count_document_action|adjust_raw_stock|submit_stock_count|approve_stock_count|apply_stock_count)$/.test(new URL(request.url()).pathname))writes.push({path:new URL(request.url()).pathname,body:request.postDataJSON()});
+ });
+ await login(page);await page.goto('/#/raw-materials/stock');
+ await page.locator('button[title="تسوية رصيد مادة خام"]:visible, button[title="Adjust Raw Material Stock"]:visible').click();
+ await page.getByTestId('raw-adjustment-warehouse').selectOption(SECOND_WAREHOUSE);
+ await page.getByTestId('raw-adjustment-open-count').click();
+ await page.getByRole('spinbutton').first().fill('3');
+ await page.getByRole('button',{name:/حفظ المسودة|Save Draft/}).click();
+ await expect.poll(()=>writes.length).toBe(1);
+ await expect(page.getByTestId('raw-adjustment-count-context')).not.toBeVisible();
+ expect(writes).toEqual([{path:'/rest/v1/rpc/process_fiscal_count_document_action',body:expect.objectContaining({p_action:'create',p_branch_id:BRANCH_ID,p_warehouse_id:SECOND_WAREHOUSE,p_count_type:'partial',p_business_date:'2027-01-01',p_operation_id:expect.any(String),p_items:[expect.objectContaining({raw_material_id:MATERIAL_ID,counted_quantity:3})]})}]);
 });

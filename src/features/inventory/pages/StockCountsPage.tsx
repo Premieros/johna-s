@@ -25,6 +25,28 @@ import type { StockCount, StockCountItem, Branch, Warehouse, Product, RawMateria
 import { loadRawMaterialWarehouseSnapshot, loadStockCountMetadata, loadStockCountReviewPrices, loadStockCountForReview } from '../services/stockCountData';
 import { buildStockCountExcelRows, parseStockCountExcelRows, stockCountExcelColumns } from '../utils/stockCountExcel';
 
+function fiscalCountMessage(code:string,isAr:boolean):string {
+  switch(code){
+   case 'FISCAL_COUNT_DOCUMENT_SCOPE_UNSUPPORTED':
+   case 'FISCAL_COUNT_DOCUMENT_SOURCE_UNSUPPORTED':
+    return isAr?'هذه المسودة لا تدعم الجرد الكامل أو عدة بنود بعد إغلاق الفترة. أنشئ جرداً جزئياً جديداً لبند واحد بكمية فعلية.':'After period close, this draft supports only one measured item in a new partial count.';
+   case 'FISCAL_COUNT_DOCUMENT_PREFLIGHT_UNAVAILABLE':
+   case 'FISCAL_COUNT_DOCUMENT_NOT_READY':
+   case 'FISCAL_COUNT_DOCUMENT_FAILED':
+    return isAr?'تعذر تأكيد مسار الجرد للفترة الحالية. لم يُعتمد التغيير.':'The current-period count path could not be confirmed. No change was approved.';
+   case 'FISCAL_COUNT_DOCUMENT_SOURCE_CHANGED':
+   case 'FISCAL_COUNT_DOCUMENT_OPERATION_CONFLICT':
+    return isAr?'تغيرت بيانات الجرد أثناء الطلب. أعد فتح الجرد وراجع الكميات.':'The count changed during this request. Reopen it and review the quantities.';
+   case 'FISCAL_COUNT_DOCUMENT_INTENT_REQUIRED':
+    return isAr?'الجرد غير مرتبط بدورة اعتماد الفترة الحالية. لم يُطبق على المخزون.':'This count is not linked to the current period approval sequence. Stock was not changed.';
+   case 'FISCAL_COUNT_MEASUREMENT_DATE_UNKNOWN':
+    return isAr?'تاريخ الجرد لا يطابق يوم العمل الحالي. لم يُطبق أي تغيير.':'The count date does not match the current business day. No change was applied.';
+   case 'FISCAL_UNBOUND_WRITER_AFTER_RECEIPT':
+    return isAr?'هذا الإجراء غير متاح بعد إغلاق الفترة؛ استخدم جرداً جديداً معتمداً.':'This action is unavailable after closing the period; use a new approved count.';
+   default:return code;
+  }
+}
+
 interface EditLine {
   product_id: string;
   counted_quantity: string;
@@ -488,7 +510,7 @@ export function StockCountsPage() {
         if (!stillCurrent()) return;
         const result = data as { success?: boolean; error?: string; detail?: string } | null;
         if (err || typeof result?.success !== 'boolean') { uncertain(); return; }
-        if (!result.success) { show(result.detail || result.error || t('error'), 'error'); return; }
+        if (!result.success) { show(fiscalCountMessage(result.detail || result.error || t('error'),isAr), 'error'); return; }
         show(t('countSaved'), 'success');
         discardCreate();
         reloadCounts();
@@ -506,7 +528,7 @@ export function StockCountsPage() {
     const { data, error: err } = await api.inventory.createStockCount({ p_branch_id: form.branch_id, p_warehouse_id: form.warehouse_id, p_count_type: form.count_type, p_notes: form.notes || null, p_items: items.length > 0 ? items : null });
     if (err) { show(err.message, 'error'); return; }
     const result = data as { success: boolean; error?: string; detail?: string } | null;
-    if (!result?.success) { show(result?.detail || result?.error || t('error'), 'error'); return; }
+    if (!result?.success) { show(fiscalCountMessage(result?.detail || result?.error || t('error'),isAr), 'error'); return; }
     show(t('countSaved'), 'success');
     setCreateOpen(false);
     reloadCounts();
@@ -550,7 +572,7 @@ export function StockCountsPage() {
     else if (action === 'reject') res = await api.inventory.rejectStockCount({ p_stock_count_id: id, p_reason: rejectReason || null });
     else res = await api.inventory.applyStockCount({ p_stock_count_id: id });
     if (res.error) { show(res.error.message, 'error'); return; }
-    if (!res.data?.success) { show(res.data?.detail || res.data?.error || t('error'), 'error'); return; }
+    if (!res.data?.success) { show(fiscalCountMessage(res.data?.detail || res.data?.error || t('error'),isAr), 'error'); return; }
     const keyMap = { submit: 'countSubmitted', approve: 'countApproved', reject: 'countRejected', apply: 'countApplied' } as const;
     show(t(keyMap[action as keyof typeof keyMap]), 'success');
     await logAudit('update', 'stock_counts', id, { action, count_number: count.count_number });

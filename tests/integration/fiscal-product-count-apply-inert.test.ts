@@ -10,7 +10,7 @@ describe.skipIf(skip)('Jonas actual disabled prospective product count apply bin
  const org=randomUUID(),otherOrg=randomUUID(),branch=randomUUID(),otherBranch=randomUUID(),wh=randomUUID(),otherWh=randomUUID(),admin=randomUUID(),manager=randomUUID(),viewer=randomUUID(),otherManager=randomUUID(),product=randomUUID();
  const manageRole='qa_count_apply_'+randomUUID().slice(0,8),viewRole='qa_count_view_'+randomUUID().slice(0,8);
  const oldDate='2026-09-01',oldStamp='2026-09-01T09:30:00Z';
- let today:string;
+ let today:string;let receiptMode=false;
  const q=async<T=Record<string,unknown>>(sql:string,params:unknown[]=[]):Promise<T[]> => (await db.query(sql,params)).rows as T[];
  const asActor=async<T>(actor:string,run:()=>Promise<T>)=>{
   await q("SELECT set_config('app.user_id',$1,true)",[actor]);await db.query('SET LOCAL ROLE authenticated');
@@ -19,6 +19,19 @@ describe.skipIf(skip)('Jonas actual disabled prospective product count apply bin
  const action=async(name:'submit_stock_count'|'approve_stock_count'|'apply_stock_count',id:string,actor=admin)=>
   (await asActor(actor,()=>q<{r:Result}>(`SELECT public.${name}($1) r`,[id])))[0].r;
  async function approvedCount(quantity:number){
+  if(receiptMode){
+   const items=JSON.stringify([{product_id:product,counted_quantity:quantity}]),op=randomUUID();
+   const create=()=>asActor(admin,()=>q<{r:Result}>("SELECT public.process_fiscal_count_document_action($1,'create',$2,$3,$4,NULL,'partial','synthetic current product count',$5::jsonb,NULL) r",[op,today,branch,wh,items]));
+   const created=(await create())[0].r;expect(created,JSON.stringify(created)).toMatchObject({success:true,replay:false});
+   const id=created.stock_count_id!;expect((await create())[0].r).toMatchObject({success:true,replay:true,stock_count_id:id});
+   for(const operation of ['submit','approve']){
+    const op=randomUUID();
+    const run=()=>asActor(admin,()=>q<{r:Result}>("SELECT public.process_fiscal_count_document_action($1,$2,$3,NULL,NULL,$4,NULL,NULL,NULL,NULL) r",[op,operation,today,id]));
+    const result=(await run())[0].r;expect(result,JSON.stringify(result)).toMatchObject({success:true,replay:false});
+    expect((await run())[0].r).toMatchObject({success:true,replay:true});
+   }
+   return id;
+  }
   const created=(await asActor(admin,()=>q<{r:Result}>("SELECT public.create_stock_count($1,$2,'partial','synthetic current product count',$3::jsonb) r",[branch,wh,JSON.stringify([{product_id:product,counted_quantity:quantity}])])))[0].r;
   expect(created.success).toBe(true);
   const id=created.stock_count_id!;expect(await action('submit_stock_count',id)).toMatchObject({success:true});
@@ -69,6 +82,7 @@ describe.skipIf(skip)('Jonas actual disabled prospective product count apply bin
   const request=randomUUID(),capture=randomUUID(),receipt=randomUUID(),boundary={[branch]:{window_end:'2026-09-02T01:00:00Z'}};
   await q("INSERT INTO private.fiscal_prospective_capture(id,organization_id,request_id,owner_id,through_date,branch_revisions,boundaries) VALUES($1,$2,$3,$4,$5,$6,$7)",[capture,org,request,admin,oldDate,{[branch]:0},boundary]);
   await q("INSERT INTO private.fiscal_prospective_receipt(id,organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'{}','{}')",[receipt,org,capture,request,admin,oldDate,{[branch]:0},boundary]);
+  receiptMode=true;
   await q("INSERT INTO public.daily_closes(branch_id,business_date,status,closed_at,created_at,report_snapshot) VALUES($1,$2,'closed',$3,$3,$4)",[branch,oldDate,'2026-09-02T01:00:00Z',{success:true,window_end:'2026-09-02T01:00:00Z',cash_after_outflows:0}]);
   const frozen=await state();
   expect(await action('apply_stock_count',old,viewer)).toMatchObject({success:false,error:'NOT_ALLOWED'});
@@ -78,17 +92,17 @@ describe.skipIf(skip)('Jonas actual disabled prospective product count apply bin
   const current=await approvedCount(7);
   expect(await quantity()).toBe(5);
   const applied=await action('apply_stock_count',current,manager);expect(applied).toMatchObject({success:true,items_applied:1});
-  expect(await quantity()).toBe(7);expect(await revision()).toBe(1);
+  expect(await quantity()).toBe(7);expect(await revision()).toBe(4);
   const proof=(await q<{work_date:string;before:string;after:string;cost:string;journal_id:string}>("SELECT effective_date::text AS work_date,before_quantity::text AS before,counted_quantity::text AS after,unit_cost::text AS cost,journal_id::text FROM private.fiscal_product_count_apply_source WHERE stock_count_id=$1",[current]))[0];
   expect(proof.work_date).toBe(today);expect(Number(proof.before)).toBe(5);expect(Number(proof.after)).toBe(7);expect(Number(proof.cost)).toBe(5);expect(proof.journal_id).toBe(applied.journal_entry_id);
   expect(await action('apply_stock_count',current,manager)).toMatchObject({success:false,error:'COUNT_NOT_APPROVED',status:'applied'});
-  expect(await revision()).toBe(1);expect(await quantity()).toBe(7);
+  expect(await revision()).toBe(4);expect(await quantity()).toBe(7);
   expect((await state()).saved).toBe(frozen.saved);
   const bad=await approvedCount(9);
   await q("UPDATE public.account_mappings SET semantic_key='qa_missing_stock_variance' WHERE branch_id=$1 AND semantic_key='stock_variance'",[branch]);
   const beforeBad=await state();
   const result=await action('apply_stock_count',bad,manager);expect(result.success).toBe(false);expect(result.detail).toContain('ACCOUNT_NOT_FOUND');
-  expect(await state()).toEqual(beforeBad);expect(await quantity()).toBe(7);expect(await revision()).toBe(1);
+  expect(await state()).toEqual(beforeBad);expect(await quantity()).toBe(7);expect(await revision()).toBe(7);
   expect(await q('SELECT 1 FROM private.fiscal_product_count_apply_source WHERE stock_count_id=$1',[bad])).toHaveLength(0);
  });
 });

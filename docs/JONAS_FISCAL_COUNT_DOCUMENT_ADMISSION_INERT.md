@@ -1,0 +1,9 @@
+# Receipt-era stock count document scope (inert)
+This is a private draft integration only. No receipt activation, fiscal freeze, grants on private objects, production operation or financial rewrite.
+
+- Existing authenticated no-receipt stock-count create/add/update/remove/submit/approve/reject/apply follows the same canonical behavior.
+- Once a hypothetical prospective receipt exists, legacy unbound count-document actions fail closed. The explicit dated API supports one measured raw/product line in a partial/cycle count, exact registry/branch/warehouse/actor/work day, and immutable create→submit→approve or create→submit→reject chain. The private admission marker is scoped to one transaction/backend/actor/scope/action, and exists only during the original canonical call.
+- The caller-supplied operation ID is stable across an uncertain response; exact replay returns the prior result, conflicting replay refuses. Each accepted document operation increments evidence revision once. Apply must trace to an unchanged approved chain and the existing independently proven ledger/journal source.
+- Raw/product pricing follows the separately verified existing apply rules. Raw count uses the actual latest approved positive-price source in both directions, not an inferred price, and does not repair historical FIFO lots. A caller-supplied unit price is not admitted in the receipt-era draft. Missing price prevents apply; rejected or unbound documents do not post stock or journals.
+- No full/multiple-line count, in-place edits after receipt, imported/unbound old approval, raw direct adjustment, mixed period or unsupported canonical write is certified. The user-facing page retains ordinary review behavior and shows clear staged refusal reasons.
+- The existing full-fiscal readiness remains hard false. Actual authoritative owner holdings/opening, complete canonical scoped writer/report coverage and atomically committed seal are still required.

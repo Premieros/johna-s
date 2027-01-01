@@ -647,6 +647,17 @@
       ]
     },
     {
+      "name": "get_fiscal_count_document_state",
+      "params": [
+        "action",
+        "branch_id",
+        "count_id",
+        "count_type",
+        "items",
+        "warehouse_id"
+      ]
+    },
+    {
       "name": "get_fiscal_late_opening_basis",
       "params": [
         "archive_id",
@@ -1243,6 +1254,21 @@
         "choices",
         "expected_digest",
         "through_date"
+      ]
+    },
+    {
+      "name": "process_fiscal_count_document_action",
+      "params": [
+        "action",
+        "branch_id",
+        "business_date",
+        "count_id",
+        "count_type",
+        "items",
+        "notes",
+        "operation_id",
+        "reason",
+        "warehouse_id"
       ]
     },
     {
