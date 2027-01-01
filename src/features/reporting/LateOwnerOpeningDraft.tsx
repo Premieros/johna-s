@@ -3,6 +3,7 @@ import {accounting} from '@/api';
 import {useBranches} from '@/hooks/useBranches';
 import {proposedMinor} from './ProspectiveOpeningDraft';
 import {formatFinancialCurrency} from '@/lib/format';
+import {LateOwnerCoordinateDraft} from './LateOwnerCoordinateDraft';
 
 type Basis=NonNullable<Awaited<ReturnType<typeof accounting.getFiscalLateOpeningBasis>>['data']>;
 type Saved=NonNullable<Awaited<ReturnType<typeof accounting.saveFiscalLateOpeningProposal>>['data']>;
@@ -100,6 +101,7 @@ export function LateOwnerOpeningDraft({branch,archiveReference,sourceDigest,ar}:
    <p>{label('المفقود لا يصبح صفرًا تلقائيًا. كل اقتراح يحتاج أدلة وفحصًا قبل الاعتماد.','Missing is never automatically zero. Every proposal requires evidence and review before approval.')}</p>
    <button type="button" disabled={busy} onClick={()=>void submit()} className="rounded border px-3 py-2">{label('حفظ اقتراح الافتتاح فقط','Save opening proposal only')}</button>
    {saved&&<p role="status" data-testid="late-owner-proposal-saved">{label('حُفظ اقتراح المالك للمراجعة فقط؛ لم يُعتمد أي افتتاح أو يُغلق النظام.','Owner proposal saved for review only; no opening was approved and no period was sealed.')} · {label('مستندات مقترحة غير مثبتة','Unverified document candidates')}: {saved.document_candidates} · {label('صفر تقريري مقترح غير مثبت','Unverified reporting zero candidates')}: {saved.explicit_reporting_zero_candidates}</p>}
+   <LateOwnerCoordinateDraft branch={branch} archiveReference={archiveReference} sourceDigest={sourceDigest} ar={ar}/>
   </>}
  </section>;
 }

@@ -129,6 +129,15 @@
       ]
     },
     {
+      "name": "capture_fiscal_late_coordinate_review",
+      "params": [
+        "archive_id",
+        "branch_id",
+        "request_id",
+        "source_digest"
+      ]
+    },
+    {
       "name": "close_shift",
       "params": [
         "actual_amount",
@@ -655,6 +664,14 @@
         "count_type",
         "items",
         "warehouse_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_late_coordinate_review",
+      "params": [
+        "archive_id",
+        "branch_id",
+        "source_digest"
       ]
     },
     {
@@ -1618,6 +1635,18 @@
         "branch_id",
         "enabled",
         "name"
+      ]
+    },
+    {
+      "name": "save_fiscal_late_coordinate_proposal",
+      "params": [
+        "archive_id",
+        "branch_id",
+        "choices",
+        "manifest_digest",
+        "request_id",
+        "review_id",
+        "source_digest"
       ]
     },
     {

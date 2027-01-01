@@ -9,7 +9,7 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
  let db:pg.Client,ids:RlsIds,available=false,org='';
  beforeAll(async()=>{db=openDb(url!);await db.connect();await db.query('BEGIN');ids=await seedRlsFixture(db);available=await canImpersonate(db);if(!available)return;
   org=(await db.query<{id:string}>('SELECT organization_id id FROM public.branches WHERE id=$1',[ids.branchA])).rows[0].id;
-  await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','accounting.treasury.transfer','shifts.report.shift','shifts.day_close'])]);
+  await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','accounting.treasury.transfer','shifts.report.shift','shifts.day_close','customers.view','suppliers.view','inventory.view','raw_materials.view','inventory.ledger.view','warehouses.view','reports.costing','pos.view','pos.kds_view','shifts.view','waste.view','approvals.review','purchases.view','purchases.requests','purchases.rfq','purchases.receiving','production.manage'])]);
  });
  afterAll(async()=>{if(db){await db.query('ROLLBACK').catch(()=>{});await db.end();}});
  it('copies all observed original rows and uncovered dates, never creates a pre-cutoff capture or opening',async()=>{
@@ -58,6 +58,58 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
    owner_document_candidates_verified:false,ready:false,historically_certified:false,whole_holdings_assessed:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false});
   expect((await runAs(db,ids.users.owner,saveCall,saveArgs)).rows[0]?.r).toEqual(proposal);
   expect((await runAs(db,ids.users.owner,basisCall,basisArgs)).rows[0]?.r).toMatchObject({previous_choices:choices});
+  // The actual owner review now binds all current canonical coordinates and
+  // source groups to the immutable late archive, not to claimed cutoff amounts.
+  const readCoords='SELECT public.get_fiscal_late_coordinate_review($1,$2,$3) r';
+  const captureCoords='SELECT public.capture_fiscal_late_coordinate_review($1,$2,$3,$4) r';
+  const saveCoords='SELECT public.save_fiscal_late_coordinate_proposal($1,$2,$3,$4,$5,$6,$7::jsonb) r';
+  expect((await runAs(db,ids.users.owner,readCoords,basisArgs)).rows[0]?.r).toMatchObject({success:true,available:false,ready:false});
+  expect((await runAs(db,ids.users.super_admin,captureCoords,[...basisArgs,randomUUID()])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_LATE_COORDINATE_ACCESS_REQUIRED'});
+  const coordReq=randomUUID();
+  const coordinateResult=await runAsPersist(db,ids.users.owner,captureCoords,[...basisArgs,coordReq]);
+  expect(coordinateResult.error).toBeUndefined();const review=coordinateResult.rows[0]?.r;
+  expect(review,JSON.stringify(review)).toMatchObject({success:true,available:true,archive_reference:archive.archive_reference,archive_digest:archive.source_digest,
+   base_proposal_digest:proposal.proposal_digest,opening_date:'2021-01-01',observation_class:'current_recorded_sources_after_cutoff',record_counts_not_balances:true,
+   historically_certified:false,physical_holdings_assessed:false,whole_holdings_assessed:false,owner_confirmation_available:false,ready:false,receipt_created:false,replay:false});
+  expect(review.accounts.length).toBeGreaterThanOrEqual(2);
+  expect(review.branch_summary[ids.branchA].treasury_accounts).toBe(review.accounts.length);
+  expect(review.branch_summary[ids.branchA].party_records).toBeGreaterThanOrEqual(2);
+  expect(review.branch_summary[ids.branchA].stock_records).toBeGreaterThan(0);
+  expect(review.branch_summary[ids.branchB]).toBeUndefined();
+  expect(review).not.toHaveProperty('manifest');expect(review).not.toHaveProperty('registry_revisions');
+  expect(JSON.stringify(review)).not.toContain(ids.custA);expect(JSON.stringify(review)).not.toContain(ids.custB);expect(JSON.stringify(review)).not.toContain(ids.treasuryBankA);
+  expect((await runAs(db,ids.users.owner,readCoords,basisArgs)).rows[0]?.r).toMatchObject({review_reference:review.review_reference,manifest_digest:review.manifest_digest});
+  expect((await runAs(db,ids.users.owner,captureCoords,[...basisArgs,coordReq])).rows[0]?.r).toMatchObject({review_reference:review.review_reference,manifest_digest:review.manifest_digest,replay:true});
+  expect((await runAs(db,ids.users.cashier_b,readCoords,basisArgs)).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_LATE_COORDINATE_ACCESS_REQUIRED'});
+  const scopeRow=(await db.query('SELECT manifest,summary FROM private.fiscal_late_coordinate_review WHERE id=$1',[review.review_reference])).rows[0];
+  expect(scopeRow.manifest).toEqual(expect.arrayContaining([expect.objectContaining({group:'parties',kind:'customer',branch_id:ids.branchA,id:ids.custA})]));
+  expect(JSON.stringify(scopeRow.manifest)).not.toContain(ids.custB);
+  const cash=review.accounts.find((a:{type:string;scope_valid:boolean})=>a.type==='cash'&&a.scope_valid);
+  expect(cash).toBeTruthy();expect(cash.reporting_zero_candidate_available).toBe(false);
+  const preserve={gl:'preserve_known',settlements:'preserve_known',parties:'preserve_known',stock:'preserve_known',open_work:'preserve_known'};
+  const accountChoices:Record<string,Record<string,unknown>>=Object.fromEntries(review.accounts.map((a:{key:string;scope_valid:boolean})=>[a.key,{mode:a.scope_valid?'carry_recorded':'defer_unverified'}]));
+  accountChoices[cash.key]={mode:'owner_document_candidate',amount:0,opening_date:'2021-01-01',reference:'QA explicit account opening documentary candidate'};
+  const packet={accounts:accountChoices,branches:{[ids.branchA]:preserve}},coordSaveReq=randomUUID();
+  const coordArgs=[...basisArgs,review.review_reference,review.manifest_digest,coordSaveReq,JSON.stringify(packet)];
+  const badPacket={...packet,branches:{[ids.branchA]:{...preserve,stock:'default_zero_unverified'}}};
+  expect((await runAs(db,ids.users.owner,saveCoords,[...coordArgs.slice(0,6),JSON.stringify(badPacket)])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_LATE_KNOWN_OBLIGATIONS_MUST_BE_PRESERVED'});
+  const badZero={...packet,accounts:{...accountChoices,[cash.key]:{mode:'default_zero_unverified',amount:0,reason:'QA no cutoff'}}};
+  expect((await runAs(db,ids.users.owner,saveCoords,[...coordArgs.slice(0,6),JSON.stringify(badZero)])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_LATE_COORDINATE_DECISION_UNSUPPORTED'});
+  await db.query('SAVEPOINT stale_late_coordinate');try{
+   await db.query("UPDATE public.customers SET name='QA changed current own record' WHERE id=$1",[ids.custA]);
+   expect((await runAs(db,ids.users.owner,saveCoords,coordArgs)).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_LATE_COORDINATE_SOURCE_CHANGED'});
+  }finally{await db.query('ROLLBACK TO SAVEPOINT stale_late_coordinate');await db.query('RELEASE SAVEPOINT stale_late_coordinate');}
+  await db.query('SAVEPOINT foreign_late_coordinate');try{
+   await db.query("UPDATE public.customers SET name='QA changed unrelated current record' WHERE id=$1",[ids.custB]);
+   const foreign=(await runAsPersist(db,ids.users.owner,captureCoords,[...basisArgs,randomUUID()])).rows[0]?.r;
+   expect(foreign).toMatchObject({success:true,manifest_digest:review.manifest_digest});
+  }finally{await db.query('ROLLBACK TO SAVEPOINT foreign_late_coordinate');await db.query('RELEASE SAVEPOINT foreign_late_coordinate');}
+  const coordSaved=(await runAsPersist(db,ids.users.owner,saveCoords,coordArgs)).rows[0]?.r;
+  expect(coordSaved,JSON.stringify(coordSaved)).toMatchObject({success:true,owner_document_candidates:1,explicit_reporting_zero_candidates:0,known_obligations_preserved:true,
+   supersedes_branch_proposal_detail:true,ready:false,historically_certified:false,whole_holdings_assessed:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false});
+  expect((await runAs(db,ids.users.owner,saveCoords,coordArgs)).rows[0]?.r).toEqual(coordSaved);
+  expect((await runAs(db,ids.users.owner,'SELECT manifest FROM private.fiscal_late_coordinate_review')).error).toMatch(/permission denied/);
+  expect((await db.query('SELECT count(*)::int n FROM private.fiscal_late_coordinate_proposal WHERE review_id=$1',[review.review_reference])).rows[0].n).toBe(1);
   const unauthorizedChoices={[ids.branchA]:{...choices[ids.branchA],stock:{mode:'default_zero_unverified',amount:0}}};
   expect((await runAs(db,ids.users.owner,saveCall,[...basisArgs,randomUUID(),JSON.stringify(unauthorizedChoices)])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_LATE_OPENING_SCOPE_INVALID'});
   const zeroChoices={[ids.branchA]:{...choices[ids.branchA],cash:{mode:'default_zero_unverified',amount:0,reason:'QA missing source'}}};
@@ -65,6 +117,15 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
   const missingArchive=(await runAsPersist(db,ids.users.owner,call,[ids.branchA,start,'2020-12-30',randomUUID()])).rows[0]?.r as {archive_reference:string;source_digest:string};
   const missingProposal=(await runAsPersist(db,ids.users.owner,saveCall,[ids.branchA,missingArchive.archive_reference,missingArchive.source_digest,randomUUID(),JSON.stringify(zeroChoices)])).rows[0]?.r;
   expect(missingProposal).toMatchObject({success:true,explicit_reporting_zero_candidates:1,historically_certified:false,operational_obligations_protected:true,opening_applied:false,receipt_created:false});
+  const missingArgs=[ids.branchA,missingArchive.archive_reference,missingArchive.source_digest];
+  const missingCoordinate=(await runAsPersist(db,ids.users.owner,captureCoords,[...missingArgs,randomUUID()])).rows[0]?.r;
+  expect(missingCoordinate,JSON.stringify(missingCoordinate)).toMatchObject({success:true,opening_date:'2020-12-31',physical_holdings_assessed:false});
+  const missingCash=missingCoordinate.accounts.find((x:{type:string;scope_valid:boolean})=>x.type==='cash'&&x.scope_valid);
+  expect(missingCash.reporting_zero_candidate_available).toBe(true);
+  const missingAccounts:Record<string,Record<string,unknown>>=Object.fromEntries(missingCoordinate.accounts.map((x:{key:string})=>[x.key,{mode:'defer_unverified'}]));
+  missingAccounts[missingCash.key]={mode:'default_zero_unverified',amount:0,reason:'QA missing terminal, reporting only'};
+  const explicitZero=(await runAsPersist(db,ids.users.owner,saveCoords,[...missingArgs,missingCoordinate.review_reference,missingCoordinate.manifest_digest,randomUUID(),JSON.stringify({accounts:missingAccounts,branches:{[ids.branchA]:preserve}})])).rows[0]?.r;
+  expect(explicitZero,JSON.stringify(explicitZero)).toMatchObject({success:true,explicit_reporting_zero_candidates:1,known_obligations_preserved:true,opening_applied:false,receipt_created:false});
   expect((await db.query("SELECT count(*)::int n FROM private.fiscal_prospective_capture WHERE organization_id=$1",[org])).rows[0].n).toBe(0);
   expect((await db.query("SELECT count(*)::int n FROM private.fiscal_prospective_receipt WHERE organization_id=$1",[org])).rows[0].n).toBe(0);
   expect((await db.query("SELECT id,md5(to_jsonb(c)::text) digest,to_jsonb(c) row FROM public.daily_closes c WHERE id=ANY($1::uuid[]) ORDER BY business_date",[[first,last]])).rows).toEqual(original);

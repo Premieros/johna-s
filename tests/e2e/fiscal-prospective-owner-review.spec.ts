@@ -5,6 +5,7 @@ const origin=process.env.VITE_SUPABASE_URL||'https://azzdesuowpdcoflmyezn.supaba
 const actor='00000000-0000-0000-0000-000000000091',branch='00000000-0000-0000-0000-000000000092',org='00000000-0000-0000-0000-000000000093',rawId='00000000-0000-0000-0000-000000000094',warehouseId='00000000-0000-0000-0000-000000000095';
 const base64=(x:unknown)=>Buffer.from(JSON.stringify(x)).toString('base64url');
 test('owner prospective cutoff review mobile WebKit scroll layout never confirms a close',async({page})=>{
+ test.setTimeout(60000);
  const profile={id:actor,email:'owner@example.test',full_name:'QA Owner',role:'owner',is_active:true,branch_id:branch,username:'qa-owner',created_at:'2026-12-01T00:00:00Z'};
  const jwt=[base64({alg:'none',typ:'JWT'}),base64({aud:'authenticated',role:'authenticated',sub:actor,exp:Math.floor(Date.now()/1000)+3600}),'qa-only-signature'].join('.');
  const session={access_token:jwt,refresh_token:'qa-only-refresh',expires_in:3600,expires_at:Math.floor(Date.now()/1000)+3600,token_type:'bearer',
@@ -12,7 +13,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const branchRow={id:branch,name:'QA owner branch',name_en:'QA owner branch',organization_id:org,is_active:true};
  const config={branch_id:branch,business_day_mode:'fixed_time',business_day_start:'08:00:00',business_day_end:'03:00:00',auto_close_shift_at_day_end:false,currency:'EGP'};
  const consulted:unknown[]=[],planReads:unknown[]=[],periodReads:unknown[]=[],mutations:string[]=[],sourcePlanReads:Array<{p_request_id:string;p_branch_id:string;p_through_date:string;p_limit:number}>=[];
- const obligationReads:unknown[]=[],archiveReads:unknown[]=[],savedSalesReads:unknown[]=[];let receiptMode=false,lateMode=false;const lateArchiveRequests:unknown[]=[],lateBasisRequests:unknown[]=[],lateProposalRequests:unknown[]=[];const frozenEnrichment:string[]=[];
+ const obligationReads:unknown[]=[],archiveReads:unknown[]=[],savedSalesReads:unknown[]=[];let receiptMode=false,lateMode=false;const lateArchiveRequests:unknown[]=[],lateBasisRequests:unknown[]=[],lateProposalRequests:unknown[]=[];const frozenEnrichment:string[]=[];const coordinateCaptures:unknown[]=[],coordinateProposals:unknown[]=[];const cashKey='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',bankKey='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
  await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
  await page.addInitScript(()=>{
   const w=window as unknown as {__frozenPrinted?:string;open:typeof window.open};
@@ -51,6 +52,17 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   if(path.endsWith('/rpc/save_fiscal_late_opening_proposal')){
    lateProposalRequests.push(route.request().postDataJSON());
    return route.fulfill({json:{success:true,proposal_digest:'qa-draft',submitted_at:'2027-01-01T06:03:00Z',opening_date:'2027-01-01',document_candidates:1,deferred_unknown:1,preserve_known:1,explicit_reporting_zero_candidates:0,operational_obligations_protected:true,owner_document_candidates_verified:false,ready:false,historically_certified:false,whole_holdings_assessed:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false}});
+  }
+  if(path.endsWith('/rpc/capture_fiscal_late_coordinate_review')||path.endsWith('/rpc/get_fiscal_late_coordinate_review')){
+   coordinateCaptures.push(route.request().postDataJSON());
+   return route.fulfill({json:{success:true,available:true,review_reference:'qa-coordinate-review',manifest_digest:'qa-coordinate-digest',archive_reference:'qa-late-archive',archive_digest:'qa-late-digest',base_proposal_digest:'qa-draft',observed_at:'2027-01-01T06:04:00Z',opening_date:'2027-01-01',
+    accounts:[{key:cashKey,branch_id:branch,label:'QA Cash',type:'cash',scope_valid:true,physical_amount_known:false,reporting_zero_candidate_available:false},{key:bankKey,branch_id:branch,label:'QA Bank',type:'bank',scope_valid:true,physical_amount_known:false,reporting_zero_candidate_available:false}],
+    branch_summary:{[branch]:{treasury_accounts:2,gl_records:3,settlement_records:4,party_records:8,stock_records:17,open_work_records:1,scope_conflicts:0}},
+    observation_class:'current_recorded_sources_after_cutoff',record_counts_not_balances:true,historically_certified:false,physical_holdings_assessed:false,whole_holdings_assessed:false,owner_confirmation_available:false,ready:false,receipt_created:false}});
+  }
+  if(path.endsWith('/rpc/save_fiscal_late_coordinate_proposal')){
+   coordinateProposals.push(route.request().postDataJSON());
+   return route.fulfill({json:{success:true,proposal_digest:'qa-coordinate-proposal',submitted_at:'2027-01-01T06:05:00Z',opening_date:'2027-01-01',owner_document_candidates:1,explicit_reporting_zero_candidates:0,carry_recorded_candidates:1,deferred_unknown:0,known_obligations_preserved:true,supersedes_branch_proposal_detail:true,ready:false,historically_certified:false,whole_holdings_assessed:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false}});
   }
   if(path.endsWith('/rpc/prepare_fiscal_late_observed_archive')){
    lateArchiveRequests.push(route.request().postDataJSON());
@@ -180,6 +192,19 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  expect(lateProposalRequests).toEqual([{p_branch_id:branch,p_archive_id:'qa-late-archive',p_source_digest:'qa-late-digest',p_request_id:expect.any(String),p_choices:{[branch]:{cash:{mode:'owner_document_candidate',amount:0,opening_date:'2027-01-01',reference:'QA counted opening document'},bank:{mode:'carry_known'},card:{mode:'defer_unverified'}}}}]);
  await expect(scope.getByRole('button',{name:/Confirm close \(unavailable\)|اعتماد الإغلاق \(غير متاح\)/})).toBeDisabled();
  expect(mutations).toEqual([]);
+ const coord=lateDraft.getByTestId('late-owner-coordinate-draft');
+ await coord.getByRole('button',{name:'Inspect current accounts and obligations'}).click();
+ await expect(coord).toContainText('These are record counts, not balances or amounts.');
+ await expect(coord.getByRole('button',{name:'Save account review only'})).toBeDisabled();
+ await coord.getByLabel('QA Cash account decision').selectOption('owner_document_candidate');
+ await coord.getByLabel('QA Cash proposed amount').fill('0');
+ await coord.getByLabel('QA Cash document reference or reason').fill('QA owner account opening');
+ await coord.getByLabel('QA Bank account decision').selectOption('carry_recorded');
+ await coord.getByRole('checkbox',{name:'Preserve all recorded debts, stock, settlements and open work unchanged'}).check();
+ await coord.getByRole('button',{name:'Save account review only'}).click();
+ await expect(coord.getByTestId('late-coordinate-proposal-saved')).toContainText('No opening was approved and no period was sealed.');
+ expect(coordinateCaptures).toEqual([{p_branch_id:branch,p_archive_id:'qa-late-archive',p_source_digest:'qa-late-digest',p_request_id:expect.any(String)}]);
+ expect(coordinateProposals).toEqual([{p_branch_id:branch,p_archive_id:'qa-late-archive',p_source_digest:'qa-late-digest',p_review_id:'qa-coordinate-review',p_manifest_digest:'qa-coordinate-digest',p_request_id:expect.any(String),p_choices:{accounts:{[cashKey]:{mode:'owner_document_candidate',amount:0,opening_date:'2027-01-01',reference:'QA owner account opening'},[bankKey]:{mode:'carry_recorded'}},branches:{[branch]:{gl:'preserve_known',settlements:'preserve_known',parties:'preserve_known',stock:'preserve_known',open_work:'preserve_known'}}}}]);
  receiptMode=true;
  await page.evaluate(()=>{window.location.hash='/treasury';});
  const period=page.getByTestId('fiscal-treasury-period-review');
