@@ -1053,6 +1053,64 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
   expect(await dispatchSources(counted)).toEqual(countedSources);expect(await dispatchSources(open)).toEqual(openSources);
   expect(await saved(observer,open.branch,open.day!)).toEqual(openSaved);expect(await saved(observer,counted.branch,counted.day!)).toEqual(countedSaved);
  },40000);
+ it('actual top-level receipt scheduler commits one branch while another is deferred, then retries without global mutation',async()=>{
+  // Fresh isolated organizations; no production cron registration. The old
+  // close uses the ordinary canonical writer before any synthetic receipt.
+  await observer.query("CREATE OR REPLACE FUNCTION private.fiscal_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$ SELECT false $$");
+  const fixtures:Array<{branch:string;organization:string;day:string;prior:string;receipt:string;oldPacket:unknown[]}>=[];
+  for(const label of ['A','B']){
+   const organization=(await observer.query<{id:string}>("INSERT INTO public.organizations(name,slug) VALUES($1,$2) RETURNING id",['QA independent '+label,'qa-independent-'+randomUUID()])).rows[0].id;
+   const branch=(await observer.query<{id:string}>("INSERT INTO public.branches(name,organization_id) VALUES($1,$2) RETURNING id",['QA independent '+label,organization])).rows[0].id;
+   await observer.query('SELECT public.seed_account_mappings($1)',[branch]);await observer.query('SELECT public.seed_treasury_accounts($1)',[branch]);
+   const wh=(await observer.query<{id:string}>("INSERT INTO public.warehouses(name,branch_id,is_active,is_default) VALUES('QA independent warehouse',$1,true,true) RETURNING id",[branch])).rows[0].id;
+   await observer.query("INSERT INTO public.branch_settings(branch_id,business_day_mode,business_day_start,business_day_end) VALUES($1,'fixed_time','00:00','23:59:59') ON CONFLICT(branch_id) DO UPDATE SET business_day_mode=EXCLUDED.business_day_mode,business_day_start=EXCLUDED.business_day_start,business_day_end=EXCLUDED.business_day_end",[branch]);
+   const dates=(await observer.query<{day:string;prior:string}>(`WITH candidates AS (
+    SELECT gs::date d FROM generate_series((now() AT TIME ZONE 'Africa/Cairo')::date-3,(now() AT TIME ZONE 'Africa/Cairo')::date,interval '1 day') gs)
+    SELECT d::text day,(d-1)::text prior FROM candidates WHERE private.business_day_fixed_cutoff($1,d)<=now()
+    AND private.business_day_fixed_cutoff($1,d+1)>now() ORDER BY d DESC LIMIT 1`,[branch])).rows[0];
+   await observer.query("INSERT INTO public.shifts(branch_id,cashier_id,opening_amount,status,opened_at,closed_at) VALUES($1,$2,0,'closed',($3::date+time '08:00') AT TIME ZONE 'Africa/Cairo',private.business_day_fixed_cutoff($1,$3)-interval '1 minute')",[branch,ids.users.super_admin,dates.prior]);
+   expect(await close(observer,branch,dates.prior)).toMatchObject({success:true});
+   const oldPacket=await saved(observer,branch,dates.prior);expect(oldPacket).toHaveLength(1);
+   await observer.query(`INSERT INTO public.business_day_state(branch_id,business_date,started_at,updated_at)
+    VALUES($1,$2::date,private.business_day_fixed_cutoff($1,$2::date-1),now())
+    ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at`,[branch,dates.day]);
+   await observer.query("INSERT INTO public.sales(invoice_number,branch_id,warehouse_id,subtotal,discount_amount,tax_amount,total,paid_amount,payment_method,status,created_at) VALUES($1,$2,$3,20,0,0,20,20,'cash','completed',($4::date+time '12:00') AT TIME ZONE 'Africa/Cairo')",['QA-INDEPENDENT-'+randomUUID(),branch,wh,dates.day]);
+   await observer.query('INSERT INTO private.fiscal_period_registry(branch_id,organization_id,first_period_start,evidence_revision) VALUES($1,$2,$3,0)',[branch,organization,dates.prior]);
+   const oldRow=(await observer.query<{id:string;digest:string;report_snapshot:Record<string,unknown>}>('SELECT id,md5(to_jsonb(c)::text) digest,report_snapshot FROM public.daily_closes c WHERE branch_id=$1 AND business_date=$2',[branch,dates.prior])).rows[0];
+   const capture=randomUUID(),receipt=randomUUID(),boundaries={[branch]:{daily_close_id:oldRow.id,digest:oldRow.digest,window_start:oldRow.report_snapshot.window_start,window_end:oldRow.report_snapshot.window_end,confirmed_new_start:dates.day}};
+   await observer.query("INSERT INTO private.fiscal_prospective_capture(id,organization_id,request_id,owner_id,through_date,branch_revisions,boundaries) VALUES($1,$2,$3,$4,$5,$6,$7)",[capture,organization,randomUUID(),ids.users.owner,dates.prior,{[branch]:0},boundaries]);
+   await observer.query("INSERT INTO private.fiscal_prospective_receipt(id,organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'{}','{}')",[receipt,organization,capture,randomUUID(),ids.users.owner,dates.prior,{[branch]:0},boundaries]);
+   org[branch]=organization;fixtures.push({branch,organization,day:dates.day,prior:dates.prior,receipt,oldPacket});
+  }
+  const [held,free]=fixtures;
+  await observer.query('RESET app.user_id');await b.query('RESET app.user_id');
+  expect((await observer.query("SELECT has_function_privilege('authenticated','private.run_due_fiscal_branch_closes()','EXECUTE') a,has_function_privilege('service_role','private.run_due_fiscal_branch_closes()','EXECUTE') s,has_function_privilege('anon','private.run_due_fiscal_branch_closes()','EXECUTE') n")).rows[0]).toEqual({a:false,s:false,n:false});
+  await b.query('CALL private.run_due_fiscal_branch_closes()');
+  for(const f of fixtures){expect(await saved(observer,f.branch,f.day)).toHaveLength(0);expect(await revision(f.branch)).toBe(0);}
+  await observer.query("CREATE OR REPLACE FUNCTION private.fiscal_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$ SELECT true $$");
+  await observer.query("CREATE OR REPLACE FUNCTION private.fiscal_scheduler_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$ SELECT true $$");
+  // The existing global transaction refuses absent exact cron binding; it
+  // cannot claim or perform either receipt branch's close itself.
+  expect((await observer.query<{r:CloseResult}>('SELECT private.fiscal_scheduler_existing_route($1) r',[free.branch])).rows[0].r).toMatchObject({success:false,error:'FISCAL_INDEPENDENT_SCHEDULER_REQUIRED'});
+  await a.query('BEGIN');await a.query('SELECT 1 FROM private.fiscal_period_registry WHERE branch_id=$1 FOR UPDATE',[held.branch]);
+  await b.query('CALL private.run_due_fiscal_branch_closes()');
+  const freeReport=await saved(observer,free.branch,free.day);expect(freeReport).toHaveLength(1);
+  expect(freeReport[0].report_snapshot).toMatchObject({cash_sales:20,net_sales:20});
+  expect(await revision(free.branch)).toBe(1);
+  expect(await saved(observer,held.branch,held.day)).toHaveLength(0);expect(await revision(held.branch)).toBe(0);
+  expect((await observer.query('SELECT result_code FROM private.fiscal_independent_scheduler_status WHERE branch_id=$1',[held.branch])).rows[0]).toEqual({result_code:'FISCAL_SCHEDULER_SCOPE_DEFERRED'});
+  expect((await observer.query('SELECT result_code,daily_close_id FROM private.fiscal_independent_scheduler_status WHERE branch_id=$1',[free.branch])).rows[0]).toEqual({result_code:'FISCAL_CLOSE_COMMITTED',daily_close_id:freeReport[0].id});
+  await a.query('ROLLBACK');
+  await b.query('CALL private.run_due_fiscal_branch_closes()');
+  const heldReport=await saved(observer,held.branch,held.day);expect(heldReport).toHaveLength(1);
+  expect(await revision(held.branch)).toBe(1);
+  expect(await saved(observer,free.branch,free.day)).toEqual(freeReport);expect(await revision(free.branch)).toBe(1);
+  for(const f of fixtures){
+   expect(await saved(observer,f.branch,f.prior)).toEqual(f.oldPacket);
+   expect((await observer.query('SELECT closed_by IS NULL system FROM public.daily_closes WHERE branch_id=$1 AND business_date=$2',[f.branch,f.day])).rows[0]).toEqual({system:true});
+  }
+  await b.query('CALL private.run_due_fiscal_branch_closes()');expect(await revision(held.branch)).toBe(1);expect(await revision(free.branch)).toBe(1);
+ },45000);
  it('catalogue exact installed workflow candidates and trigger bindings for remaining integration review',async()=>{
   // Metadata only from the owned synthetic schema; source text is not printed.
   const inventory=(await observer.query<{schema:string;name:string;signature:string;mutation_candidate:boolean;dynamic_candidate:boolean}>(`SELECT n.nspname schema,p.proname name,pg_get_function_identity_arguments(p.oid) signature,
