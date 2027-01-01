@@ -1,7 +1,11 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'reader', role: 'manager' } }) }));
+const actor=vi.hoisted(()=>({role:'manager',eligible:vi.fn()}));
+vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'reader', role: actor.role, is_active:true } }) }));
+vi.mock('@/hooks/useBranches',()=>({useBranches:()=>({branches:[{id:'branch-a',name:'Branch A',organization_id:'org-a',is_active:true}]})}));
+vi.mock('@/context/SettingsContext',()=>({useSettings:()=>({branchSettingsMap:{'branch-a':{business_day_end:'03:00:00',business_day_mode:'fixed_time'}},effectiveSettings:()=>({currency:'EGP'})})}));
+vi.mock('@/api',async(importOriginal)=>{const actual=await importOriginal<typeof import('@/api')>();return {...actual,accounting:{...actual.accounting,canReviewFiscalPeriod:actor.eligible}};});
 vi.mock('@/lib/useBranchFilter', () => ({ useBranchFilter: () => 'branch-a' }));
 vi.mock('@/hooks/useReportPermissionVersion', () => ({ useReportPermissionVersion: () => 1 }));
 const permissions = vi.hoisted(() => new Set<string>());
@@ -23,7 +27,7 @@ const open = (route = '/reports') => render(<MemoryRouter initialEntries={[route
   </Routes>
   <RouteEcho />
 </MemoryRouter>);
-beforeEach(() => { permissions.clear(); permissions.add('reports.view'); });
+beforeEach(() => { actor.role='manager';actor.eligible.mockReset().mockResolvedValue({data:true,error:null});permissions.clear(); permissions.add('reports.view'); });
 
 describe('basic report navigation', () => {
   it('enforces per-report permissions on direct URLs before mounting any restricted report', () => {
@@ -89,4 +93,13 @@ describe('basic report navigation', () => {
     expect(screen.getByTestId('operational-report').textContent).toBe('sales');
   });
 
+  it('opens the owner-only comprehensive review from the actual reports route without a close action',async()=>{
+    actor.role='owner';
+    for(const p of ['history.unlimited','reports.financial','accounts.view','accounting.reconciliation.manage'])permissions.add(p);
+    open('/reports?type=month_review');
+    fireEvent.click(await screen.findByRole('button',{name:'Period close (review)'}));
+    expect(screen.getByText('Full close and historical period seal')).toBeTruthy();
+    expect(screen.getByRole('button',{name:'Confirm close (unavailable)'})).toBeDisabled();
+    expect(actor.eligible).toHaveBeenCalledTimes(1);
+  });
 });
