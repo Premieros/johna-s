@@ -7,7 +7,7 @@ const url=getDbUrl();const local=!!url&&['localhost','127.0.0.1','[::1]'].includ
 type R={success?:boolean;error?:string;ready?:boolean;replay?:boolean;business_date?:string;source_digest?:string|null;rfq_id?:string;quotation_id?:string;purchase_id?:string;fully_received?:boolean;receipt_id?:string;status?:string;committed_revision?:number;supplier_id?:string};
 describe.skipIf(!local)('private prospective direct RFQ product credit PO and full/partial actual GRNs',()=>{
  let db:pg.Client,ids:RlsIds,org='',day='',oldDay='',oldClose='',oldDigest='',available=false;
- const a=randomUUID(),b=randomUUID();let unitA='',unitB='';
+ const a=randomUUID(),b=randomUUID(),supplier=randomUUID();let unitA='',unitB='';
  async function q(sql:string,args:unknown[]=[]){return (await db.query(sql,args)).rows;}
  async function call(sql:string,args:unknown[],actor=ids.users.branch_manager):Promise<R>{
   const r=await runAsPersist(db,actor,sql,args);expect(r.error).toBeUndefined();return r.rows[0].r as R;
@@ -30,6 +30,7 @@ describe.skipIf(!local)('private prospective direct RFQ product credit PO and fu
   await q("UPDATE public.roles SET permissions=permissions||'[\"purchases.manage\"]'::jsonb WHERE role='branch_manager'");
   await q("UPDATE public.roles SET permissions='[\"procurement.receive\"]'::jsonb WHERE role='cashier'");
   await q("UPDATE public.roles SET permissions=permissions||'[\"accounts.view\",\"reports.financial\",\"history.unlimited\",\"accounting.reconciliation.manage\",\"inventory.view\",\"inventory.ledger.view\",\"warehouses.view\",\"products.view\"]'::jsonb WHERE role='owner'");
+  await q("INSERT INTO public.suppliers(id,name,branch_id) VALUES($1,'QA RFQ no previous credit',$2)",[supplier,ids.branchA]);
   for(const product of [a,b]){
    await q("INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active,product_type) VALUES($1,'QA ready RFQ',$2,0,20,true,'ready')",[product,ids.branchA]);
    const base=await q("SELECT id,unit_name FROM public.product_units WHERE product_id=$1 AND is_base",[product]);
@@ -60,21 +61,30 @@ describe.skipIf(!local)('private prospective direct RFQ product credit PO and fu
   expect(await execute(randomUUID(),'create_rfq',ids.branchA,null,null,request,ids.users.branch_manager,oldDay)).toMatchObject({success:false,error:'FISCAL_PROCUREMENT_RFQ_SOURCE_CHANGED'});
   const created=await action('create_rfq',ids.branchA,null,request);const rfq=created.rfq_id!;
   await action('send_rfq',null,rfq,{});
-  const quotePacket={supplier_id:ids.suppA,valid_until:null,delivery_days:null,notes:null,items:[{product_id:a,quantity:2,unit_cost:10},{product_id:b,quantity:3,unit_cost:7}]};
+  const quotePacket={supplier_id:supplier,valid_until:null,delivery_days:null,notes:null,items:[{product_id:a,quantity:2,unit_cost:10},{product_id:b,quantity:3,unit_cost:7}]};
   const selected=(await action('record_quote',null,rfq,quotePacket)).quotation_id!;
   const other=(await action('record_quote',null,rfq,{...quotePacket,items:[{product_id:a,quantity:2,unit_cost:11},{product_id:b,quantity:3,unit_cost:8}]})).quotation_id!;
   await action('select_quote',null,selected,{});
   expect((await q("SELECT status FROM public.supplier_quotations WHERE id=$1",[other]))[0].status).toBe('rejected');
   const quoteState=await call('SELECT public.get_procurement_selected_quote_order_state($1,$2) r',[selected,ids.branchA]);
-  expect(quoteState).toMatchObject({success:true,ready:true,supplier_id:ids.suppA});
-  const poPayload={supplier_id:ids.suppA,warehouse_id:ids.whA,payment_method:'credit',notes:null,source_digest:quoteState.source_digest};
+  expect(quoteState).toMatchObject({success:true,ready:true,supplier_id:supplier});
+  const poPayload={supplier_id:supplier,warehouse_id:ids.whA,payment_method:'credit',notes:null,source_digest:quoteState.source_digest};
   const poState=await state('create_po',ids.branchA,selected);
   expect(await execute(randomUUID(),'create_po',ids.branchA,selected,poState.source_digest??null,{...poPayload,payment_method:'cash'})).toMatchObject({success:false,error:'FISCAL_PROCUREMENT_RFQ_SCOPE_UNSUPPORTED'});
   const po=(await action('create_po',ids.branchA,selected,poPayload)).purchase_id!;
   await action('submit_po',null,po,{});await action('approve_po',null,po,{});
   const lines=await q('SELECT id,product_id FROM public.purchase_items WHERE purchase_id=$1',[po]);const itemA=lines.find(x=>x.product_id===a).id,itemB=lines.find(x=>x.product_id===b).id;
   const first={items:[{purchase_item_id:itemA,quantity_received:1}]},second={items:[{purchase_item_id:itemB,quantity_received:3}]},last={items:[{purchase_item_id:itemA,quantity_received:1}]};
+  expect((await q("SELECT count(*)::int n FROM public.supplier_payments sp WHERE sp.supplier_id=$1 AND sp.allocation_mode='managed' AND round(sp.amount-public._supplier_payment_net_allocated(sp.id),2)>0",[ids.suppA]))[0].n).toBeGreaterThan(0);
   expect(await qty(a)).toBe(0);expect(await qty(b)).toBe(0);
+  const guardPreview=await state('receive_po',null,po,ids.users.cashier);
+  await db.query('SAVEPOINT qa_existing_supplier_credit');try{
+   // Isolated managed-credit fixture before the receipt call: do not
+   // silently allocate or erase existing credit.
+   await q("INSERT INTO public.supplier_payments(supplier_id,branch_id,amount,payment_method,reference_number) VALUES($1,$2,5,'cash',$3)",[supplier,ids.branchA,'QA-CREDIT-'+randomUUID()]);
+   expect(await execute(randomUUID(),'receive_po',null,po,guardPreview.source_digest??null,first,ids.users.cashier)).toMatchObject({success:false,error:'FISCAL_PROCUREMENT_GRN_SOURCE_UNSUPPORTED'});
+   expect(await qty(a)).toBe(0);expect(await qty(b)).toBe(0);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT qa_existing_supplier_credit');await db.query('RELEASE SAVEPOINT qa_existing_supplier_credit');}
   for(const actor of [ids.users.cashier,ids.users.branch_manager])expect((await runAs(db,actor,"SELECT public.receive_purchase_order($1,$2::jsonb) r",[po,JSON.stringify(first.items)])).error).toContain('FISCAL_UNBOUND_WRITER_AFTER_RECEIPT');
   expect(await state('receive_po',null,po,ids.users.cashier_b)).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
   expect(await action('receive_po',null,po,first,ids.users.cashier)).toMatchObject({fully_received:false,status:'partial'});
@@ -99,6 +109,7 @@ describe.skipIf(!local)('private prospective direct RFQ product credit PO and fu
    expect(report,JSON.stringify(report)).toMatchObject({success:true,period_side:'new',full_quantity:null,full_value:null,recorded_procurement_grn_movement:{success:true,recorded_receipt_available:true,recorded_receipts:n,recorded_quantity:qv,recorded_value:val,opening_assessed:false,full_balance:false}});
   }
   expect((await q('SELECT md5(to_jsonb(c)::text) d FROM public.daily_closes c WHERE id=$1',[oldClose]))[0].d).toBe(oldDigest);
+  expect((await q("SELECT count(*)::int n FROM public.supplier_payments sp WHERE sp.supplier_id=$1 AND sp.allocation_mode='managed' AND round(sp.amount-public._supplier_payment_net_allocated(sp.id),2)>0",[ids.suppA]))[0].n).toBeGreaterThan(0);
   expect(await rev()).toBe(11);
  });
 });
