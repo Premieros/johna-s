@@ -161,6 +161,26 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
    }
    finally{await db.query('ROLLBACK TO SAVEPOINT writer_after_receipt');await db.query('RELEASE SAVEPOINT writer_after_receipt');}
   }
+  // Actual purchase entrypoints: an authorized receipt-scoped call must use
+  // explicit dated intent, and inactive staging must never post.
+  await db.query("UPDATE public.roles SET permissions=permissions||'\"purchases.manage\"'::jsonb WHERE role IN ('owner','super_admin')");
+  const purchaseBefore=(await db.query('SELECT md5(jsonb_agg(to_jsonb(p) ORDER BY p.id)::text) d FROM public.purchases p WHERE branch_id=$1',[ids.branchA])).rows[0].d;
+  const purchaseIntent=(actor:string,branch=ids.branchA,date=today)=>as<Record<string,unknown>>(actor,
+    "SELECT public.process_fiscal_purchase($1,$2,$3,$4,$5,NULL,$6,'raw_material',$7,NULL,2,10,'credit') r",
+    [randomUUID(),branch,date,ids.suppA,ids.whA,'QA-INACTIVE-'+randomUUID(),ids.rm]);
+  expect(await purchaseIntent(ids.users.owner,ids.branchA,through)).toMatchObject({success:false,error:'FISCAL_PURCHASE_DATE_UNVERIFIED'});
+  expect(await purchaseIntent(ids.users.owner)).toMatchObject({success:false,error:'FISCAL_FRESH_PURCHASE_NOT_READY'});
+  expect(await purchaseIntent(ids.users.cashier)).toMatchObject({success:false,error:'NOT_ALLOWED'});
+  expect(await purchaseIntent(ids.users.owner,ids.branchB)).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
+  await db.query('SAVEPOINT purchase_writer_after_receipt');
+  try{
+   await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
+   let result:unknown;
+   try{result=(await db.query<{r:unknown}>("SELECT public.process_purchase($1,$2,$3,$4,20,0,0,20,0,'credit','completed',NULL,$5::jsonb) r",
+    ['QA-UNBOUND-'+randomUUID(),ids.suppA,ids.branchA,ids.whA,JSON.stringify([{raw_material_id:ids.rm,unit_name:'جم',quantity:2,unit_cost:10}])])).rows[0].r;}catch(e){result=String(e);}
+   expect(JSON.stringify(result)).toContain('FISCAL_UNBOUND_WRITER_AFTER_RECEIPT');
+  }finally{await db.query('ROLLBACK TO SAVEPOINT purchase_writer_after_receipt');await db.query('RELEASE SAVEPOINT purchase_writer_after_receipt');}
+  expect((await db.query('SELECT md5(jsonb_agg(to_jsonb(p) ORDER BY p.id)::text) d FROM public.purchases p WHERE branch_id=$1',[ids.branchA])).rows[0].d).toBe(purchaseBefore);
   const shiftsBefore=(await db.query('SELECT md5(jsonb_agg(to_jsonb(s) ORDER BY s.id)::text) d FROM public.shifts s WHERE branch_id=$1',[ids.branchA])).rows[0].d;
   for(const [query,args] of [
    ['SELECT public.open_shift($1,0,NULL) r',[ids.branchA]],
