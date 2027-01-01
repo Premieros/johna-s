@@ -62,7 +62,8 @@ describe.skipIf(!local)('existing recorded party book carry without owner reentr
   const ar=await runAsPersist(db,ids.users.owner,'SELECT public.prepare_fiscal_late_observed_archive($1,$2,$3,$4) r',[ids.branchA,through,through,randomUUID()]);
   expect(ar.error).toBeUndefined();const a=ar.rows[0].r as {archive_reference:string;source_digest:string};expect(a,JSON.stringify(a)).toMatchObject({success:true});
   const before=await q("SELECT id,md5(to_jsonb(t)::text) digest FROM public.journal_entries t WHERE id=ANY($1::uuid[]) ORDER BY id",[[src.saleJournal,src.purchaseJournal]]);
-  const cp=await q("SELECT sale_id FROM public.customer_payments WHERE id=$1",[src.customerPayment]);expect(cp[0].sale_id).toBeNull();
+  const cp=await q("SELECT sale_id,reference_number FROM public.customer_payments WHERE id=$1",[src.customerPayment]);expect(cp[0].sale_id).toBeNull();
+  expect(await q("SELECT reference_type,reference_number FROM public.journal_entries WHERE branch_id=$1 AND reference_id=$2",[ids.branchA,src.customerPayment])).toEqual([{reference_type:'employee_receivable_payment',reference_number:cp[0].reference_number}]);
   await q("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
   const obs=(await q("SELECT private.fiscal_prepare_late_existing_event_observation($1,$2,$3,$4) r",[ids.branchA,a.archive_reference,a.source_digest,randomUUID()]))[0].r;expect(obs,JSON.stringify(obs)).toMatchObject({success:true,ready:false});
   const core=(await q("SELECT private.fiscal_prepare_late_existing_core_projection($1,$2,$3) r",[ids.branchA,obs.observation_reference,randomUUID()]))[0].r;expect(core,JSON.stringify(core)).toMatchObject({success:true,ready:false});

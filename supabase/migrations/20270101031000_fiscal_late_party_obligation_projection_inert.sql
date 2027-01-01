@@ -207,12 +207,12 @@ BEGIN
     jsonb_agg(jsonb_build_array(f.id,l.id,f.fact->>'source_digest',f.fact->>'class') ORDER BY f.id,l.id) sources
    FROM facts f JOIN public.journal_entry_lines l ON l.journal_entry_id=f.id WHERE l.account_id IN(ar,ap) GROUP BY 1,2
   ), payment_rows AS MATERIALIZED (
-   SELECT 'customer' kind,p.customer_id party,p.id,'payment' ref,p.created_at,p.amount,md5(to_jsonb(p)::text) digest FROM public.customer_payments p WHERE p.branch_id=b
-   UNION ALL SELECT 'supplier',p.supplier_id,p.id,'supplier_payment',p.created_at,p.amount,md5(to_jsonb(p)::text) FROM public.supplier_payments p WHERE p.branch_id=b
+   SELECT 'customer' kind,p.customer_id party,p.id,'payment' ref,(p.sale_id IS NULL AND EXISTS(SELECT 1 FROM public.customers cu WHERE cu.id=p.customer_id AND cu.branch_id=b AND cu.customer_type='employee')) employee_receivable_ref,p.reference_number,p.created_at,p.amount,md5(to_jsonb(p)::text) digest FROM public.customer_payments p WHERE p.branch_id=b
+   UNION ALL SELECT 'supplier',p.supplier_id,p.id,'supplier_payment',false,p.reference_number,p.created_at,p.amount,md5(to_jsonb(p)::text) FROM public.supplier_payments p WHERE p.branch_id=b
   ), payment_facts AS MATERIALIZED (
    SELECT p.kind,p.party,p.id,p.digest,p.amount,
     (SELECT count(*) FROM facts f JOIN public.journal_entries j ON j.id=f.id
-     WHERE f.fact IS NOT NULL AND j.reference_type=p.ref AND j.reference_id=p.id AND j.created_at=p.created_at
+     WHERE f.fact IS NOT NULL AND (j.reference_type=p.ref OR (p.employee_receivable_ref AND j.reference_type='employee_receivable_payment')) AND j.reference_id=p.id AND j.created_at=p.created_at AND j.reference_number IS NOT DISTINCT FROM p.reference_number
      AND (SELECT sum(CASE WHEN p.kind='customer' THEN l.credit-l.debit ELSE l.debit-l.credit END) FROM public.journal_entry_lines l
           WHERE l.journal_entry_id=j.id AND CASE WHEN p.kind='customer' THEN l.account_id=ar AND l.customer_id=p.party ELSE l.account_id=ap AND l.supplier_id=p.party END)=p.amount) matches
    FROM payment_rows p
