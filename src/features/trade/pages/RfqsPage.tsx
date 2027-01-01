@@ -400,7 +400,7 @@ export function RfqsPage() {
                       {row.quotations.map((q) => (
                         <div key={q.quotation_id} className="flex items-center justify-end gap-2 mb-1">
                           <span className="text-xs text-ui-subtle">{q.supplier_name} · {formatCurrency(q.unit_cost, currency, lang)}</span>
-                          {can('purchases.manage') && compareModal.status === 'received' && q.status === 'received' && (
+                          {can('purchases.manage') && ['sent','received'].includes(compareModal.status) && q.status === 'received' && (
                             <button onClick={() => selectQuotation(q.quotation_id)} className="p-1 rounded-md hover:bg-ui-success-soft text-ui-success" title={t('selectQuotation')}>
                               <Check className="w-4 h-4" />
                             </button>

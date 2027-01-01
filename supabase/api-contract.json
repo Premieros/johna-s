@@ -739,6 +739,14 @@
       ]
     },
     {
+      "name": "get_fiscal_procurement_rfq_state",
+      "params": [
+        "action",
+        "branch_id",
+        "document_id"
+      ]
+    },
+    {
       "name": "get_fiscal_product_purchase_batch_admission",
       "params": [
         "branch_id",
@@ -1400,6 +1408,18 @@
         "supplier_id",
         "treasury_id",
         "warehouse_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_procurement_rfq_action",
+      "params": [
+        "action",
+        "branch_id",
+        "business_date",
+        "document_id",
+        "expected_digest",
+        "operation_id",
+        "payload"
       ]
     },
     {

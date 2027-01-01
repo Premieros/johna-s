@@ -115,6 +115,7 @@ test('actual RFQ selected quotation explicitly creates exact draft, retries same
  const rfq='00000000-0000-0000-0000-000000000081',quote='00000000-0000-0000-0000-000000000082',supplier='00000000-0000-0000-0000-000000000083',source='a'.repeat(32);
  await page.route(url=>url.origin===SUPABASE_ORIGIN&&url.pathname==='/rest/v1/rfqs',route=>route.fulfill({json:[{id:rfq,rfq_number:'QA-RFQ',branch_id:BRANCH_ID,status:'awarded',created_at:new Date().toISOString()}],headers:{'content-range':'0-0/1'}}));
  await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_rfq_comparison`,route=>route.fulfill({json:[{item_id:MATERIAL_ID,item_type:'product',item_name:'Synthetic product',requested_quantity:2,best_supplier_name:'Synthetic supplier',best_unit_cost:10,avg_unit_cost:10,quotation_count:1,quotations:[{quotation_id:quote,supplier_id:supplier,supplier_name:'Synthetic supplier',unit_cost:10,status:'selected'}]}]}));
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_fiscal_procurement_rfq_state`,route=>route.fulfill({json:{success:true,mode:'legacy'}}));
  let ready=false;
  await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_procurement_selected_quote_order_state`,route=>route.fulfill({json:ready?{success:true,ready:true,quotation_number:'QA-QUOTE',supplier_id:supplier,total:20,source_digest:source,warehouses:[{id:WAREHOUSE_ID,name:'Warehouse A'}]}:{success:true,ready:false,error:'FISCAL_PROCUREMENT_QUOTE_ORDER_NOT_READY'}}));
  const writes:unknown[]=[],legacy:unknown[]=[];
@@ -137,5 +138,62 @@ test('actual RFQ selected quotation explicitly creates exact draft, retries same
  await panel.getByTestId('confirm-selected-quotation-order').click();
  await expect(panel).toContainText('PO-QA-1');
  expect(writes).toEqual([expect.objectContaining({p_quotation_id:quote,p_branch_id:BRANCH_ID,p_supplier_id:supplier,p_warehouse_id:WAREHOUSE_ID,p_payment_method:'credit',p_source_digest:source,p_notes:null}),writes[0]]);
+ expect(legacy).toEqual([]);
+});
+
+test('actual RFQ sent comparison selects received quote then routes explicit draft into dated fiscal chain',async({page})=>{
+ await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
+ await mockInventoryBackend(page);
+ const rfq='00000000-0000-0000-0000-000000000091',quote='00000000-0000-0000-0000-000000000092',supplier='00000000-0000-0000-0000-000000000093',quoteDigest='b'.repeat(32),graph='c'.repeat(32);
+ let selected=false;
+ await page.route(url=>url.origin===SUPABASE_ORIGIN&&url.pathname==='/rest/v1/rfqs',route=>route.fulfill({json:[{id:rfq,rfq_number:'QA-DATED-RFQ',branch_id:BRANCH_ID,status:selected?'awarded':'sent',created_at:new Date().toISOString()}],headers:{'content-range':'0-0/1'}}));
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_rfq_comparison`,route=>route.fulfill({json:[{item_id:MATERIAL_ID,item_type:'product',item_name:'Synthetic product',requested_quantity:2,best_supplier_name:'Supplier',best_unit_cost:10,avg_unit_cost:10,quotation_count:1,quotations:[{quotation_id:quote,supplier_id:supplier,supplier_name:'Supplier',unit_cost:10,status:selected?'selected':'received'}]}]}));
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_fiscal_procurement_rfq_state`,route=>route.fulfill({json:{success:true,mode:'fiscal',ready:true,business_date:'2027-01-01',source_digest:graph}}));
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_procurement_selected_quote_order_state`,route=>route.fulfill({json:{success:true,ready:true,quotation_number:'QA-DATED-Q',supplier_id:supplier,total:20,source_digest:quoteDigest,warehouses:[{id:WAREHOUSE_ID,name:'Warehouse A'}]}}));
+ const writes:Record<string,unknown>[]=[],legacy:unknown[]=[];
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/process_fiscal_procurement_rfq_action`,route=>{
+  const body=route.request().postDataJSON();writes.push(body);
+  if(body.p_action==='select_quote'){selected=true;return route.fulfill({json:{success:true,quotation_id:quote,status:'selected'}});}
+  return route.fulfill({json:{success:true,purchase_id:'synthetic-po',invoice_number:'PO-DATED-QA',replay:false}});
+ });
+ page.on('request',request=>{if(/\/rpc\/(select_supplier_quotation|create_purchase_order|process_procurement_selected_quote_order)$/.test(new URL(request.url()).pathname))legacy.push(request.postDataJSON());});
+ await login(page);await page.goto('/#/purchases/rfqs');
+ await page.locator('button[title="Comparison"]:visible').click();
+ await page.locator('button[title="Select Quotation"]:visible,button[title="Select quotation"]:visible').click();
+ await expect(page.getByTestId('open-selected-quotation-order')).toBeVisible();
+ await page.getByTestId('open-selected-quotation-order').click();
+ const panel=page.getByTestId('selected-quotation-order-panel');
+ await panel.getByLabel('Receiving warehouse').selectOption(WAREHOUSE_ID);
+ await panel.getByLabel('Payment method').selectOption('credit');
+ await panel.getByTestId('confirm-selected-quotation-order').click();
+ await expect(panel).toContainText('PO-DATED-QA');
+ expect(writes).toEqual([
+  expect.objectContaining({p_action:'select_quote',p_document_id:quote,p_branch_id:null,p_business_date:'2027-01-01',p_expected_digest:graph,p_payload:{},p_operation_id:expect.any(String)}),
+  expect.objectContaining({p_action:'create_po',p_document_id:quote,p_branch_id:BRANCH_ID,p_business_date:'2027-01-01',p_expected_digest:graph,p_payload:{supplier_id:supplier,warehouse_id:WAREHOUSE_ID,payment_method:'credit',notes:null,source_digest:quoteDigest},p_operation_id:expect.any(String)})
+ ]);
+ expect(legacy).toEqual([]);
+});
+
+test('actual Receiving page uses exact dated partial GRN and repeats the same operation after lost response',async({page})=>{
+ await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
+ await mockInventoryBackend(page);
+ const po='00000000-0000-0000-0000-000000000094',item='00000000-0000-0000-0000-000000000095',source='d'.repeat(32);
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_purchase_backorders`,route=>route.fulfill({json:[{purchase_id:po,purchase_item_id:item,invoice_number:'QA-PO',supplier_name:'Supplier',branch_id:BRANCH_ID,item_name:'Synthetic Product',unit_name:'piece',ordered_quantity:2,received_quantity:0,remaining:2,unit_cost:10}]}));
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_fiscal_procurement_rfq_state`,route=>route.fulfill({json:{success:true,mode:'fiscal',ready:true,business_date:'2027-01-01',source_digest:source}}));
+ const writes:Record<string,unknown>[]=[],legacy:unknown[]=[];
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/process_fiscal_procurement_rfq_action`,route=>{
+  writes.push(route.request().postDataJSON());return writes.length===1?route.fulfill({status:500,json:{message:'response unavailable'}}):route.fulfill({json:{success:true,fully_received:false,receipt_id:'QA-GRN',replay:true}});
+ });
+ page.on('request',request=>{if(/\/rpc\/receive_purchase_order$/.test(new URL(request.url()).pathname))legacy.push(request.postDataJSON());});
+ await login(page);await page.goto('/#/purchases/receiving');
+ await page.getByRole('button',{name:'Receive',exact:true}).click();
+ const panel=page.getByTestId('modal-panel');
+ await panel.getByRole('spinbutton').fill('1');
+ await panel.getByRole('button',{name:/save|receive/i}).last().click();
+ await expect.poll(()=>writes.length).toBe(1);
+ await panel.getByRole('button',{name:/save|receive/i}).last().click();
+ await expect(panel).not.toBeVisible();
+ expect(writes).toHaveLength(2);expect(writes[0]).toEqual(writes[1]);
+ expect(writes[0]).toMatchObject({p_action:'receive_po',p_document_id:po,p_business_date:'2027-01-01',p_expected_digest:source,p_payload:{items:[{purchase_item_id:item,quantity_received:1}]},p_operation_id:expect.any(String)});
  expect(legacy).toEqual([]);
 });

@@ -23,6 +23,8 @@ export function SelectedQuotationOrderPanel({ quotationId, branchId, lang, curre
   PROCUREMENT_QUOTE_ORDER_ALREADY_CREATED:ar?'تم إنشاء أمر شراء لهذا العرض بالفعل.':'An order already exists for this quotation.',
   PROCUREMENT_QUOTE_ORDER_SOURCE_CHANGED:ar?'تغيرت بيانات العرض أو طلب الشراء. أعد التحقق.':'The quotation or request changed. Check again.',
   FISCAL_PROCUREMENT_QUOTE_ORDER_NOT_READY:ar?'إنشاء أمر لهذه الفترة غير متاح حتى اكتمال ضوابط الفترة.':'Period-aware quotation ordering is not ready.',
+  FISCAL_PROCUREMENT_RFQ_SOURCE_CHANGED:ar?'تغير مصدر أمر الشراء. أعد التحقق من البيانات قبل التنفيذ.':'The procurement source changed. Recheck before submitting.',
+  FISCAL_PROCUREMENT_RFQ_DATE_UNVERIFIED:ar?'تاريخ يوم العمل غير متحقق. لا يمكن ترحيل حركة غير مؤرخة.':'The business date is not verified. An undated action cannot be posted.',
   WAREHOUSE_REQUIRED:ar?'لا يوجد مخزن نشط للفرع.':'There is no active warehouse for this branch.',
   WAREHOUSE_BRANCH_MISMATCH:ar?'المخزن غير تابع للفرع.':'The warehouse does not belong to the branch.',
   PROCUREMENT_QUOTE_ITEMS_UNSUPPORTED:ar?'راجع كميات وأسعار وأصناف العرض أولًا.':'Check the quotation quantities, prices and items first.',

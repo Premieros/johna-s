@@ -21,6 +21,7 @@ export type FiscalRecordedFinancialArchive = {
  candidate_lots?:number|null; candidate_lots_without_selected_proof?:number|null; selected_lots?:number; known_selected_lots?:number;
  known_old_quantity?:number|null; known_old_value?:number|null; known_new_quantity?:number|null; known_new_value?:number|null;
  recorded_raw_count_movement?:{success:boolean;error?:string;recorded_count_available?:boolean;recorded_count_documents?:number;recorded_zero_net_documents?:number;recorded_quantity_delta?:number|null;recorded_approved_movement_value?:number|null;approved_price_basis?:boolean;opening_assessed?:boolean;full_balance?:boolean}|null;
+ recorded_procurement_grn_movement?:{success:boolean;error?:string;recorded_receipt_available?:boolean;recorded_receipts?:number;completed_receipts?:number;recorded_quantity?:number|null;recorded_value?:number|null;opening_assessed?:boolean;full_balance?:boolean}|null;
  recorded_raw_direct_adjustment_movement?:{success:boolean;error?:string;recorded_adjustment_available?:boolean;recorded_adjustment_documents?:number;recorded_quantity_delta?:number|null;recorded_approved_movement_value?:number|null;approved_price_basis?:boolean;opening_assessed?:boolean;full_balance?:boolean}|null;
 };
 export type OperationalReportPage = {
