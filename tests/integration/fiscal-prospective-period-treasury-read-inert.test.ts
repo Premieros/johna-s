@@ -181,6 +181,66 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
    expect(JSON.stringify(result)).toContain('FISCAL_UNBOUND_WRITER_AFTER_RECEIPT');
   }finally{await db.query('ROLLBACK TO SAVEPOINT purchase_writer_after_receipt');await db.query('RELEASE SAVEPOINT purchase_writer_after_receipt');}
   expect((await db.query('SELECT md5(jsonb_agg(to_jsonb(p) ORDER BY p.id)::text) d FROM public.purchases p WHERE branch_id=$1',[ids.branchA])).rows[0].d).toBe(purchaseBefore);
+  // Actual guarded legacy backoffice endpoints share the same receipt boundary.
+  // No business row may change even when the requested legacy input would
+  // otherwise be accepted. All fixtures are disposable and transaction-scoped.
+  await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['inventory.adjust','inventory.transfer.approve','inventory.transfer.create','production.manage','waste.create','waste.approve','accounting.journal.post','accounting.reconciliation.manage','suppliers.opening_balance.manage','purchases.manage'])]);
+  const backofficeState=async()=>(await db.query(`SELECT
+   (SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) FROM public.purchases x WHERE branch_id=$1) purchases,
+   (SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) FROM public.inventory x WHERE branch_id=$1) inventory,
+   (SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) FROM public.inventory_batches x WHERE branch_id=$1) batches,
+   (SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) FROM public.inventory_ledger x WHERE branch_id=$1) ledger,
+   (SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) FROM public.raw_material_inventory x WHERE branch_id=$1) raw,
+   (SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) FROM public.production_orders x WHERE branch_id=$1) production,
+   (SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) FROM public.waste_entries x WHERE branch_id=$1) waste,
+   (SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) FROM public.warehouse_transfers x WHERE branch_id=$1) transfers,
+   (SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) FROM public.bank_reconciliations x WHERE branch_id=$1) reconciliation,
+   (SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) FROM public.supplier_opening_balances x WHERE branch_id=$1) supplier_opening,
+   (SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) FROM public.journal_entries x WHERE branch_id=$1) journals
+  `,[ids.branchA])).rows[0];
+  const beforeBackoffice=await backofficeState();
+  for(const [query,args] of [
+    ['SELECT public.adjust_raw_stock($1,$2,99,NULL) r',[ids.rm,ids.branchA]],
+    ['SELECT public.adjust_stock($1,99,NULL) r',[ids.rows.inventory.own]],
+    ['SELECT public.add_inventory_batch($1,$2,$3,3,10,NULL,NULL,NULL,\'opening\',NULL) r',[ids.prodA,ids.whA,ids.branchA]],
+    ['SELECT public.create_waste_entry($1,NULL,\'finished_good\',1,10,NULL,NULL,NULL,$2,$3,NULL) r',[ids.branchA,ids.prodA,ids.whA]],
+    ['SELECT public.create_production_order($1,$2,$3,1,NULL,$4,NULL) r',[ids.prodA,ids.branchA,ids.whA,today]],
+    ['SELECT public.start_production_order($1) r',[ids.rows.production_orders.own]],
+    ['SELECT public.complete_production_order($1,NULL) r',[ids.rows.production_orders.own]],
+    ['SELECT public.cancel_production_order($1,NULL) r',[ids.rows.production_orders.own]],
+    ['SELECT public.approve_warehouse_transfer($1) r',[ids.rows.warehouse_transfers.own]],
+    ['SELECT public.receive_purchase_order($1,\'[]\'::jsonb) r',[ids.purchA]],
+    ['SELECT public.create_purchase_order($1,$2,$3,\'credit\',NULL,\'[]\'::jsonb,NULL) r',[ids.branchA,ids.suppA,ids.whA]],
+    ['SELECT public.update_purchase_order_status($1,\'cancelled\') r',[ids.purchA]],
+    ['SELECT public.delete_purchase_invoice($1) r',[ids.purchA]],
+    ['SELECT public.post_manual_journal($1,\'QA receipt blocked\',\'[]\'::jsonb) r',[ids.branchA]],
+    ['SELECT public.create_bank_reconciliation($1,$2,$3,100) r',[ids.branchA,ids.treasuryBankA,today]],
+    ['SELECT public.add_statement_line($1,$2,\'QA receipt blocked\',10,NULL) r',[ids.rows.bank_reconciliations.own,today]],
+    ['SELECT public.match_bank_line($1,$2) r',[ids.rows.bank_statement_lines.own,ids.jeA]],
+    ['SELECT public.complete_bank_reconciliation($1) r',[ids.rows.bank_reconciliations.own]],
+    ['SELECT public.set_supplier_opening_balance($1,$2,25,$3,NULL) r',[ids.suppA,ids.branchA,today]],
+    ['SELECT public.seed_opening_balances($1) r',[ids.branchA]]
+  ] as const){
+    await db.query('SAVEPOINT backoffice_after_receipt');
+    try{
+      await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.super_admin]);
+      let result:unknown;try{result=(await db.query<{r:unknown}>(query,[...args])).rows[0].r;}catch(e){result=String(e);}
+      expect(JSON.stringify(result),query).toContain('FISCAL_UNBOUND_WRITER_AFTER_RECEIPT');
+    }finally{await db.query('ROLLBACK TO SAVEPOINT backoffice_after_receipt');await db.query('RELEASE SAVEPOINT backoffice_after_receipt');}
+  }
+  expect(await backofficeState()).toEqual(beforeBackoffice);
+  const salesBefore=(await db.query('SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) d FROM public.sales x WHERE branch_id=$1',[ids.branchA])).rows[0].d;
+  const offlineItems=JSON.stringify([{product_id:ids.prodA,quantity:1,unit_price:10}]);
+  const offlineArgs=['INV-OFF-QA-'+randomUUID(),ids.branchA,ids.whA,ids.users.cashier,offlineItems,ids.shiftA];
+  await db.query('SAVEPOINT offline_origin_unbound');
+  try{
+    await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.cashier]);
+    let result:unknown;
+    try{result=(await db.query<{r:unknown}>("SELECT public.process_sale($1,$2,$3,NULL,$4,10,0,'fixed',0,0,10,10,'cash','completed',$5::jsonb,$6,NULL,NULL,NULL,1) r",offlineArgs)).rows[0].r;}catch(e){result=String(e);}
+    expect(JSON.stringify(result)).toContain('FISCAL_OFFLINE_ORIGINAL_DATE_REQUIRED');
+  }finally{await db.query('ROLLBACK TO SAVEPOINT offline_origin_unbound');await db.query('RELEASE SAVEPOINT offline_origin_unbound');}
+  expect((await db.query('SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY id)::text) d FROM public.sales x WHERE branch_id=$1',[ids.branchA])).rows[0].d).toBe(salesBefore);
+
   const shiftsBefore=(await db.query('SELECT md5(jsonb_agg(to_jsonb(s) ORDER BY s.id)::text) d FROM public.shifts s WHERE branch_id=$1',[ids.branchA])).rows[0].d;
   for(const [query,args] of [
    ['SELECT public.open_shift($1,0,NULL) r',[ids.branchA]],
