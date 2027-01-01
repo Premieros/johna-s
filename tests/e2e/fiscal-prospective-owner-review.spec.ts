@@ -398,7 +398,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await page.getByLabel('Product 1',{exact:true}).selectOption(batchProducts[0]);
  await page.getByLabel('Quantity 1',{exact:true}).fill('2');
  await page.getByLabel('Cost 1',{exact:true}).fill('10');
- await page.getByRole('button',{name:'Add purchase line'}).click();
+ await page.getByRole('dialog').getByRole('button',{name:'Add',exact:true}).click();
  await page.getByLabel('Product 2',{exact:true}).selectOption(batchProducts[1]);
  await page.getByLabel('Quantity 2',{exact:true}).fill('3');
  await page.getByLabel('Cost 2',{exact:true}).fill('7');

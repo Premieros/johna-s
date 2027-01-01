@@ -847,7 +847,7 @@ export function PurchasesPage() {
           <div>
             <div className="flex items-center justify-between mb-2">
               <h3 className="font-semibold text-ui-muted">{t('addProduct')}</h3>
-              <Button size="sm" variant="outline" aria-label={lang==='ar'?'إضافة بند مشتريات':'Add purchase line'} onClick={addLine}><Plus className="w-4 h-4" /> {t('add')}</Button>
+              <Button size="sm" variant="outline" onClick={addLine}><Plus className="w-4 h-4" /> {t('add')}</Button>
             </div>
             {form.branch_id && (
               <PurchaseRawQuickPicker
