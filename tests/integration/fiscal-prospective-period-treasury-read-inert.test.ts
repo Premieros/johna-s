@@ -107,6 +107,11 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
     await expect(db.query('SELECT public.get_day_closing_range_report($1,$2,$3)',[ids.branchA,a,b])).rejects.toThrow(error);
    }finally{await db.query('ROLLBACK TO SAVEPOINT range_refusal');await db.query('RELEASE SAVEPOINT range_refusal');}
   }
+  await db.query('SAVEPOINT operational_sales_refusal');
+  try{
+   await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
+   await expect(db.query("SELECT public.get_operational_report_page('sales',$1,$2,$3,'{}',0,100,NULL,NULL)",[ids.branchA,earlier,through])).rejects.toThrow('FISCAL_PERIOD_OPERATIONAL_REPORT_REQUIRED');
+  }finally{await db.query('ROLLBACK TO SAVEPOINT operational_sales_refusal');await db.query('RELEASE SAVEPOINT operational_sales_refusal');}
   const beforeDay=(await db.query('SELECT to_jsonb(s) r FROM public.business_day_state s WHERE branch_id=$1',[ids.branchA])).rows;
   expect(await as<Record<string,unknown>>(ids.users.owner,'SELECT public.get_day_closing_report($1,$2) r',[ids.branchA,through])).toMatchObject({success:true,fiscal_period_side:'old',snapshot:true,cash_after_outflows:10000});
   expect(await as<Record<string,unknown>>(ids.users.owner,'SELECT public.get_branch_treasury_final_close_report($1,$2) r',[ids.branchA,oldClose])).toMatchObject({success:true,fiscal_period_side:'old',snapshot:true,cash_after_outflows:10000});
@@ -156,6 +161,19 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
    }
    finally{await db.query('ROLLBACK TO SAVEPOINT writer_after_receipt');await db.query('RELEASE SAVEPOINT writer_after_receipt');}
   }
+  const shiftsBefore=(await db.query('SELECT md5(jsonb_agg(to_jsonb(s) ORDER BY s.id)::text) d FROM public.shifts s WHERE branch_id=$1',[ids.branchA])).rows[0].d;
+  for(const [query,args] of [
+   ['SELECT public.open_shift($1,0,NULL) r',[ids.branchA]],
+   ['SELECT public.close_shift($1,0,NULL) r',[ids.shiftA]]
+  ] as const){
+   await db.query('SAVEPOINT shift_writer_after_receipt');
+   try{
+    await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.cashier]);
+    let result:unknown;try{result=(await db.query<{r:unknown}>(query,[...args])).rows[0].r;}catch(e){result=String(e);}
+    expect(JSON.stringify(result)).toContain('FISCAL_UNBOUND_WRITER_AFTER_RECEIPT');
+   }finally{await db.query('ROLLBACK TO SAVEPOINT shift_writer_after_receipt');await db.query('RELEASE SAVEPOINT shift_writer_after_receipt');}
+  }
+  expect((await db.query('SELECT md5(jsonb_agg(to_jsonb(s) ORDER BY s.id)::text) d FROM public.shifts s WHERE branch_id=$1',[ids.branchA])).rows[0].d).toBe(shiftsBefore);
   expect((await db.query('SELECT count(*)::int n FROM public.treasury_transactions WHERE branch_id=$1',[ids.branchA])).rows[0].n).toBe(movementBefore);
   expect(await original()).toBe(digest);
   expect((await db.query('SELECT private.fiscal_prospective_ready($1) r',[org])).rows[0].r).toBe(false);

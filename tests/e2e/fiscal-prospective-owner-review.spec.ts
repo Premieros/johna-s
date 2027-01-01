@@ -12,7 +12,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const branchRow={id:branch,name:'QA owner branch',name_en:'QA owner branch',organization_id:org,is_active:true};
  const config={branch_id:branch,business_day_mode:'fixed_time',business_day_start:'08:00:00',business_day_end:'03:00:00',auto_close_shift_at_day_end:false,currency:'EGP'};
  const consulted:unknown[]=[],planReads:unknown[]=[],periodReads:unknown[]=[],mutations:string[]=[];
- const obligationReads:unknown[]=[];let receiptMode=false;const frozenEnrichment:string[]=[];
+ const obligationReads:unknown[]=[],archiveReads:unknown[]=[],savedSalesReads:unknown[]=[];let receiptMode=false;const frozenEnrichment:string[]=[];
  await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
  await page.addInitScript(()=>{
   const w=window as unknown as {__frozenPrinted?:string;open:typeof window.open};
@@ -53,6 +53,18 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
    payment_methods:[{method:'cash',invoice_count:1,sales_total:10005},{method:'card',invoice_count:1,sales_total:20000}],
    sales_details:[{sale_id:'qa-sale',status:'completed'}]
   }});
+  if(path.endsWith('/chart_of_accounts'))return one({id:'00000000-0000-0000-0000-000000000094',code:'1000',name:'Cash',name_en:'Cash',account_type:'asset',branch_id:branch,is_active:true});
+  if(path.endsWith('/rpc/get_general_ledger'))return route.fulfill({json:{success:false,error:'FISCAL_PERIOD_FINANCIAL_ARCHIVE_REQUIRED'}});
+  if(path.endsWith('/rpc/get_fiscal_recorded_financial_archive')){
+   const p=route.request().postDataJSON();archiveReads.push(p);
+   return route.fulfill({json:{success:true,branch_id:branch,period_side:'old',mode:'ledger',period_start:p.p_from,period_end:p.p_to,
+    archive_available:true,complete:false,posting_dates_only:true,date_conflicts:0,rows:[{entry_date:'2026-12-31',entry_number:'QA-ARCHIVED',account_code:'1000',account_name:'Cash',debit:20,credit:0}]}});
+  }
+  if(path.endsWith('/rpc/get_operational_report_page'))return route.fulfill({status:400,json:{message:'FISCAL_PERIOD_OPERATIONAL_REPORT_REQUIRED'}});
+  if(path.endsWith('/rpc/get_day_closing_range_report')){
+   const p=route.request().postDataJSON();savedSalesReads.push(p);
+   return route.fulfill({json:{branch_id:branch,from_date:p.p_from_date,to_date:p.p_to_date,rows:[{business_date:'2026-12-31',snapshot:true,gross_sales:30005,discounts:0,taxes:0,returns:0,net_sales:30005,invoice_count:2}]}});
+  }
   if(path.endsWith('/rpc/get_ar_aging'))return route.fulfill({json:{success:false,error:'FISCAL_PERIOD_OBLIGATION_REPORT_REQUIRED'}});
   if(path.endsWith('/rpc/get_fiscal_obligation_report')){
    const p=route.request().postDataJSON();obligationReads.push(p);
@@ -138,5 +150,18 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await expect(obligations).toContainText('Not fully verified');
  await expect(obligations).toContainText('not the full outstanding balance');
  expect(obligationReads).toEqual([{p_branch_id:branch,p_as_of:'2026-12-31',p_side:'ar'}]);
+ await page.evaluate(()=>{window.location.hash='/reports?section=financial&view=ledger&from=2026-12-31&to=2026-12-31';});
+ await page.getByTestId('financial-run-report').click();
+ const ledger=page.getByTestId('fiscal-recorded-financial-archive');
+ await expect(ledger).toContainText('QA-ARCHIVED');
+ await expect(ledger).toContainText('20.00');
+ await expect(ledger).toContainText('not certified');
+ expect(archiveReads).toHaveLength(1);
+ await page.evaluate(()=>{window.location.hash='/reports?type=sales&from=2026-12-31&to=2026-12-31';});
+ await page.getByTestId('run-report-button').click();
+ const sales=page.getByTestId('fiscal-saved-sales-report');
+ await expect(sales).toContainText('30,005.00');
+ await expect(sales).toContainText('not reconstructed invoice detail');
+ expect(savedSalesReads).toEqual([{p_branch_id:branch,p_from_date:'2026-12-31',p_to_date:'2026-12-31'}]);
  expect(mutations).toEqual([]);
 });

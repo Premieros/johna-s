@@ -135,7 +135,8 @@ describe.skipIf(!enabled)('private selected actual employee/AP obligation source
   const materialize=async(db:pg.Client,sales=[oldCreditSale],purchases=[oldCreditPurchase],who=ids.users.owner,revision=4)=>
    actor(db,who,'SELECT private.fiscal_materialize_selected_obligation_manifest($1,$2,$3,$4,$5,$6) r',[org,cap,ids.branchA,{[ids.branchA]:revision},sales,purchases]);
   const count=async()=> (await observer.query<{n:number}>('SELECT count(*)::int n FROM private.fiscal_selected_obligation_manifest WHERE capture_id=$1',[cap])).rows[0].n;
-  await a.query('BEGIN');expect(await materialize(a)).toMatchObject({success:false,error:'FISCAL_OBLIGATION_FINAL_PIN_REQUIRED'});await a.query('ROLLBACK');
+  await a.query('BEGIN');expect(await materialize(a)).toMatchObject({success:false,error:'FISCAL_OBLIGATION_FINAL_PIN_REQUIRED'});
+  expect(await actor(a,ids.users.owner,'SELECT private.fiscal_inspect_saved_close_evidence($1,$2) r',[org,day])).toMatchObject({success:false,error:'FISCAL_END_NOT_ELAPSED'});await a.query('ROLLBACK');
   await a.query('BEGIN');expect(await pin(a)).toMatchObject({success:true,new_pins:1,ready:false});await a.query('COMMIT');
   const state=async()=> (await observer.query(`SELECT
    (SELECT md5(to_jsonb(c)::text) FROM public.daily_closes c WHERE id=$1) closed,
@@ -201,6 +202,11 @@ describe.skipIf(!enabled)('private selected actual employee/AP obligation source
   // Actual source census was captured before the synthetic receipt. Bind it
   // explicitly to that receipt; this does not execute the disabled owner seal.
   await a.query('BEGIN');
+  // The generic RLS probe journal has intentionally no business posting
+  // proof. Remove only that disposable seed in this rollback-only archive
+  // experiment; every actual posted source remains untouched.
+  await a.query('DELETE FROM public.journal_entry_lines WHERE journal_entry_id=$1',[ids.jeA]);
+  await a.query('DELETE FROM public.journal_entries WHERE id=$1',[ids.jeA]);
   const coverage=await actor(a,ids.users.owner,'SELECT private.fiscal_materialize_whole_scope_coverage($1,$2,$3,$4,$5,NULL) r',[org,day,randomUUID(),cap,{[ids.branchA]:4}]) as Result&{coverage_id?:string;coverage_digest?:string};
   expect(coverage,JSON.stringify(coverage)).toMatchObject({success:true,ready:false,coverage_id:expect.any(String),coverage_digest:expect.any(String)});
   const terminal=(await a.query<{report_snapshot:{window_start:string;window_end:string}}>('SELECT report_snapshot FROM public.daily_closes WHERE id=$1',[close.daily_close_id])).rows[0].report_snapshot;
@@ -214,6 +220,15 @@ describe.skipIf(!enabled)('private selected actual employee/AP obligation source
   expect(await report(next)).toMatchObject({success:true,period_side:'new',complete:false,
    accounts:{ar:{known_selected_old_due:15,verified_new_documents:0,known_selected_new_due:null,full_ending_due:null},
              ap:{known_selected_old_due:60,verified_new_documents:0,known_selected_new_due:null,full_ending_due:null}}});
+  const gl=await actor(a,ids.users.owner,"SELECT public.get_fiscal_recorded_financial_archive($1,$2,$2,'ledger',NULL,NULL,NULL,NULL) r",[ids.branchA,day]);
+  expect(gl,JSON.stringify(gl)).toMatchObject({success:true,mode:'ledger',period_side:'old',archive_available:true,
+   posting_dates_only:true,complete:false,opening:null,ending:null,rows:expect.arrayContaining([expect.objectContaining({debit:20}),expect.objectContaining({credit:80})])});
+  expect(gl).not.toHaveProperty('source_packet');
+  const unboundGl=await actor(a,ids.users.owner,"SELECT public.get_fiscal_recorded_financial_archive($1,$2,$2,'ledger',NULL,NULL,NULL,NULL) r",[ids.branchA,next]);
+  expect(unboundGl).toMatchObject({success:true,mode:'ledger',period_side:'new',archive_available:false,opening:null,ending:null,rows:null});
+  await a.query('SAVEPOINT ledger_refusal');
+  try{await expect(actor(a,ids.users.owner,'SELECT public.get_general_ledger($1,NULL,$2,$2) r',[ids.branchA,day])).rejects.toThrow('FISCAL_PERIOD_FINANCIAL_ARCHIVE_REQUIRED');}
+  finally{await a.query('ROLLBACK TO SAVEPOINT ledger_refusal');await a.query('RELEASE SAVEPOINT ledger_refusal');}
   expect(await report(day,ids.users.super_admin)).toMatchObject({success:false,error:'FISCAL_OBLIGATION_OWNER_REQUIRED'});
   expect(await report(day,ids.users.owner,ids.branchB)).toMatchObject({success:false,error:'FISCAL_OBLIGATION_ACCESS_REQUIRED'});
   for(const fn of ['get_ar_aging','get_ap_aging','get_aging_summary']){

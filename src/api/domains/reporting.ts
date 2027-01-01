@@ -14,6 +14,13 @@ export type FiscalObligationReport = {
  accounts?:Partial<Record<'ar'|'ap',FiscalObligationSummary>>;
 };
 
+export type FiscalRecordedFinancialArchive = {
+ success:boolean; error?:string; branch_id?:string; period_side?:'old'|'new'; mode?:'ledger'|'inventory'; period_start?:string; period_end?:string;
+ archive_available?:boolean; complete?:boolean; posting_dates_only?:boolean; date_conflicts?:number;
+ rows?:Array<{entry_date:string;entry_number:string;account_code:string;account_name:string;debit:number;credit:number}>|null;
+ candidate_lots?:number|null; candidate_lots_without_selected_proof?:number|null; selected_lots?:number; known_selected_lots?:number;
+ known_old_quantity?:number|null; known_old_value?:number|null; known_new_quantity?:number|null; known_new_value?:number|null;
+};
 export type OperationalReportPage = {
   rows: Record<string, unknown>[];
   summary: { total: number; count: number };
@@ -72,6 +79,7 @@ export const reporting = {
   getOperationalReportMetrics(p: { p_report_type: 'sales' | 'purchases' | 'expenses'; p_branch_id: string | null; p_from_date: string; p_to_date: string; p_filters: Record<string, string>; p_from_ts: string; p_to_exclusive_ts: string }, signal?: AbortSignal): ApiResult<Record<string, number>> { return rpc('get_operational_report_metrics', p, signal); },
   getOperationalReportDataset(p: { p_report_type: 'sales' | 'purchases' | 'expenses'; p_branch_id: string | null; p_from_date: string; p_to_date: string; p_filters: Record<string, string>; p_from_ts: string; p_to_exclusive_ts: string }, signal?: AbortSignal): ApiResult<OperationalReportPage> { return rpc('get_operational_report_dataset', p, signal); },
   getOperationalReportPage(p: { p_report_type: 'sales' | 'purchases' | 'expenses'; p_branch_id: string | null; p_from_date: string; p_to_date: string; p_filters: Record<string, string>; p_page: number; p_page_size: number; p_from_ts: string; p_to_exclusive_ts: string }, signal?: AbortSignal): ApiResult<OperationalReportPage> { return rpc('get_operational_report_page', p, signal); },
+  getFiscalRecordedFinancialArchive(p:{p_branch_id:string;p_from:string;p_to:string;p_mode:'ledger'|'inventory';p_account_id:string|null;p_item_type:string|null;p_item_id:string|null;p_warehouse_id:string|null},signal?:AbortSignal):ApiResult<FiscalRecordedFinancialArchive> {return rpc('get_fiscal_recorded_financial_archive',p,signal);},
   getTrialBalance(p: { p_branch_id: string | null; p_to_date: string }, signal?: AbortSignal): ApiResult<TrialBalanceRow[]> { return rpc('get_trial_balance', p, signal); },
   getTrialBalanceSummary(p: { p_branch_id: string | null; p_to_date: string }): ApiResult<TrialBalanceSummary> { return rpc('get_trial_balance_summary', p); },
   getGeneralLedger(p: { p_branch_id: string | null; p_account_id: string | null; p_from_date: string | null; p_to_date: string | null }, signal?: AbortSignal): ApiResult<GeneralLedgerRow[]> { return rpc('get_general_ledger', p, signal); },

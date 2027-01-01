@@ -10,7 +10,7 @@ import { APP_ROUTES } from '@/core/navigation/routes';
 import { useCan } from '@/lib/permissions';
 import { Scale, BookOpen, TrendingUp, PieChart, Clock, Download, BadgeCheck, BadgeAlert, Landmark, ArrowLeftRight, Receipt, WalletCards, PackageSearch } from 'lucide-react';
 import * as api from '@/api';
-import type { FiscalObligationReport } from '@/api/domains/reporting';
+import type { FiscalObligationReport, FiscalRecordedFinancialArchive } from '@/api/domains/reporting';
 import { useLanguage } from '@/context/LanguageContext';
 import { DesignSurface, DesignPageHeader, DesignPanel } from '@/components/design';
 import { Card } from '@/components/PageHeader';
@@ -86,6 +86,7 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
   const readGeneration = useRef(0);
   const [reportError, setReportError] = useState<unknown>(null);
   const [fiscalReview,setFiscalReview] = useState<FiscalObligationReport|null>(null);
+  const [fiscalArchive,setFiscalArchive] = useState<FiscalRecordedFinancialArchive|null>(null);
   const [loadedReportScope, setLoadedReportScope] = useState('');
   const permissionVersion = useReportPermissionVersion();
   const reportScope = JSON.stringify([permissionVersion, user?.id, branchFilter, view, from, to, accountId, partySide, partyId, treasuryId, inventoryItemType, inventoryItemId, warehouseId, history.unlimited]);
@@ -178,7 +179,7 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
       if (generation !== readGeneration.current) throw new DOMException('Stale report', 'AbortError');
       return requireReportData(result, signal);
     };
-    setReportError(null); setFiscalReview(null);
+    setReportError(null); setFiscalReview(null); setFiscalArchive(null);
     if (!effectiveBranchFilter) {
       setTb([]); setTbSummary(null); setGl([]); setIncome(null); setSheet(null);
       setArAging([]); setApAging([]); setAgingSummary(null); setCashFlow([]); setPartyStmt(null); setTreasuryStmt(null); setInventoryStmt(null);
@@ -293,6 +294,19 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
                 (p_side!=='ar'&&scoped.accounts.ap?.whole_scope_certified!==false))throw new Error('FISCAL_OBLIGATION_SCOPE_UNVERIFIED');
             setFiscalReview(scoped);
           } catch(e) { if(!signal.aborted&&generation===readGeneration.current)setReportError(e); }
+        } else if(failure instanceof Error && failure.message.includes('FISCAL_PERIOD_FINANCIAL_ARCHIVE_REQUIRED') &&
+            (view==='ledger'||view==='inventory_movement')) {
+          try {
+            const allowed=history.clampRange(from,to),p_mode=view==='ledger'?'ledger':'inventory';
+            const archive=read(await api.reporting.getFiscalRecordedFinancialArchive({
+              p_branch_id:effectiveBranchFilter,p_from:allowed.from,p_to:allowed.to,p_mode,
+              p_account_id:view==='ledger'?accountId||null:null,p_item_type:view==='inventory_movement'?inventoryItemType:null,
+              p_item_id:view==='inventory_movement'?inventoryItemId||null:null,p_warehouse_id:view==='inventory_movement'?warehouseId||null:null
+            },signal));
+            if(archive.branch_id!==effectiveBranchFilter||archive.mode!==p_mode||archive.period_start!==allowed.from||archive.period_end!==allowed.to||archive.complete!==false)
+              throw new Error('FISCAL_ARCHIVE_SCOPE_UNVERIFIED');
+            setFiscalArchive(archive);
+          }catch(e){if(!signal.aborted&&generation===readGeneration.current)setReportError(e);}
         } else setReportError(failure);
       }
     } finally {
@@ -301,7 +315,7 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
   }, [reportScope, effectiveBranchFilter, view, to, accountId, from, partySide, partyId, treasuryId, inventoryItemType, inventoryItemId, warehouseId, history.unlimited, loadedSelectorContextKey, selectorContextKey]);
 
   const cancelRead = useCallback(() => { readGeneration.current++; readController.current?.abort(); }, []);
-  useEffect(() => { cancelRead(); setLoading(false); setReportError(null); setFiscalReview(null); return cancelRead; }, [reportScope, cancelRead]);
+  useEffect(() => { cancelRead(); setLoading(false); setReportError(null); setFiscalReview(null); setFiscalArchive(null); return cancelRead; }, [reportScope, cancelRead]);
 
   const views: { key: View; label: string; icon: React.ReactNode }[] = [
     { key: 'trial_balance', label: t('trialBalance'), icon: <Scale className="w-4 h-4" /> },
@@ -560,7 +574,7 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
 
   return (
     <DesignSurface testId="financial-reports-page">
-      <div className={hideViewPicker ? 'report-actions-only' : undefined}><DesignPageHeader title={t('financialReports')} actions={<Button variant="outline" size="sm" disabled={loading || !!reportError || !!fiscalReview || loadedReportScope !== reportScope} onClick={exportData}><Download className="w-4 h-4" /> {t('exportExcel')}</Button>} /></div>
+      <div className={hideViewPicker ? 'report-actions-only' : undefined}><DesignPageHeader title={t('financialReports')} actions={<Button variant="outline" size="sm" disabled={loading || !!reportError || !!fiscalReview || !!fiscalArchive || loadedReportScope !== reportScope} onClick={exportData}><Download className="w-4 h-4" /> {t('exportExcel')}</Button>} /></div>
 
       {!history.unlimited && (
         <div className="mb-3 rounded-xl border border-ui-warning/30 bg-ui-warning-soft px-4 py-3 text-sm text-ui-warning">
@@ -645,13 +659,28 @@ export function FinancialReportsPage({ hideViewPicker = false, fixedView }: { hi
       </div>
       <p className="mb-3 text-xs text-ui-muted">{isAr ? 'تتشارك الصفحات النتائج المتطابقة لمدة دقيقة. اضغط تحديث التقرير لطلب أحدث البيانات.' : 'Identical results are shared for up to one minute. Refresh report requests the latest data.'}</p>
       {!!selectorError && <div role="alert" className="rounded border border-ui-border p-3">{isAr ? 'تعذر تحميل خيارات التقرير؛ القائمة الفارغة لا تعني عدم وجود بيانات.' : 'Report options could not load; an empty list does not mean there are no records.'} {userFacingErrorMessage(selectorError, lang)} <Button size="sm" onClick={() => setSelectorRetry(value => value + 1)}>{isAr ? 'إعادة المحاولة' : 'Retry'}</Button></div>}
-      {!!reportError && <div role="alert" className="rounded border border-ui-border p-3">{userFacingErrorMessage(reportError, lang)} <Button size="sm" onClick={() => void load()}>{isAr ? 'إعادة المحاولة' : 'Retry'}</Button></div>}
+      {!!reportError && <div role="alert" className="rounded border border-ui-border p-3">{reportError instanceof Error && reportError.message.includes('FISCAL_PERIOD_FINANCIAL_ARCHIVE_REQUIRED')?(isAr?'لا يمكن عرض رصيد مختلط للفترتين قبل اعتماد مصادر الافتتاح.':'A mixed-period balance cannot be shown until opening sources are certified.'):userFacingErrorMessage(reportError, lang)} <Button size="sm" onClick={() => void load()}>{isAr ? 'إعادة المحاولة' : 'Retry'}</Button></div>}
       {reportError ? null : !loading && loadedReportScope !== reportScope ? (
         <DesignPanel testId="financial-reports-idle"><p className="py-12 text-center text-ui-subtle">{isAr ? 'اختر الفترة واضغط عرض التقرير' : 'Choose filters and run the report.'}</p></DesignPanel>
       ) : loading ? (
         <DesignPanel testId="financial-reports-loading"><div className="flex items-center justify-center py-12"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-brand-600" /></div></DesignPanel>
       ) : !effectiveBranchFilter ? (
         <DesignPanel testId="financial-reports-placeholder"><div className="text-center py-12 text-ui-subtle text-sm">{t('filterByBranch')}</div></DesignPanel>
+      ) : fiscalArchive ? (
+        <DesignPanel testId="fiscal-recorded-financial-archive">
+          <p className="font-semibold">{isAr?'المصدر المحفوظ للفترة':'Recorded period source'}</p>
+          {fiscalArchive.mode==='ledger' ? <><p role="status">{isAr?'قيود محفوظة بحسب تاريخ التسجيل؛ الرصيد الأول والأخير والإجمالي الكامل غير معتمدة.':'Archived recorded posting dates; opening, closing and complete balance are not certified.'}</p>
+            {!fiscalArchive.archive_available?<p>{isAr?'لا يوجد أرشيف مطابق مرتبط بهذه الفترة.':'No bound archive exists for this period.'}</p>:
+            <><p>{isAr?'تعارضات التواريخ المسجلة:':'Recorded date conflicts:'} {fiscalArchive.date_conflicts??'—'}</p>
+            <div className="overflow-x-auto"><table className="whitespace-nowrap w-full text-sm"><thead><tr><th>{t('date')}</th><th>{isAr?'القيد':'Entry'}</th><th>{t('accountName')}</th><th>{accountingDebitLabel}</th><th>{accountingCreditLabel}</th></tr></thead><tbody>
+              {(fiscalArchive.rows??[]).map((r,i)=><tr key={i}><td>{r.entry_date}</td><td>{r.entry_number}</td><td>{r.account_code} {r.account_name}</td><td>{formatFinancialCurrency(r.debit,currency,lang)}</td><td>{formatFinancialCurrency(r.credit,currency,lang)}</td></tr>)}
+            </tbody></table></div></>}
+          </>:<><p role="status">{isAr?'الكميات والقيم تخص التشغيلات المثبتة فقط، وليست جردًا فعليًا أو رصيد المخزون الكامل.':'Quantities and values cover proved lots only, not a physical count or full inventory balance.'}</p>
+            <dl className="grid grid-cols-2 gap-2"><dt>{isAr?'تشغيلات مرشحة':'Candidate lots'}</dt><dd>{fiscalArchive.candidate_lots??'—'}</dd><dt>{isAr?'غير مغطاة':'Not covered'}</dt><dd>{fiscalArchive.candidate_lots_without_selected_proof??'—'}</dd>
+              <dt>{isAr?'كمية سابقة مثبتة جزئيًا':'Known selected old quantity'}</dt><dd>{fiscalArchive.known_old_quantity??'—'}</dd><dt>{isAr?'قيمة سابقة مثبتة جزئيًا':'Known selected old value'}</dt><dd>{fiscalArchive.known_old_value==null?'—':formatFinancialCurrency(fiscalArchive.known_old_value,currency,lang)}</dd>
+              <dt>{isAr?'كمية جديدة مثبتة جزئيًا':'Known selected new quantity'}</dt><dd>{fiscalArchive.known_new_quantity??'—'}</dd><dt>{isAr?'قيمة جديدة مثبتة جزئيًا':'Known selected new value'}</dt><dd>{fiscalArchive.known_new_value==null?'—':formatFinancialCurrency(fiscalArchive.known_new_value,currency,lang)}</dd></dl>
+          </>}
+        </DesignPanel>
       ) : fiscalReview ? (
         <DesignPanel testId="fiscal-obligation-review">
           <p className="font-semibold">{isAr?'مديونيات الفترة من المصادر المرتبطة بالإغلاق فقط':'Period obligations from bound closing sources only'}</p>

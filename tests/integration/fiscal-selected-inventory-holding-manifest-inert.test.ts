@@ -58,6 +58,7 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   org=(await observer.query<{organization_id:string}>('SELECT organization_id FROM public.branches WHERE id=$1',[ids.branchA])).rows[0].organization_id;
   otherOrg=(await observer.query<{organization_id:string}>('SELECT organization_id FROM public.branches WHERE id=$1',[ids.branchB])).rows[0].organization_id;
   await observer.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','branch_manager','super_admin')",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','inventory.view','raw_materials.view','warehouses.view','inventory.ledger.view','reports.costing','purchases.view'])]);
+  await observer.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role='owner'",[JSON.stringify(['customers.view','suppliers.view','accounting.treasury.transfer','pos.view','pos.kds_view','shifts.view','waste.view','approvals.review','purchases.requests','purchases.rfq','purchases.receiving'])]);
   await observer.query("UPDATE public.roles SET permissions=COALESCE(permissions,'[]'::jsonb)||'[\"sales.refund.create\"]'::jsonb WHERE role='cashier' AND NOT COALESCE(permissions,'[]'::jsonb) ? 'sales.refund.create'");
   // Retire the synthetic RLS probe order before actual setup; not an operational order.
   await observer.query("UPDATE public.orders SET status='cancelled' WHERE branch_id=$1 AND status IN ('open','held')",[ids.branchA]);
@@ -226,5 +227,22 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   expect((await observer.query('SELECT count(*)::int n FROM private.fiscal_prospective_opening_evidence WHERE capture_id=$1',[cap])).rows[0].n).toBe(0);
   expect((await observer.query('SELECT sealed_through FROM private.fiscal_period_registry WHERE branch_id=$1',[ids.branchA])).rows[0].sealed_through).toBeNull();
   expect((await observer.query('SELECT private.fiscal_prospective_ready($1) ready',[org])).rows[0].ready).toBe(false);
+  await a.query('BEGIN');
+  const coverage=await actor(a,ids.users.owner,'SELECT private.fiscal_materialize_whole_scope_coverage($1,$2,$3,$4,$5,NULL) r',[org,day,randomUUID(),cap,{[ids.branchA]:4}]) as Result&{coverage_id?:string;coverage_digest?:string};
+  expect(coverage,JSON.stringify(coverage)).toMatchObject({success:true,coverage_id:expect.any(String),coverage_digest:expect.any(String)});
+  const terminal=(await a.query<{report_snapshot:{window_start:string;window_end:string}}>('SELECT report_snapshot FROM public.daily_closes WHERE id=$1',[close.daily_close_id])).rows[0].report_snapshot;
+  await a.query(`INSERT INTO private.fiscal_prospective_receipt(organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings,coverage_id,coverage_digest)
+   VALUES($1,$2,$3,$4,$5,$6,$7,'{}','{}',$8,$9)`,[org,cap,randomUUID(),ids.users.owner,day,{[ids.branchA]:4},
+   {[ids.branchA]:{daily_close_id:close.daily_close_id,digest:originals[0].closed,window_start:terminal.window_start,window_end:terminal.window_end,confirmed_new_start:next}},coverage.coverage_id,coverage.coverage_digest]);
+  const inv=(date:string,type:string,item:string)=>actor(a,ids.users.owner,"SELECT public.get_fiscal_recorded_financial_archive($1,$2,$2,'inventory',NULL,$3,$4,$5) r",[ids.branchA,date,type,item,ids.whA]);
+  expect(await inv(day,'product',stockProduct)).toMatchObject({success:true,mode:'inventory',period_side:'old',complete:false,physical_count_verified:false,
+   candidate_lots:1,known_selected_lots:1,known_old_quantity:3,known_old_value:21,full_quantity:null,full_value:null});
+  expect(await inv(day,'raw_material',rawStock)).toMatchObject({success:true,period_side:'old',known_selected_lots:1,known_old_quantity:2,known_old_value:20,physical_count_verified:false});
+  expect(await inv(next,'product',stockProduct)).toMatchObject({success:true,period_side:'new',known_old_quantity:3,known_new_quantity:null,full_quantity:null});
+  await a.query('SAVEPOINT inventory_refusal');
+  try{await expect(actor(a,ids.users.owner,"SELECT public.get_inventory_item_statement($1,'product',$2,$3,$4,$4) r",[ids.branchA,stockProduct,ids.whA,day])).rejects.toThrow('FISCAL_PERIOD_FINANCIAL_ARCHIVE_REQUIRED');}
+  finally{await a.query('ROLLBACK TO SAVEPOINT inventory_refusal');await a.query('RELEASE SAVEPOINT inventory_refusal');}
+  await a.query('ROLLBACK');expect(await receipts()).toBe(0);expect(await state()).toEqual(originals);
+
  },55000);
 });

@@ -13,6 +13,8 @@ CREATE TABLE private.fiscal_whole_scope_coverage (
  coverage_digest text NOT NULL CHECK(coverage_digest ~ '^[0-9a-f]{32}$'),
  coordinate_manifest jsonb NOT NULL CHECK(jsonb_typeof(coordinate_manifest)='array'),
  party_source_manifest jsonb NOT NULL CHECK(jsonb_typeof(party_source_manifest)='array'),
+ inventory_source_manifest jsonb NOT NULL CHECK(jsonb_typeof(inventory_source_manifest)='array'),
+ recorded_gl_archive jsonb NOT NULL CHECK(jsonb_typeof(recorded_gl_archive)='object'),
  summary jsonb NOT NULL CHECK(jsonb_typeof(summary)='object'),
  created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
  UNIQUE(organization_id,request_id)
@@ -22,9 +24,62 @@ REVOKE ALL ON private.fiscal_whole_scope_coverage FROM PUBLIC,anon,authenticated
 CREATE TRIGGER fiscal_whole_scope_coverage_immutable BEFORE UPDATE OR DELETE ON private.fiscal_whole_scope_coverage
  FOR EACH ROW EXECUTE FUNCTION private.fiscal_stage_immutable();
 
+-- Capture recorded journal amounts and exact source identity only after a
+-- real final pin and observed next workday, in the same existing scope lock.
+-- This is not certification of historical completeness, or GL opening balance.
+CREATE FUNCTION private.fiscal_observe_recorded_gl_archive(p_org uuid,p_capture uuid,p_scope uuid[])
+RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $
+DECLARE cap private.fiscal_prospective_capture%ROWTYPE; pin private.fiscal_prospective_old_daily_close_pin%ROWTYPE;
+ c public.daily_closes%ROWTYPE; b uuid; cutoff timestamptz; result jsonb:='{}'; rows jsonb; n bigint; conflicts bigint; budget bigint:=20000;
+BEGIN
+ SELECT * INTO cap FROM private.fiscal_prospective_capture WHERE id=p_capture AND organization_id=p_org AND owner_id=auth.uid();
+ IF NOT FOUND THEN RETURN '{}'::jsonb; END IF;
+ FOREACH b IN ARRAY p_scope LOOP
+  SELECT * INTO pin FROM private.fiscal_prospective_old_daily_close_pin WHERE capture_id=p_capture AND branch_id=b AND business_date=cap.through_date;
+  IF NOT FOUND OR NOT COALESCE(pg_input_is_valid(cap.boundaries->b::text->>'cutoff_at','timestamp with time zone'),false) THEN
+   result:=result||jsonb_build_object(b::text,jsonb_build_object('available',false,'blocker','FISCAL_GL_FINAL_PIN_REQUIRED'));CONTINUE; END IF;
+  cutoff:=(cap.boundaries->b::text->>'cutoff_at')::timestamptz;
+  SELECT * INTO c FROM public.daily_closes WHERE id=pin.daily_close_id AND branch_id=b AND business_date=cap.through_date AND status='closed';
+  IF NOT FOUND OR pin.source_digest IS DISTINCT FROM md5(to_jsonb(c)::text) OR pin.report_snapshot IS DISTINCT FROM c.report_snapshot
+   OR c.report_snapshot->>'window_end' IS NULL OR (c.report_snapshot->>'window_end')::timestamptz IS DISTINCT FROM cutoff
+   OR statement_timestamp()<cutoff
+   OR NOT EXISTS(SELECT 1 FROM private.fiscal_manual_day_close_source src WHERE src.daily_close_id=c.id AND src.branch_id=b
+      AND src.effective_date=cap.through_date AND src.snapshot_digest=md5(c.report_snapshot::text) AND src.window_end=cutoff)
+   OR NOT EXISTS(SELECT 1 FROM public.business_day_state WHERE branch_id=b AND business_date=cap.through_date+1 AND started_at=cutoff)
+   OR EXISTS(SELECT 1 FROM public.shifts WHERE branch_id=b AND status='open')
+   OR EXISTS(SELECT 1 FROM public.orders WHERE branch_id=b AND status IN('open','held'))
+  THEN result:=result||jsonb_build_object(b::text,jsonb_build_object('available',false,'blocker','FISCAL_GL_FINAL_PIN_CONFLICT'));CONTINUE; END IF;
+  SELECT count(*) INTO conflicts FROM public.journal_entries j WHERE j.branch_id=b AND
+   ((j.entry_date<=cap.through_date AND j.created_at>=cutoff) OR (j.entry_date>cap.through_date AND j.created_at<cutoff)
+    OR j.entry_date IS NULL OR j.created_at IS NULL);
+  IF EXISTS(SELECT 1 FROM public.journal_entries j WHERE j.branch_id=b AND j.entry_date<=cap.through_date AND j.created_at<cutoff
+   AND (NOT EXISTS(SELECT 1 FROM public.journal_entry_lines l WHERE l.journal_entry_id=j.id)
+    OR (SELECT sum(l.debit) FROM public.journal_entry_lines l WHERE l.journal_entry_id=j.id) IS DISTINCT FROM
+       (SELECT sum(l.credit) FROM public.journal_entry_lines l WHERE l.journal_entry_id=j.id)
+    OR EXISTS(SELECT 1 FROM public.journal_entry_lines l LEFT JOIN public.chart_of_accounts a ON a.id=l.account_id AND a.branch_id=b
+      WHERE l.journal_entry_id=j.id AND (a.id IS NULL OR l.debit IS NULL OR l.credit IS NULL OR l.debit<0 OR l.credit<0))))
+  THEN result:=result||jsonb_build_object(b::text,jsonb_build_object('available',false,'blocker','FISCAL_GL_SOURCE_CONTRADICTION'));CONTINUE; END IF;
+  WITH bounded AS (
+   SELECT j.id journal_id,j.entry_number,j.entry_date,j.created_at,md5(to_jsonb(j)::text) journal_digest,
+    l.id line_id,md5(to_jsonb(l)::text) line_digest,l.debit,l.credit,a.id account_id,a.code account_code,a.name account_name,md5(to_jsonb(a)::text) account_digest
+   FROM public.journal_entries j JOIN public.journal_entry_lines l ON l.journal_entry_id=j.id
+   JOIN public.chart_of_accounts a ON a.id=l.account_id AND a.branch_id=b
+   WHERE j.branch_id=b AND j.entry_date<=cap.through_date AND j.created_at<cutoff
+   LIMIT (budget+1)
+  ) SELECT count(*),CASE WHEN count(*)<=budget THEN COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.entry_date,x.entry_number,x.line_id),'[]') END
+   INTO n,rows FROM bounded x;
+  IF n>budget THEN result:=result||jsonb_build_object(b::text,jsonb_build_object('available',false,'blocker','FISCAL_GL_ARCHIVE_LIMIT'));CONTINUE; END IF;
+  budget:=budget-n;
+  result:=result||jsonb_build_object(b::text,jsonb_build_object('available',true,'historically_certified',false,'posting_dates_only',true,
+   'cutoff_pin_id',pin.daily_close_id,'cutoff_pin_digest',pin.source_digest,'date_conflicts',conflicts,'rows',rows));
+ END LOOP;
+ RETURN result;
+END; $;
+REVOKE ALL ON FUNCTION private.fiscal_observe_recorded_gl_archive(uuid,uuid,uuid[]) FROM PUBLIC,anon,authenticated,service_role;
+
 CREATE FUNCTION private.fiscal_materialize_whole_scope_coverage(p_org uuid,p_through date,p_request uuid,p_capture uuid,p_revisions jsonb,p_expected_observation text)
 RETURNS jsonb LANGUAGE plpgsql SET search_path=pg_catalog AS $$
-DECLARE v_scope uuid[]; revisions jsonb; observation jsonb; sources jsonb; coords jsonb; party_coords jsonb;
+DECLARE v_scope uuid[]; revisions jsonb; observation jsonb; sources jsonb; coords jsonb; party_coords jsonb; inventory_coords jsonb; gl_archive jsonb;
  n bigint; summary jsonb; digest text; current_obs text; prior private.fiscal_whole_scope_coverage%ROWTYPE; snapshot_id uuid;
 BEGIN
  IF NOT private.fiscal_stage_owner(p_org) THEN RETURN jsonb_build_object('success',false,'error','FISCAL_OWNER_REQUIRED'); END IF;
@@ -85,6 +140,10 @@ BEGIN
  SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',x->>'kind','id',x->>'id','branch_id',x->>'branch_id',
  'digest',x->>'digest','blocker',x->>'blocker') ORDER BY x->>'kind',x->>'branch_id',x->>'id'),'[]')
  INTO party_coords FROM jsonb_array_elements(sources->'party'->'sources') x;
+ SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',x->>'kind','id',x->>'id','branch_id',x->>'branch_id','item_id',x->>'item_id','warehouse_id',x->>'warehouse_id',
+ 'digest',x->>'digest','blocker',x->>'blocker') ORDER BY x->>'kind',x->>'branch_id',x->>'id'),'[]')
+ INTO inventory_coords FROM jsonb_array_elements(sources->'inventory'->'sources') x;
+ gl_archive:=private.fiscal_observe_recorded_gl_archive(p_org,p_capture,v_scope);
  -- Do not assume catalogue entries with no observed activity have zero holdings;
  -- count uncovered candidate records, not outstanding debt/stock quantities.
  SELECT jsonb_build_object(
@@ -106,7 +165,7 @@ BEGIN
   AND NOT EXISTS(SELECT 1 FROM private.fiscal_selected_inventory_holding_manifest m WHERE m.capture_id=p_capture AND m.branch_id::text=x->>'branch_id' AND m.lot_id::text=x->>'id' AND m.kind=CASE x->>'kind' WHEN 'product_lot' THEN 'product' WHEN 'raw_lot' THEN 'raw' ELSE 'unit' END)),
  'physical_cash_verified',false,'bank_settlement_verified',false,'card_merchant_verified',false,'physical_stock_verified',false,'whole_holdings_assessed',false,'archive_complete',false,'committed_fence_complete',false
  ) INTO summary;
- digest:=md5(jsonb_build_object('scope',v_scope,'revisions',revisions,'through',p_through,'capture_id',p_capture,'observation_digest',current_obs,'coordinates',coords,'party_source_manifest',party_coords,'summary',summary)::text);
+ digest:=md5(jsonb_build_object('scope',v_scope,'revisions',revisions,'through',p_through,'capture_id',p_capture,'observation_digest',current_obs,'coordinates',coords,'party_source_manifest',party_coords,'inventory_source_manifest',inventory_coords,'recorded_gl_archive',gl_archive,'summary',summary)::text);
  SELECT * INTO prior FROM private.fiscal_whole_scope_coverage WHERE organization_id=p_org AND request_id=p_request;
  IF FOUND THEN
   IF prior.owner_id=auth.uid() AND prior.coverage_digest=digest AND prior.capture_id IS NOT DISTINCT FROM p_capture AND prior.through_date=p_through THEN
@@ -114,8 +173,8 @@ BEGIN
   END IF;
   RETURN jsonb_build_object('success',false,'error','FISCAL_COVERAGE_REQUEST_CONFLICT');
  END IF;
- INSERT INTO private.fiscal_whole_scope_coverage(organization_id,owner_id,through_date,request_id,capture_id,revisions,observation_digest,coverage_digest,coordinate_manifest,party_source_manifest,summary)
- VALUES(p_org,auth.uid(),p_through,p_request,p_capture,revisions,current_obs,digest,coords,party_coords,summary) RETURNING id INTO snapshot_id;
+ INSERT INTO private.fiscal_whole_scope_coverage(organization_id,owner_id,through_date,request_id,capture_id,revisions,observation_digest,coverage_digest,coordinate_manifest,party_source_manifest,inventory_source_manifest,recorded_gl_archive,summary)
+ VALUES(p_org,auth.uid(),p_through,p_request,p_capture,revisions,current_obs,digest,coords,party_coords,inventory_coords,gl_archive,summary) RETURNING id INTO snapshot_id;
  RETURN jsonb_build_object('success',true,'ready',false,'coverage_id',snapshot_id,'coverage_digest',digest,'summary',summary,'replay',false);
 END; $$;
 REVOKE ALL ON FUNCTION private.fiscal_materialize_whole_scope_coverage(uuid,date,uuid,uuid,jsonb,text) FROM PUBLIC,anon,authenticated,service_role;

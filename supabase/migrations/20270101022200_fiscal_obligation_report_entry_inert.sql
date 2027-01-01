@@ -56,7 +56,7 @@ BEGIN
  IF r.coverage_id IS NOT NULL THEN
   SELECT * INTO cov FROM private.fiscal_whole_scope_coverage WHERE id=r.coverage_id AND coverage_digest=r.coverage_digest
    AND capture_id=r.capture_id AND organization_id=r.organization_id AND owner_id=r.owner_id AND through_date=r.through_date
-   AND created_at<=r.confirmed_at;
+   AND revisions=r.final_revisions AND created_at<=r.confirmed_at;
   IF cov.id IS NULL THEN RETURN jsonb_build_object('success',false,'error','FISCAL_OBLIGATION_COVERAGE_CHANGED'); END IF;
  END IF;
  sides:=CASE p_side WHEN 'both' THEN ARRAY['ar','ap'] ELSE ARRAY[p_side] END;

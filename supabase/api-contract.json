@@ -647,6 +647,19 @@
       ]
     },
     {
+      "name": "get_fiscal_recorded_financial_archive",
+      "params": [
+        "account_id",
+        "branch_id",
+        "from",
+        "item_id",
+        "item_type",
+        "mode",
+        "to",
+        "warehouse_id"
+      ]
+    },
+    {
       "name": "get_general_ledger",
       "params": [
         "account_id",
