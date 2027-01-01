@@ -22,7 +22,7 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
  }
  async function close(day:string,branch:string,ws:Date,we:Date,cash:number,card:number){
   return (await db.query<{id:string}>(`INSERT INTO public.daily_closes(branch_id,business_date,status,created_at,closed_at,report_snapshot)
-   VALUES($1,$2,'closed',$3,$3,jsonb_build_object('business_day_mode','fixed_time','window_start',$4::timestamptz,'window_end',$3::timestamptz,'cash_after_outflows',$5::numeric,'cash_sales',$5::numeric+3,'cash_expenses',2,'cash_purchases',1,'payment_methods',jsonb_build_array(jsonb_build_object('method','card','sales_total',$6::numeric)))) RETURNING id`,
+   VALUES($1,$2,'closed',$3,$3,jsonb_build_object('success',true,'business_day_mode','fixed_time','window_start',$4::timestamptz,'window_end',$3::timestamptz,'cash_after_outflows',$5::numeric,'cash_sales',$5::numeric+3,'cash_expenses',2,'cash_purchases',1,'payment_methods',jsonb_build_array(jsonb_build_object('method','card','sales_total',$6::numeric)))) RETURNING id`,
    [branch,day,we,ws,cash,card])).rows[0].id;
  }
  async function original(){
@@ -84,6 +84,24 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
   expect(await period(earlierMissing,earlierMissing)).toMatchObject({success:false,error:'FISCAL_OLD_DAILY_CLOSE_UNPINNED',recorded_report:null,business_date:earlierMissing});
   expect(await period(through,first)).toMatchObject({success:false,error:'FISCAL_PERIOD_CROSS_CUTOFF',through_date:through,next_start:first});
   expect(await period(today,today)).toMatchObject({success:false,error:'FISCAL_NEW_PERIOD_OPENING_PREFIX_REQUIRED',next_start:first});
+  // Actual authorized public treasury and daily entry paths reject mixed
+  // legacy reads and route exact old saved snapshots without state mutation.
+  const legacy=await as<Record<string,unknown>>(ids.users.owner,'SELECT public.get_branch_treasury_final_closes($1,365) r',[ids.branchA]);
+  expect(legacy).toMatchObject({success:false,error:'FISCAL_PERIOD_EXPLICIT_RANGE_REQUIRED',through_date:through,next_start:first});
+  const reader=(from:string,to:string,actor=ids.users.owner,branch=ids.branchA)=>as<Record<string,unknown>>(actor,'SELECT public.get_fiscal_period_treasury_report($1,$2,$3) r',[branch,from,to]);
+  expect(await reader(earlier,through)).toMatchObject({success:true,period_side:'old',reporting_ending:null,rows:[
+   {kind:'close',daily_close_id:earlierClose,business_date:earlier,cash:0,card:0,bank:null},
+   {kind:'close',daily_close_id:oldClose,business_date:through,cash:10000,card:20000,bank:null}]});
+  expect(await reader(through,first)).toMatchObject({success:false,error:'FISCAL_PERIOD_CROSS_CUTOFF'});
+  expect(await reader(earlierMissing,earlierMissing)).toMatchObject({success:false,error:'FISCAL_OLD_DAILY_CLOSE_UNPINNED'});
+  expect(await reader(earlier,through,ids.users.super_admin)).toEqual({success:false,error:'FISCAL_TREASURY_ACCESS_REQUIRED'});
+  expect(await reader(earlier,through,ids.users.owner,ids.branchB)).toEqual({success:false,error:'FISCAL_TREASURY_ACCESS_REQUIRED'});
+  const beforeDay=(await db.query('SELECT to_jsonb(s) r FROM public.business_day_state s WHERE branch_id=$1',[ids.branchA])).rows;
+  expect(await as<Record<string,unknown>>(ids.users.owner,'SELECT public.get_day_closing_report($1,$2) r',[ids.branchA,through])).toMatchObject({success:true,fiscal_period_side:'old',snapshot:true,cash_after_outflows:10000});
+  expect(await as<Record<string,unknown>>(ids.users.owner,'SELECT public.get_branch_treasury_final_close_report($1,$2) r',[ids.branchA,oldClose])).toMatchObject({success:true,fiscal_period_side:'old',snapshot:true,cash_after_outflows:10000});
+  expect(await as<Record<string,unknown>>(ids.users.owner,'SELECT public.get_day_closing_report($1,$2) r',[ids.branchA,earlierMissing])).toEqual({success:false,error:'FISCAL_OLD_DAILY_CLOSE_UNPINNED'});
+  expect((await db.query('SELECT to_jsonb(s) r FROM public.business_day_state s WHERE branch_id=$1',[ids.branchA])).rows).toEqual(beforeDay);
+  expect(await reader(first,first)).toMatchObject({success:true,period_side:'new',reporting_ending:{cash:125,card:4,bank:60},rows:[{kind:'close',cash:25,card:4,bank:0}]});
   const newFirst=await period(first,first);
   expect(newFirst).toEqual({...await projection(),period_side:'new',source_kind:'receipt_opening_and_current_period_posted_sources',operational_listing:false});
   expect(newFirst).toMatchObject({success:true,receipt_id:receipt,period_side:'new',
@@ -102,6 +120,7 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
   try{
    await db.query("UPDATE public.daily_closes SET report_snapshot=report_snapshot||jsonb_build_object('cash_after_outflows',999) WHERE id=$1",[oldClose]);
    expect(await period(through,through)).toMatchObject({success:false,error:'FISCAL_ORIGINAL_BOUNDARY_CHANGED'});
+   expect(await as<Record<string,unknown>>(ids.users.owner,'SELECT public.get_day_closing_report($1,$2) r',[ids.branchA,through])).toEqual({success:false,error:'FISCAL_ORIGINAL_BOUNDARY_CHANGED'});
    expect(await period(first,first)).toMatchObject({success:false,error:'FISCAL_ORIGINAL_BOUNDARY_CHANGED'});
   }finally{await db.query('ROLLBACK TO SAVEPOINT terminal_changed');await db.query('RELEASE SAVEPOINT terminal_changed');}
   await db.query('SAVEPOINT immutable_pin');
@@ -109,6 +128,19 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
   finally{await db.query('ROLLBACK TO SAVEPOINT immutable_pin');await db.query('RELEASE SAVEPOINT immutable_pin');}
   expect(await period(earlier,through)).toEqual(frozen);expect(await original()).toBe(digest);
   expect((await db.query("SELECT has_function_privilege('authenticated','private.fiscal_prospective_period_treasury_read(uuid,uuid,uuid,date,date)','EXECUTE') a,has_function_privilege('service_role','private.fiscal_prospective_period_treasury_read(uuid,uuid,uuid,date,date)','EXECUTE') s")).rows[0]).toEqual({a:false,s:false});
+  // Do not silently fall through to legacy treasury/day writers after a
+  // receipt when their actual fiscal stage remains inactive.
+  const movementBefore=(await db.query('SELECT count(*)::int n FROM public.treasury_transactions WHERE branch_id=$1',[ids.branchA])).rows[0].n;
+  for(const [query,args] of [
+   ['SELECT public.process_treasury_deposit($1,$2,5,NULL) r',[ids.branchA,cashAccount]],
+   ['SELECT public.day_close($1,$2) r',[ids.branchA,through]]
+  ] as const){
+   await db.query('SAVEPOINT writer_after_receipt');
+   try{await expect(as(ids.users.super_admin,query,[...args])).rejects.toThrow(/FISCAL_UNBOUND_WRITER_AFTER_RECEIPT/);}
+   finally{await db.query('ROLLBACK TO SAVEPOINT writer_after_receipt');await db.query('RELEASE SAVEPOINT writer_after_receipt');}
+  }
+  expect((await db.query('SELECT count(*)::int n FROM public.treasury_transactions WHERE branch_id=$1',[ids.branchA])).rows[0].n).toBe(movementBefore);
+  expect(await original()).toBe(digest);
   expect((await db.query('SELECT private.fiscal_prospective_ready($1) r',[org])).rows[0].r).toBe(false);
  });
 });
