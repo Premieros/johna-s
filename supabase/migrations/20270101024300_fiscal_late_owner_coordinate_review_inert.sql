@@ -225,7 +225,7 @@ BEGIN
  'party_records',(SELECT COALESCE(sum((x->>'source_count')::bigint),0) FROM jsonb_array_elements(coords)x WHERE x->>'branch_id'=b::text AND x->>'group'='parties'),
  'stock_records',(SELECT COALESCE(sum((x->>'source_count')::bigint),0) FROM jsonb_array_elements(coords)x WHERE x->>'branch_id'=b::text AND x->>'group'='stock'),
  'open_work_records',(SELECT COALESCE(sum((x->>'source_count')::bigint),0) FROM jsonb_array_elements(coords)x WHERE x->>'branch_id'=b::text AND x->>'group'='open_work'),
- 'scope_conflicts',(SELECT COALESCE(sum((x->>'source_count')::bigint),0) FROM jsonb_array_elements(coords)x WHERE x->>'branch_id'=b::text AND x->>'blocker' LIKE '%CONTRADICTION'))
+ 'scope_conflicts',(SELECT COALESCE(sum((x->>'source_count')::bigint),0) FROM jsonb_array_elements(coords)x WHERE x->>'branch_id'=b::text AND x->>'blocker' LIKE '%CONTRADICTION')))
  INTO summary FROM unnest(p_scope)b;
  digest:=md5(jsonb_build_object('archive',a.id,'archive_digest',a.source_digest,'scope',p_scope,'revisions',revisions,'current_manifest',coords,'summary',summary)::text);
  RETURN jsonb_build_object('success',true,'manifest',coords,'manifest_digest',digest,'registry_revisions',revisions,'summary',summary);
