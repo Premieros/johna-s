@@ -1066,7 +1066,7 @@ describe.skipIf(!enabled)('committed branch-local configured cutoff and day clos
    await observer.query("INSERT INTO public.branch_settings(branch_id,business_day_mode,business_day_start,business_day_end) VALUES($1,'fixed_time','00:00','23:59:59') ON CONFLICT(branch_id) DO UPDATE SET business_day_mode=EXCLUDED.business_day_mode,business_day_start=EXCLUDED.business_day_start,business_day_end=EXCLUDED.business_day_end",[branch]);
    const dates=(await observer.query<{day:string;prior:string}>(`WITH candidates AS (
     SELECT gs::date d FROM generate_series((now() AT TIME ZONE 'Africa/Cairo')::date-3,(now() AT TIME ZONE 'Africa/Cairo')::date,interval '1 day') gs)
-    SELECT d::text day,(d-1)::text prior FROM candidates WHERE private.business_day_fixed_cutoff($1,d)<=now()
+    SELECT d::text AS "day",(d-1)::text AS "prior" FROM candidates WHERE private.business_day_fixed_cutoff($1,d)<=now()
     AND private.business_day_fixed_cutoff($1,d+1)>now() ORDER BY d DESC LIMIT 1`,[branch])).rows[0];
    await observer.query("INSERT INTO public.shifts(branch_id,cashier_id,opening_amount,status,opened_at,closed_at) VALUES($1,$2,0,'closed',($3::date+time '08:00') AT TIME ZONE 'Africa/Cairo',private.business_day_fixed_cutoff($1,$3)-interval '1 minute')",[branch,ids.users.super_admin,dates.prior]);
    expect(await close(observer,branch,dates.prior)).toMatchObject({success:true});

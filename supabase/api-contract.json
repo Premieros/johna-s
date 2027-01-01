@@ -67,6 +67,15 @@
       ]
     },
     {
+      "name": "advance_fiscal_owner_source_plan",
+      "params": [
+        "branch_id",
+        "limit",
+        "request_id",
+        "through_date"
+      ]
+    },
+    {
       "name": "apply_stock_count",
       "params": [
         "stock_count_id"

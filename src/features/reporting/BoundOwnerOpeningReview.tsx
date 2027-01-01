@@ -4,6 +4,7 @@ import {useBranches} from '@/hooks/useBranches';
 import {proposedMinor} from './ProspectiveOpeningDraft';
 
 type Plan=NonNullable<Awaited<ReturnType<typeof accounting.previewFiscalOwnerOpening>>['data']>;
+type SourceProgress=NonNullable<Awaited<ReturnType<typeof accounting.advanceFiscalOwnerSourcePlan>>['data']>;
 type Choice={mode:'carry_known'|'owner_adjusted'|'default_zero_unverified'|'owner_cash_count_candidate'|'owner_external_statement_candidate';reason:string;amount?:number;opening_date?:string};
 const categories=[
  ['cash','نقدي','Cash'],['bank','بنك','Bank'],['card','فيزا','Card'],
@@ -15,11 +16,43 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
  const [plan,setPlan]=useState<Plan|null>(null),[error,setError]=useState(false),[busy,setBusy]=useState(false);
  const [choices,setChoices]=useState<Record<string,Record<string,{mode:string;reason:string;amount:string}>>>({});
  const [validated,setValidated]=useState(false);
+ const [sourceProgress,setSourceProgress]=useState<SourceProgress|null>(null),[sourceMessage,setSourceMessage]=useState('');
+ const sourceRequest=useRef<string|null>(null);
  const generation=useRef(0);
  const controller=useRef<AbortController|null>(null);
+ useEffect(()=>{sourceRequest.current=null;setSourceProgress(null);setSourceMessage('');},[branch,day]);
  useEffect(()=>()=>{generation.current++;controller.current?.abort();onBoundDay(null);},[onBoundDay]);
  const label=(a:string,b:string)=>ar?a:b;
  const nextOpeningDay=()=>{const d=new Date(day+'T00:00:00Z');if(!Number.isFinite(d.getTime()))return null;d.setUTCDate(d.getUTCDate()+1);return d.toISOString().slice(0,10);};
+ async function prepareSources(){
+  if(busy)return;
+  const token=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;
+  const requestId=sourceRequest.current??crypto.randomUUID();sourceRequest.current=requestId;
+  setBusy(true);setError(false);setValidated(false);setSourceMessage('');
+  try{
+   for(let batch=0;batch<10;batch++){
+    const result=await accounting.advanceFiscalOwnerSourcePlan({p_branch_id:branch,p_through_date:day,p_request_id:requestId,p_limit:20},abort.signal);
+    if(token!==generation.current)return;
+    const p=result.data;
+    if(result.error||p?.success!==true){
+     const code=p?.error||result.error?.message||'FISCAL_SOURCE_PLAN_UNAVAILABLE';
+     if(code.includes('FISCAL_OPENING_CAPTURE_UNAVAILABLE'))setSourceMessage(label('لا توجد لقطة مصدر معتمدة قبل نهاية الفترة. لم تُنشأ بيانات بديلة أو أرصدة صفرية.','No source capture is available from before the period cutoff. No substitute records or zero balances were created.'));
+     else setSourceMessage(label('تعذر استكمال المصادر أو تغيرت البيانات. أعد الفحص؛ لم يُفتح أي رصيد.','Source preparation could not complete or became stale. Review again; no opening was applied.'));
+     sourceRequest.current=null;return;
+    }
+    const total=p.candidate_count,processed=p.processed,verified=p.verified_selected_sources,unresolved=p.unresolved_sources;
+    if(p.ready!==false||p.whole_holdings_assessed!==false||p.opening_applied!==false||p.receipt_created!==false
+      ||typeof total!=='number'||typeof processed!=='number'||typeof verified!=='number'||typeof unresolved!=='number'
+      ||![total,processed,verified,unresolved].every(n=>Number.isInteger(n)&&n>=0)||processed>total||verified+unresolved!==processed
+      ||(p.scan_complete===true&&(!p.coverage_available||processed!==total))){
+     setSourceMessage(label('استجابة المصادر غير مؤكدة.','Source response not verified.'));return;
+    }
+    setSourceProgress(p);
+    if(p.scan_complete===true){setPlan(null);setChoices({});onBoundDay(null);return;}
+   }
+  }catch{if(token===generation.current)setSourceMessage(label('تعذر استكمال المصادر.','Source preparation could not complete.'));}
+  finally{if(token===generation.current)setBusy(false);}
+ }
  async function request(check:boolean){
   if(busy)return;
   const packet:Record<string,Record<string,Choice>>={};
@@ -72,6 +105,9 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
   <h3 className="font-bold">{label('مراجعة افتتاح المؤسسة من المصدر','Review organization opening from source')}</h3>
   <p>{label('مراجعة الأرصدة المرتبطة بالمصدر فقط. لا يمكن حفظ أو اعتماد أي إغلاق هنا.','Source-bound review only. No close or opening can be saved or approved here.')}</p>
   <p className="text-sm">{label('يمكن للمالك اقتراح النقدي المجرد عند بداية الفترة أو مبلغ كشف البنك وتسوية الفيزا. الاقتراح لا يغيّر قفلة أو مديونية مثبتة.','The owner may propose counted opening cash or a bank/card statement amount. The proposal never changes a recorded closing or obligation.')}</p>
+  <button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={()=>void prepareSources()}>{sourceProgress&&!sourceProgress.scan_complete?label('استكمال تجهيز المصادر','Continue source preparation'):label('تجهيز المصادر المتاحة','Prepare available sources')}</button>
+  {sourceProgress&&<p role="status" data-testid="fiscal-source-plan-progress">{label('المصادر المفحوصة','Sources checked')}: {sourceProgress.processed} / {sourceProgress.candidate_count} · {label('أدلة محددة مثبتة','Selected proofs verified')}: {sourceProgress.verified_selected_sources} · {label('غير محسومة','Unresolved')}: {sourceProgress.unresolved_sources}. {sourceProgress.scan_complete?label('انتهى فحص المصادر؛ لم تُثبت كل الأرصدة.','Source scan complete; not all holdings verified.'):label('يمكن استكمال الفحص.','Preparation can continue.')}</p>}
+  {sourceMessage&&<p role="alert">{sourceMessage}</p>}
   <button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={()=>void request(false)}>{label('فحص خطة الافتتاح','Review opening plan')}</button>
   {busy&&<span role="status">{label('جارٍ الفحص','Checking…')}</span>}
   {error&&<p role="alert">{label('المصدر أو النطاق أو الاختيار غير مؤكد. أعد الفحص؛ لم يُعتمد أي رصيد.','Source, scope or choice not verified. Review again; no balance approved.')}</p>}

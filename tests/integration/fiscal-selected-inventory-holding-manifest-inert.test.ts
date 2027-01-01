@@ -247,6 +247,36 @@ describe.skipIf(!enabled).each(['legacy','approved'] as const)('private selected
   expect((await observer.query('SELECT count(*)::int n FROM private.fiscal_prospective_opening_evidence WHERE capture_id=$1',[cap])).rows[0].n).toBe(0);
   expect((await observer.query('SELECT sealed_through FROM private.fiscal_period_registry WHERE branch_id=$1',[ids.branchA])).rows[0].sealed_through).toBeNull();
   expect((await observer.query('SELECT private.fiscal_prospective_ready($1) ready',[org])).rows[0].ready).toBe(false);
+  // The actual owner transport discovers every candidate itself and calls
+  // the canonical selected proof routines; no supplied source IDs or raw
+  // evidence are returned. Run the bounded materialization in rollback-only QA.
+  const planRequest=randomUUID();
+  await a.query('BEGIN');
+  try{
+   const denied=await operation(a,ids.users.super_admin,'SELECT public.advance_fiscal_owner_source_plan($1,$2,$3,3) r',[ids.branchA,day,planRequest]);
+   expect(denied).toMatchObject({success:false,error:'FISCAL_OWNER_REQUIRED'});
+  }finally{await a.query('ROLLBACK');}
+  await a.query('BEGIN');
+  try{
+   type ScanResult=Result&{scan_complete?:boolean;candidate_count?:number;processed?:number;verified_selected_sources?:number;unresolved_sources?:number;coverage_available?:boolean};
+   let result:ScanResult={success:false};
+   let previous=0;
+   for(let batch=0;batch<100;batch++){
+    result=await operation(a,ids.users.owner,'SELECT public.advance_fiscal_owner_source_plan($1,$2,$3,3) r',[ids.branchA,day,planRequest]) as ScanResult;
+    expect(result,JSON.stringify(result)).toMatchObject({success:true,ready:false,whole_holdings_assessed:false,opening_applied:false,receipt_created:false});
+    expect(result.processed).toBeGreaterThanOrEqual(previous);expect((result.processed??0)-previous).toBeLessThanOrEqual(3);
+    expect(result).not.toHaveProperty('sources');expect(result).not.toHaveProperty('source_packet');
+    previous=result.processed??0;if(result.scan_complete)break;
+   }
+   expect(result,JSON.stringify(result)).toMatchObject({success:true,scan_complete:true,coverage_available:true});
+   expect(result.processed).toBe(result.candidate_count);expect(result.verified_selected_sources).toBeGreaterThanOrEqual(4);
+   expect((result.verified_selected_sources??0)+(result.unresolved_sources??0)).toBe(result.processed);
+   const replay=await operation(a,ids.users.owner,'SELECT public.advance_fiscal_owner_source_plan($1,$2,$3,3) r',[ids.branchA,day,planRequest]);
+   expect(replay).toEqual(result);
+   const reviewed=await operation(a,ids.users.owner,'SELECT public.preview_fiscal_owner_opening($1,$2,NULL,$3) r',[ids.branchA,day,{}]);
+   expect(reviewed).toMatchObject({success:true,ready:false,coverage_available:true,opening_applied:false,receipt_created:false});
+  }finally{await a.query('ROLLBACK');}
+  expect(await state()).toEqual(originals);expect(await rev()).toBe(4);expect(await receipts()).toBe(0);
   await a.query('BEGIN');
   const coverage=await actor(a,ids.users.owner,'SELECT private.fiscal_materialize_whole_scope_coverage($1,$2,$3,$4,$5,NULL) r',[org,day,randomUUID(),cap,{[ids.branchA]:4}]) as Result&{coverage_id?:string;coverage_digest?:string};
   expect(coverage,JSON.stringify(coverage)).toMatchObject({success:true,coverage_id:expect.any(String),coverage_digest:expect.any(String)});

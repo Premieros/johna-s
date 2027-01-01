@@ -11,7 +11,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   user:{id:actor,aud:'authenticated',role:'authenticated',email:profile.email,user_metadata:{},app_metadata:{}}};
  const branchRow={id:branch,name:'QA owner branch',name_en:'QA owner branch',organization_id:org,is_active:true};
  const config={branch_id:branch,business_day_mode:'fixed_time',business_day_start:'08:00:00',business_day_end:'03:00:00',auto_close_shift_at_day_end:false,currency:'EGP'};
- const consulted:unknown[]=[],planReads:unknown[]=[],periodReads:unknown[]=[],mutations:string[]=[];
+ const consulted:unknown[]=[],planReads:unknown[]=[],periodReads:unknown[]=[],mutations:string[]=[],sourcePlanReads:Array<{p_request_id:string;p_branch_id:string;p_through_date:string;p_limit:number}>=[];
  const obligationReads:unknown[]=[],archiveReads:unknown[]=[],savedSalesReads:unknown[]=[];let receiptMode=false;const frozenEnrichment:string[]=[];
  await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
  await page.addInitScript(()=>{
@@ -36,6 +36,11 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   if(path.endsWith('/rpc/get_my_disabled_organization_modules'))return route.fulfill({json:[]});
   if(path.endsWith('/rpc/get_login_email'))return route.fulfill({json:{success:true,email:profile.email}});
   if(path.endsWith('/rpc/can_review_fiscal_period'))return route.fulfill({json:route.request().postDataJSON().p_branch_id===branch});
+  if(path.endsWith('/rpc/advance_fiscal_owner_source_plan')){
+   const payload=route.request().postDataJSON();sourcePlanReads.push(payload);
+   const done=sourcePlanReads.length>=2;
+   return route.fulfill({json:{success:true,ready:false,scan_complete:done,candidate_count:21,processed:done?21:20,verified_selected_sources:done?9:8,unresolved_sources:12,coverage_available:done,whole_holdings_assessed:false,opening_applied:false,receipt_created:false}});
+  }
   if(path.endsWith('/rpc/preview_fiscal_owner_opening')){
    const payload=route.request().postDataJSON();planReads.push(payload);
    return route.fulfill({json:{success:true,ready:false,through_date:'2026-12-31',source_digest:'qa-bound-digest',proposal_digest:'qa-checked-proposal',coverage_available:true,coverage_current_certified:false,coverage_observed_at:'2027-01-01T03:05:00Z',coverage_summary:{branch_count:1,coordinate_count:9,saved_missing_dates:0,saved_duplicate_dates:0,saved_invalid_dates:1,treasury_coordinates_without_selected_proof:2,party_documents_without_selected_proof:3,current_lots_without_selected_proof:4},owner_confirmation_available:false,opening_applied:false,receipt_created:false,proposals:{[branch]:{
@@ -110,6 +115,10 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  await expect(scope.getByRole('button',{name:/Confirm close \(unavailable\)|اعتماد الإغلاق \(غير متاح\)/})).toBeDisabled();
  const bound=scope.getByTestId('bound-owner-opening-review');
  await expect(bound).toHaveCount(1);
+ await bound.getByRole('button',{name:'Prepare available sources'}).click();
+ await expect(bound.getByTestId('fiscal-source-plan-progress')).toContainText('Source scan complete; not all holdings verified.');
+ expect(sourcePlanReads).toHaveLength(2);expect(sourcePlanReads[0].p_request_id).toBe(sourcePlanReads[1].p_request_id);
+ expect(sourcePlanReads[0]).toMatchObject({p_branch_id:branch,p_through_date:'2026-12-31',p_limit:20});
  await bound.getByRole('button',{name:'Review opening plan'}).click();
  await expect(bound).toContainText('Selected sources bound; complete holdings not verified.');
  await expect(scope.getByTestId('prospective-opening-draft')).toHaveCount(0);
