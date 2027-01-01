@@ -14,6 +14,10 @@ export function OwnerFinalReviewBinding({branch,planReference,planDigest,ar,disa
   try{
    const x=await accounting.getFiscalOwnerFinalReviewPreview({p_branch_id:branch,p_plan_id:planReference,p_plan_digest:planDigest},c.signal);
    if(n!==life.current)return;const p=x.data;
+   if(p?.error==='FISCAL_FINAL_REVIEW_PROGRAM_CHANGED'||p?.error==='FISCAL_FINAL_REVIEW_SOURCE_CHANGED'){
+    setPreview(null);setReviewed(false);req.current=null;setError(l('تغيّرت حركات النظام بعد المطابقة. أعد مطابقة الأرصدة المسجلة ثم راجع المصادر مرة أخرى.','System movements changed after matching. Match recorded balances again, then review the sources.'));return;
+   }
+
    if(x.error||!p?.success||p.plan_reference!==planReference||p.plan_digest!==planDigest||!p.preview_digest||!digest.test(p.preview_digest)||p.review_only!==true||p.historically_certified!==false||p.operational_balance_changed!==false||p.ready!==false||p.period_sealed!==false||p.receipt_created!==false||typeof p.program_bundle_available!=='boolean'||typeof p.card_proposal_available!=='boolean'||typeof p.card_proposal_complete!=='boolean'||typeof p.can_bind_review!=='boolean'||
     (p.can_bind_review&&(!p.program_bundle_available||!p.card_proposal_complete||!p.program_bundle_reference||!p.card_candidate_reference||!p.program_bundle_digest||!digest.test(p.program_bundle_digest)||!p.card_choices_digest||!digest.test(p.card_choices_digest)||!Array.isArray(p.card_choices)||!p.coverage_digest||!digest.test(p.coverage_digest)||typeof p.coverage_count!=='number'||!Number.isSafeInteger(p.coverage_count)||p.coverage_count<0||typeof p.coverage_unresolved_count!=='number'||!Number.isSafeInteger(p.coverage_unresolved_count)||p.coverage_unresolved_count<0||p.coverage_unresolved_count>p.coverage_count))){
     setPreview(null);setError(l('تعذر تجهيز المراجعة الأخيرة أو تغيرت المصادر.','Final review could not be prepared or sources changed.'));return;
@@ -27,6 +31,10 @@ export function OwnerFinalReviewBinding({branch,planReference,planDigest,ar,disa
   try{
    req.current??=crypto.randomUUID();const x=await accounting.bindFiscalOwnerFinalReview({p_branch_id:branch,p_plan_id:planReference,p_plan_digest:planDigest,p_preview_digest:preview.preview_digest,p_request_id:req.current,p_reviewed:true},c.signal);
    if(n!==life.current)return;const p=x.data;
+   if(p?.error==='FISCAL_FINAL_REVIEW_PROGRAM_CHANGED'||p?.error==='FISCAL_FINAL_REVIEW_SOURCE_CHANGED'){
+    setPreview(null);setReviewed(false);req.current=null;setError(l('تغيّرت حركات النظام بعد المطابقة. أعد مطابقة الأرصدة المسجلة ثم راجع المصادر مرة أخرى.','System movements changed after matching. Match recorded balances again, then review the sources.'));return;
+   }
+
    if(x.error||!p?.success||p.preview_digest!==preview.preview_digest||p.bound_card_candidate!==preview.card_candidate_reference||p.bound_program_bundle!==preview.program_bundle_reference||typeof p.binding_reference!=='string'||p.coverage_digest!==preview.coverage_digest||p.coverage_count!==preview.coverage_count||p.coverage_unresolved_count!==preview.coverage_unresolved_count||p.review_bound_only!==true||p.ready!==false||p.historically_certified!==false||p.operational_balance_changed!==false||p.period_sealed!==false||p.receipt_created!==false){
     setReviewed(false);setError(l('تغيرت المراجعة أو لم تكتمل الأدلة. أعد تحميلها.','The review changed or evidence is missing. Reload it.'));return;
    }

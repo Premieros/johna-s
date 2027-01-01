@@ -86,6 +86,19 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   expect(matrix.filter(x=>!x.covered).length).toBe(final.coverage_unresolved_count);
   expect(matrix).toEqual(expect.arrayContaining([expect.objectContaining({kind:'treasury',covered:true,status:'OWNER_EXTERNAL_DOCUMENT_BOUND'}),expect.objectContaining({kind:'open_work',covered:false,status:'OPEN_WORK_OR_OFFLINE_WRITER_FENCE_UNVERIFIED'})]));
   expect(await write(bind,[...finalArgs,final.preview_digest,bindReq,true])).toMatchObject({success:true,binding_reference:binding.binding_reference});
+  // A legitimate new operational posting after review invalidates the recorded program bundle.
+  // The owner must obtain a fresh source view; no booking is replayed or adjusted.
+  await db.query('SAVEPOINT changed_program');
+  const posting=await write('SELECT public.process_treasury_deposit($1,$2,$3,$4) r',[ids.branchA,cashId,12,'QA new operational movement']);
+  expect(posting,JSON.stringify(posting)).toMatchObject({success:true});
+  await db.query("SELECT set_config('app.user_id',$1,true)",[owner]);
+  const current=(await db.query("SELECT private.fiscal_owner_program_bundle_current($1,b) current FROM private.fiscal_owner_program_balance_bundle b WHERE id=$2",[ids.branchA,program.bundle_reference])).rows[0];
+  expect(current.current).toBe(false);
+  const staleProgram=await write(finalRead,finalArgs);
+  expect(staleProgram.success).toBe(false);
+  expect(['FISCAL_FINAL_REVIEW_PROGRAM_CHANGED','FISCAL_FINAL_REVIEW_SOURCE_CHANGED']).toContain(staleProgram.error);
+  expect(await write(bind,[...finalArgs,final.preview_digest,randomUUID(),true])).toMatchObject({success:false});
+  await db.query('ROLLBACK TO SAVEPOINT changed_program');
   const alternate={[cardKey]:{mode:'documented_none',all_providers:true,document_date:opening,reference:'QA changed documented none'}};
   const newer=await write('SELECT public.save_owner_period_card_settlement_candidates($1,$2,$3,$4,$5,$6,$7::jsonb) r',[ids.branchA,start,end,cardScope.scope_digest,randomUUID(),'branches',JSON.stringify(alternate)]);
   expect(newer).toMatchObject({success:true,scope_complete:true});

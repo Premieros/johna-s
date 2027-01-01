@@ -53,6 +53,13 @@ describe.skipIf(!local)('existing recorded party book carry without owner reentr
   await native('SELECT public.process_treasury_deposit($1,$2,$3,$4) r',[ids.branchA,cashA,200,'QA']);
   src.customerPayment=await native('SELECT public.receive_payment($1,$2,$3,$4,$5,$6) r',[customer,ids.branchA,30,'cash',null,'QA']);
   src.supplierPayment=await native('SELECT public.pay_supplier_from_treasury($1,$2,$3,$4,$5,$6) r',[supplier,ids.branchA,20,cashA,src.purchase,'QA']);
+  // Shift only this rolled-back synthetic fixture's native-written sources onto the saved after-midnight window.
+  // Source reference, party, amount, and original native journal identity stay unchanged.
+  for(const [table,id,at] of [['customer_payments',src.customerPayment,await ts(today,'01:00')],['supplier_payments',src.supplierPayment,await ts(today,'01:15')]]) {
+   await q('UPDATE public.'+table+' SET created_at=$2 WHERE id=$1',[id,at]);
+   await q("UPDATE public.journal_entries SET created_at=$2,entry_date=$3 WHERE branch_id=$4 AND reference_id=$1",[id,at,today,ids.branchA]);
+   await q("UPDATE public.journal_entry_lines SET created_at=$2 WHERE journal_entry_id IN(SELECT id FROM public.journal_entries WHERE branch_id=$3 AND reference_id=$1)",[id,at,ids.branchA]);
+  }
   src.dormant=await row("INSERT INTO public.customers(name,branch_id) VALUES('QA dormant no recorded debt',$1) RETURNING id",[ids.branchA]);
   src.masterOnly=await row("INSERT INTO public.customers(name,branch_id,balance) VALUES('QA legacy master only',$1,9) RETURNING id",[ids.branchA]);
   src.mismatch=await row("INSERT INTO public.customers(name,branch_id,customer_type) VALUES('QA missing journal employee',$1,'employee') RETURNING id",[ids.branchA]);
@@ -69,6 +76,9 @@ describe.skipIf(!local)('existing recorded party book carry without owner reentr
   await q("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
   const obs=(await q("SELECT private.fiscal_prepare_late_existing_event_observation($1,$2,$3,$4) r",[ids.branchA,a.archive_reference,a.source_digest,randomUUID()]))[0].r;expect(obs,JSON.stringify(obs)).toMatchObject({success:true,ready:false});
   const core=(await q("SELECT private.fiscal_prepare_late_existing_core_projection($1,$2,$3) r",[ids.branchA,obs.observation_reference,randomUUID()]))[0].r;expect(core,JSON.stringify(core)).toMatchObject({success:true,ready:false});
+  const linked=await q("SELECT k.effective_date::text work_date,k.proof_status,k.payload FROM private.fiscal_late_existing_core_pin k JOIN public.journal_entries j ON j.id::text=k.source_id WHERE k.projection_id=$1 AND j.reference_id=ANY($2::uuid[]) ORDER BY j.reference_type",[core.projection_reference,[src.customerPayment,src.supplierPayment]]);
+  expect(linked).toHaveLength(2);
+  for(const row of linked)expect(row).toMatchObject({work_date:day,proof_status:'verified_journal',payload:{entry_date:today,effective_work_date:day,linked_date_proof:{date_resolution:'linked_native_calendar_date_not_work_date'}}});
   const sql='SELECT private.fiscal_prepare_late_party_obligation_projection($1,$2,$3,$4) r',args=[ids.branchA,obs.observation_reference,core.projection_reference,randomUUID()];
   const proof=(await q(sql,args))[0].r;expect(proof,JSON.stringify(proof)).toMatchObject({success:true,recorded_book_candidate_only:true,ready:false,receipt_created:false});
   const p=(await q("SELECT party_id,status,reason,recorded_current_document_debt::text debt,recorded_current_gl::text gl,recorded_old_book_candidate::text old_book,verified_new_book_movement::text new_movement FROM private.fiscal_late_party_obligation_pin WHERE projection_id=$1 AND party_id=ANY($2::uuid[])",[proof.projection_reference,[src.customer,src.supplier,src.mismatch,src.dormant,src.masterOnly]]));
@@ -80,6 +90,15 @@ describe.skipIf(!local)('existing recorded party book carry without owner reentr
   expect(p.find(x=>x.party_id===src.masterOnly)).toMatchObject({status:'unresolved',reason:'LEGACY_MASTER_BALANCE_CONTRADICTS_DOCUMENTS',old_book:null,new_movement:null});
   const report=(await q("SELECT private.fiscal_late_party_obligation_report($1,$2) r",[ids.branchA,proof.projection_reference]))[0].r;expect(report,JSON.stringify(report)).toMatchObject({success:true,recorded_book_candidate_only:true,complete:false,source_summary:{customer:{reconciled_recorded_old_book_subtotal:100,verified_new_book_movement_subtotal:-30},supplier:{reconciled_recorded_old_book_subtotal:80,verified_new_book_movement_subtotal:-20}}});
   expect((await q(sql,args))[0].r).toEqual(proof);
+  // A changed native payment document must not certify even if the old journal still balances.
+  await q('SAVEPOINT changed_receipt');
+  await q('UPDATE public.customer_payments SET amount=amount+1 WHERE id=$1',[src.customerPayment]);
+  const changed=(await q("SELECT private.fiscal_prepare_late_existing_core_projection($1,$2,$3) r",[ids.branchA,obs.observation_reference,randomUUID()]))[0].r;
+  expect(changed).toMatchObject({success:true,ready:false});
+  const refused=(await q("SELECT k.proof_status,k.effective_date FROM private.fiscal_late_existing_core_pin k JOIN public.journal_entries j ON j.id::text=k.source_id WHERE k.projection_id=$1 AND j.reference_id=$2",[changed.projection_reference,src.customerPayment]))[0];
+  expect(refused).toMatchObject({proof_status:'unresolved',effective_date:null});
+  await q('ROLLBACK TO SAVEPOINT changed_receipt');
+
   await q("RESET app.user_id");
   expect(await q("SELECT id,md5(to_jsonb(t)::text) digest FROM public.journal_entries t WHERE id=ANY($1::uuid[]) ORDER BY id",[[src.saleJournal,src.purchaseJournal]])).toEqual(before);
   expect((await q("SELECT count(*)::int n FROM private.fiscal_prospective_receipt WHERE organization_id=$1",[org]))[0].n).toBe(0);

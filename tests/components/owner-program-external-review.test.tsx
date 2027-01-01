@@ -44,6 +44,13 @@ describe('actual owner evidence and recorded source controls',()=>{
   await waitFor(()=>expect(onRows).toHaveBeenCalledWith({[c]:rows[0],[d]:rows[1]}));
   expect(programNeedsNoReentry(rows[0].status)).toBe(true);expect(programNeedsNoReentry(rows[1].status)).toBe(false);
  });
+ it('requires a new recorded balance match after an operational source changes',async()=>{
+  state.preview.mockResolvedValue({data:{success:false,error:'FISCAL_FINAL_REVIEW_PROGRAM_CHANGED'},error:null});
+  render(<OwnerFinalReviewBinding branch="A" planReference="plan" planDigest={a} ar={false} disabled={false}/>);
+  fireEvent.click(screen.getByRole('button',{name:'Review sources and documents before binding'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Match recorded balances again');
+  expect(screen.queryByRole('button',{name:'Save review binding only'})).toBeNull();
+ });
  it('binds the exact reviewed plan and external document version only, leaving close unavailable',async()=>{
   state.preview.mockResolvedValue({data:{success:true,plan_reference:'plan',plan_digest:a,preview_digest:f,program_bundle_available:true,program_bundle_reference:'bundle',program_bundle_digest:b,program_summary:summary,card_proposal_available:true,card_proposal_complete:true,card_candidate_reference:'card',card_choices_digest:c,card_scope_digest:d,card_documented_count:1,card_expected_count:1,card_choices:[{key:e,branch_id:'A',currency:'EGP',mode:'documented_none',document_date:'2025-02-01',reference:'None ref'}],can_bind_review:true,coverage_digest:d,coverage_count:8,coverage_unresolved_count:3,coverage_summary:{treasury:{total:2,covered:2,unresolved:0},stock:{total:3,covered:1,unresolved:2}},review_only:true,historically_certified:false,operational_balance_changed:false,ready:false,period_sealed:false,receipt_created:false},error:null});
   state.bind.mockResolvedValue({data:{success:true,binding_reference:'binding',preview_digest:f,bound_card_candidate:'card',bound_program_bundle:'bundle',coverage_digest:d,coverage_count:8,coverage_unresolved_count:3,review_bound_only:true,ready:false,historically_certified:false,operational_balance_changed:false,period_sealed:false,receipt_created:false},error:null});

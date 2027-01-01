@@ -103,6 +103,10 @@ describe.skipIf(!local)('existing native treasury and drawer reconciliation with
   expect(drawer('cash_in')).toMatchObject({payload:{classification:'recorded_drawer_only',effects:[{method:'cash',amount:5}],journals:[]}});
   expect(pins.find(x=>x.family==='orphan_journal'&&x.source_key===src.orphan)).toMatchObject({status:'unresolved',reason:'MISSING_OR_AMBIGUOUS_ORIGINAL_REFUND_DRAWER'});
   expect(pins.some(x=>x.family==='drawer'&&x.reason==='PAYMENT_CORRECTION_HISTORY_REQUIRED')).toBe(true);
+  const core=(await q("SELECT private.fiscal_prepare_late_existing_core_projection($1,$2,$3) r",[ids.branchA,obs.observation_reference,randomUUID()]))[0].r;
+  expect(core,JSON.stringify(core)).toMatchObject({success:true,ready:false});
+  const workProof=(await q("SELECT effective_date::text work_date,proof_status,payload FROM private.fiscal_late_existing_core_pin WHERE projection_id=$1 AND source_kind='journal' AND source_id=$2",[core.projection_reference,src.legacyJournal]))[0];
+  expect(workProof).toMatchObject({work_date:day,proof_status:'verified_journal',payload:{entry_date:today,effective_work_date:day,linked_date_proof:{date_resolution:'linked_native_calendar_date_not_work_date'}}});
   const reader='SELECT private.fiscal_late_cash_reconciliation_report($1,$2,$3,$4) r';
   const report=(await q(reader,[ids.branchA,result.reconciliation_reference,day,day]))[0].r;
   expect(report,JSON.stringify(report)).toMatchObject({success:true,linked_treasury_movements:[expect.objectContaining({treasury_account_id:cashA,recorded_linked_treasury_movement:20})],
