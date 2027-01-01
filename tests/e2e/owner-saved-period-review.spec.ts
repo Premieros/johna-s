@@ -29,7 +29,7 @@ test('actual owner report starts a bounded saved-close review without any sealin
   if(path.endsWith('/rpc/can_review_fiscal_period'))return route.fulfill({json:route.request().postDataJSON().p_branch_id===branch});
   if(path.endsWith('/rpc/get_fiscal_owner_saved_period_review')){
    reads.push(route.request().postDataJSON());
-   const rows=Array.from({length:31},(_,i)=>({branch_id:branch,business_date:'2025-01-'+String(31-i).padStart(2,'0'),source_status:i===0?'recorded_consistent':i===1?'saved_window_conflicting':'missing_saved_close',source_rows:i<2?1:0,recorded_cash:i===0?-12.35:i===1?25.12:null,recorded_card:i===0?45.67:i===1?0:null,recorded_currency:i===0?'EGP':null}));
+   const rows=Array.from({length:31},(_,i)=>({branch_id:branch,business_date:'2025-01-'+String(31-i).padStart(2,'0'),source_status:i===0?'recorded_consistent':i===1?'saved_window_conflicting':'missing_saved_close',source_rows:i<2?1:0,recorded_cash:i===0?-12.35:i===1?25.12:null,recorded_card:i===0?45.67:null,recorded_currency:i===0?'EGP':null}));
    return route.fulfill({json:{success:true,period_start:'2025-01-01',through_date:'2025-01-31',source_class:'original_saved_daily_closes',review_only:true,period_sealed:false,opening_applied:false,historically_certified:false,owner_confirmation_available:false,branches:[{branch_id:branch,name:'QA owner branch'}],rows,summary:{expected_dates:31,recorded_consistent:1,missing_saved_close:29,not_elapsed_or_not_saved:0,unresolved_saved_dates:1,inactive_branch_count:0}}});
   }
   if(path.includes('/rpc/'))return route.fulfill({json:{success:true}});

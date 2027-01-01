@@ -18,8 +18,8 @@ describe.skipIf(!local)('owner-only actual organization saved-close review, read
   }
   await close(ids.branchA,'2025-01-01','2025-01-02T03:00:00+02:00','2025-01-02T03:01:00+02:00',{business_day_mode:'fixed_time',window_start:'2025-01-01T08:00:00+02:00',cash_after_outflows:-12.35,payment_methods:[{method:'card',sales_total:45.67}],currency:'EGP',private_marker:'must not leave source'});
   await close(ids.branchA,'2025-01-02','2025-01-03T03:00:00+02:00','2025-01-02T23:59:00+02:00',{business_day_mode:'fixed_time',window_start:'2025-01-02T08:00:00+02:00',cash_after_outflows:25.12,payment_methods:[]});
-  await close(ids.branchA,'2025-01-03','invalid-date','2025-01-04T03:01:00+02:00',{business_day_mode:'fixed_time',window_start:'2025-01-03T08:00:00+02:00'});
-  await close(sibling,'2025-01-01','2025-01-02T03:00:00+02:00','2025-01-02T03:01:00+02:00',{business_day_mode:'fixed_time',window_start:'2025-01-01T08:00:00+02:00',cash_after_outflows:100,payment_methods:[]});
+  await close(ids.branchA,'2025-01-03','invalid-date','2025-01-04T03:01:00+02:00',{business_day_mode:'fixed_time',window_start:'2025-01-03T08:00:00+02:00',payment_methods:[{method:'card',sales_total:9},{method:'cash'}]});
+  await close(sibling,'2025-01-01','2025-01-02T03:00:00+02:00','2025-01-02T03:01:00+02:00',{business_day_mode:'fixed_time',window_start:'2025-01-01T08:00:00+02:00',cash_after_outflows:100,payment_methods:[{method:'card',sales_total:0}]});
   await close(ids.branchB,'2025-01-01','2025-01-02T03:00:00+02:00','2025-01-02T03:01:00+02:00',{business_day_mode:'fixed_time',window_start:'2025-01-01T08:00:00+02:00',cash_after_outflows:9999,payment_methods:[]});
   await close(inactive,'2025-01-01','2025-01-02T03:00:00+02:00','2025-01-02T03:01:00+02:00',{business_day_mode:'fixed_time',window_start:'2025-01-01T08:00:00+02:00',cash_after_outflows:8888,payment_methods:[]});
  },30000);
@@ -41,8 +41,9 @@ describe.skipIf(!local)('owner-only actual organization saved-close review, read
    summary:{expected_dates:62,recorded_consistent:2,missing_saved_close:58,not_elapsed_or_not_saved:0,unresolved_saved_dates:2,inactive_branch_count:1}});
   expect(r.branches.map(x=>x.branch_id).sort()).toEqual([ids.branchA,sibling].sort());expect(r.rows).toHaveLength(62);
   expect(r.rows.find(x=>x.branch_id===ids.branchA&&x.business_date==='2025-01-01')).toMatchObject({source_status:'recorded_consistent',recorded_cash:-12.35,recorded_card:45.67,recorded_currency:'EGP'});
-  expect(r.rows.find(x=>x.branch_id===ids.branchA&&x.business_date==='2025-01-02')).toMatchObject({source_status:'saved_window_conflicting',recorded_cash:25.12,recorded_card:0,recorded_currency:null});
+  expect(r.rows.find(x=>x.branch_id===ids.branchA&&x.business_date==='2025-01-02')).toMatchObject({source_status:'saved_window_conflicting',recorded_cash:25.12,recorded_card:null,recorded_currency:null});
   expect(r.rows.find(x=>x.branch_id===ids.branchA&&x.business_date==='2025-01-03')).toMatchObject({source_status:'saved_window_unverified',recorded_cash:null,recorded_card:null});
+  expect(r.rows.find(x=>x.branch_id===sibling&&x.business_date==='2025-01-01')).toMatchObject({source_status:'recorded_consistent',recorded_cash:100,recorded_card:0});
   expect(r.rows.find(x=>x.branch_id===ids.branchA&&x.business_date==='2025-01-04')).toMatchObject({source_status:'missing_saved_close',recorded_cash:null,recorded_card:null});
   expect(JSON.stringify(r)).not.toContain('must not leave source');expect(JSON.stringify(r)).not.toContain(ids.branchB);expect(JSON.stringify(r)).not.toContain(inactive);
   const after=await q("SELECT id,md5(to_jsonb(c)::text) digest FROM public.daily_closes c WHERE business_date BETWEEN '2025-01-01' AND '2025-01-31' ORDER BY id");expect(after).toEqual(before);

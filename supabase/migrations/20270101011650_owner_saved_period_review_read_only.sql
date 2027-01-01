@@ -48,9 +48,11 @@ BEGIN
    CASE WHEN ct.n=1 AND ct.final_n=1 AND jsonb_typeof(s.snapshot->'cash_after_outflows')='number'
      THEN round((s.snapshot->>'cash_after_outflows')::numeric,2) END recorded_cash,
    CASE WHEN ct.n=1 AND ct.final_n=1 AND jsonb_typeof(s.snapshot->'payment_methods')='array' THEN
-    (SELECT CASE WHEN count(*) FILTER(WHERE jsonb_typeof(v->'sales_total') IS DISTINCT FROM 'number')>0 THEN NULL
-      ELSE round(COALESCE(sum(CASE WHEN jsonb_typeof(v->'sales_total')='number' THEN (v->>'sales_total')::numeric END),0),2) END
-      FROM jsonb_array_elements(s.snapshot->'payment_methods') v WHERE v->>'method'='card')
+    (SELECT CASE WHEN count(*)=0 OR count(*) FILTER(WHERE jsonb_typeof(v) IS DISTINCT FROM 'object'
+        OR jsonb_typeof(v->'method') IS DISTINCT FROM 'string' OR NULLIF(btrim(v->>'method'),'') IS NULL
+        OR jsonb_typeof(v->'sales_total') IS DISTINCT FROM 'number')>0 OR count(*) FILTER(WHERE v->>'method'='card')<>1
+      THEN NULL ELSE round(max(CASE WHEN v->>'method'='card' AND jsonb_typeof(v->'sales_total')='number' THEN (v->>'sales_total')::numeric END),2) END
+      FROM jsonb_array_elements(s.snapshot->'payment_methods') v)
    END recorded_card,
    CASE WHEN ct.n=1 AND ct.final_n=1 AND (s.snapshot->>'currency')~'^[A-Z]{3}$' THEN s.snapshot->>'currency' END recorded_currency
   FROM calendar cal LEFT JOIN counted ct ON ct.branch_id=cal.branch_id AND ct.business_date=cal.business_date
