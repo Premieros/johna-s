@@ -61,7 +61,7 @@ BEGIN
  ('public.process_sale(text,uuid,uuid,uuid,uuid,numeric,numeric,text,numeric,numeric,numeric,numeric,text,text,jsonb,uuid,text,uuid,uuid,integer)',
  E'IF NOT public.user_may_access_branch(p_branch_id) THEN\n    RETURN jsonb_build_object(''success'', false, ''error'', ''BRANCH_MISMATCH'');\n  END IF;'),
  ('public.process_sale_split(text,uuid,uuid,uuid,uuid,numeric,numeric,text,numeric,numeric,numeric,jsonb,text,jsonb,uuid,text,uuid,uuid,integer)',
- E'IF NOT public.user_may_access_branch(p_branch_id) THEN\n    RETURN jsonb_build_object(''success'',false,''error'',''BRANCH_MISMATCH'');\n  END IF;')
+ E'IF NOT public.user_may_access_branch(p_branch_id) THEN\n      RETURN jsonb_build_object(''success'',false,''error'',''BRANCH_MISMATCH'');\n    END IF;')
  ) a(s,m) LOOP
   d:=pg_get_functiondef(s::regprocedure);
   IF cardinality(string_to_array(d,marker))<>2 OR position('p_invoice_number' IN d)=0 THEN RAISE EXCEPTION 'FISCAL_OFFLINE_ADMISSION_SOURCE_DRIFT: %',s; END IF;
