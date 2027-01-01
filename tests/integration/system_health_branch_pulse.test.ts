@@ -102,6 +102,36 @@ describe.skipIf(!dbUrl)('system health branch pulse and user issue telemetry', (
     expect(Number(issue?.occurrences ?? 0)).toBeGreaterThanOrEqual(1);
   });
 
+  it('persists and aggregates new POS phases with their exact classification and no entity identifier', async (ctx) => {
+    if (!impersonationAvailable) return ctx.skip();
+    const cases = [
+      ['pos_order_transfer', 'TARGET_TABLE_OCCUPIED', 'expected'],
+      ['pos_order_transfer', 'PGRST116', 'technical'],
+      ['pos_settlement_discount_save', 'MANAGER_APPROVAL_REQUIRED', 'expected'],
+      ['pos_settlement_additions_save', 'CLIENT_ERROR', 'technical'],
+      ['pos_paid_receipt_print', 'PRINT_WINDOW_UNAVAILABLE', 'technical'],
+    ] as const;
+    for (const [action, code, kind] of cases) {
+      const recorded = await runAsPersist(client, ids.users.cashier,
+        "SELECT public.record_user_issue($1, '/pos', $2, $3, 'Operation failed.', $4, 'test', 'ERR-test', NULL, NULL) AS r",
+        [ids.branchA, action, code, kind]);
+      expect(recorded.error).toBeUndefined();
+      expect(recorded.rows[0].r).toMatchObject({ success: true });
+    }
+    const result = await runAsPersist(client, ids.users.super_admin,
+      "SELECT public.get_user_issue_summary(now() - interval '1 hour', now() + interval '1 minute', $1, 50) AS r",
+      [ids.branchA]);
+    expect(result.error).toBeUndefined();
+    expect(result.rows[0].r).toMatchObject({ success: true });
+    const payload = result.rows[0].r as { issues?: Array<Record<string, unknown>> };
+    const issues = payload.issues ?? [];
+    for (const [action, code, kind] of cases) {
+      expect(issues).toEqual(expect.arrayContaining([expect.objectContaining({
+        branch_id: ids.branchA, screen: '/pos', action, error_code: code, issue_kind: kind,
+      })]));
+    }
+  });
+
   it('keeps anon execution revoked while authenticated users can call bounded RPCs', async () => {
     const acl = await client.query<{
       pulse_anon: boolean;
