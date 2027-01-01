@@ -10,14 +10,14 @@ describe.skipIf(!local)('existing post-cutoff source date recognition (no replay
  const src:Record<string,string>={};
  async function q(sql:string,p:unknown[]=[]){return (await db.query(sql,p)).rows;}
  async function row(sql:string,p:unknown[]=[]){return String((await q(sql,p))[0].id);}
- async function ts(d:string,t:string){return (await q("SELECT (($1::date+$2::time) AT TIME ZONE 'Africa/Cairo') at",[d,t]))[0].at as Date;}
+ async function ts(d:string,t:string){return (await q("SELECT (($1::date+$2::time) AT TIME ZONE 'Africa/Cairo') AS event_instant",[d,t]))[0].event_instant as Date;}
  async function closure(branch:string,d:string,ws:Date,we:Date){
   return row("INSERT INTO public.daily_closes(branch_id,business_date,status,created_at,closed_at,report_snapshot) VALUES($1,$2,'closed',$3::timestamptz+interval '1 minute',$3::timestamptz+interval '1 minute',$4::jsonb) RETURNING id",[branch,d,we,JSON.stringify({business_day_mode:'fixed_time',window_start:ws.toISOString(),window_end:we.toISOString(),cash_after_outflows:0,payment_methods:[],currency:'EGP'})]);
  }
  beforeAll(async()=>{
   db=openDb(url!);await db.connect();await db.query("BEGIN; SET LOCAL timezone='UTC'");ids=await seedRlsFixture(db);available=await canImpersonate(db);if(!available)return;
-  const dates=(await q("SELECT d::text today,(d-3)::text through,(d-2)::text day,(d-1)::text next,(d-4)::text before FROM (SELECT (statement_timestamp() AT TIME ZONE 'Africa/Cairo')::date d)x"))[0];
-  ({today,through,day,next,before}=dates);oldStart=await ts(through,'03:00');cutoff=await ts(day,'03:00');newEnd=await ts(next,'03:00');overnight=await ts(next,'02:45');oldEvent=await ts(day,'02:45');gap=await ts(next,'05:00');
+  const dates=(await q("SELECT d::text current_day,(d-3)::text closed_day,(d-2)::text first_new_day,(d-1)::text overnight_day,(d-4)::text prior_day FROM (SELECT (statement_timestamp() AT TIME ZONE 'Africa/Cairo')::date d)x"))[0];
+  today=dates.current_day;through=dates.closed_day;day=dates.first_new_day;next=dates.overnight_day;before=dates.prior_day;oldStart=await ts(through,'03:00');cutoff=await ts(day,'03:00');newEnd=await ts(next,'03:00');overnight=await ts(next,'02:45');oldEvent=await ts(day,'02:45');gap=await ts(next,'05:00');
   org=(await q('SELECT organization_id FROM public.branches WHERE id=$1',[ids.branchA]))[0].organization_id;
   await q("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','accounting.treasury.transfer','shifts.report.shift','shifts.day_close','customers.view','suppliers.view','inventory.view','raw_materials.view','inventory.ledger.view','warehouses.view','reports.costing','pos.view','pos.kds_view','shifts.view','waste.view','approvals.review','purchases.view','purchases.requests','purchases.rfq','purchases.receiving','production.manage'])]);
   sibling=await row("INSERT INTO public.branches(name,organization_id,is_active) VALUES('QA other cutoff',$1,true) RETURNING id",[org]);
