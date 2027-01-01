@@ -55,7 +55,7 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
   finally{if(token===generation.current)setBusy(false);}
  }
  function edit(id:string,category:string,patch:Partial<{mode:string;reason:string;amount:string}>){
-  setValidated(false);setError(false);setChoices(old=>({...old,[id]:{...old[id],[category]:{mode:'',reason:'',amount:'',...old[id]?.[category],...patch}}}));
+  setValidated(false);setError(false);setChoices(old=>({...old,[id]:{...old[id],[category]:{...(old[id]?.[category]??{mode:'',reason:'',amount:''}),...patch}}}));
  }
  return <section data-testid="bound-owner-opening-review" className="space-y-2 rounded border border-ui-border p-3">
   <h3 className="font-bold">{label('مراجعة افتتاح المؤسسة من المصدر','Review organization opening from source')}</h3>
