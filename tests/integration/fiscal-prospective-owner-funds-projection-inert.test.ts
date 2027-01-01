@@ -8,6 +8,7 @@ const url=getDbUrl();
 const local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname);
 describe.skipIf(!local)('inactive prospective treasury owner funds projection',()=>{
  let db:pg.Client,ids:RlsIds,available=false,org='',cashAccount='',receipt='',oldClose='';
+ const idsByEffect:Record<string,string>={};
  let today='',first='',through='',earlier='',oldStart:Date,oldEnd:Date,firstStart:Date,firstEnd:Date,todayStart:Date;
  async function as<T>(actor:string,sql:string,args:unknown[]):Promise<T>{
   await db.query("SELECT set_config('app.user_id',$1,true)",[actor]);
@@ -49,6 +50,17 @@ describe.skipIf(!local)('inactive prospective treasury owner funds projection',(
   const digest=await original();
   const cap=(await db.query<{id:string}>(`INSERT INTO private.fiscal_prospective_capture(organization_id,request_id,owner_id,through_date,branch_revisions,boundaries,captured_at)
    VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,[org,randomUUID(),ids.users.owner,through,{[ids.branchA]:0},{[ids.branchA]:{qa_fixture:true}},oldStart])).rows[0].id;
+  // Canonical test movements predate the synthetic receipt; the guard now refuses unbound writers after receipt.
+  for(const [kind,account,amount,label] of [
+   ['deposit',cashAccount,100,'cash_in'],['withdrawal',cashAccount,15,'cash_out'],
+   ['deposit',ids.treasuryBankA,50,'bank_in'],['withdrawal',ids.treasuryBankA,5,'bank_out'],
+  ] as const){
+   const p=await as<{success:boolean;transaction_id:string;error?:string}>(ids.users.super_admin,
+    kind==='deposit'?'SELECT public.process_treasury_deposit($1,$2,$3,$4) r':'SELECT public.process_treasury_withdrawal($1,$2,$3,$4) r',
+    [ids.branchA,account,amount,'QA owner funds '+label]);
+   expect(p,JSON.stringify(p)).toMatchObject({success:true,transaction_id:expect.any(String)});
+   idsByEffect[label]=p.transaction_id;
+  }
   receipt=(await db.query<{id:string}>(`INSERT INTO private.fiscal_prospective_receipt(organization_id,capture_id,request_id,owner_id,through_date,final_revisions,final_boundaries,choices,reporting_openings)
    VALUES($1,$2,$3,$4,$5,$6,$7,'{}'::jsonb,$8) RETURNING id`,[org,cap,randomUUID(),ids.users.owner,through,{[ids.branchA]:1},
     {[ids.branchA]:{daily_close_id:oldClose,digest,window_start:oldStart.toISOString(),window_end:oldEnd.toISOString(),confirmed_new_start:first}},
@@ -65,17 +77,6 @@ describe.skipIf(!local)('inactive prospective treasury owner funds projection',(
   expect(before).toMatchObject({success:true,movement_totals:{cash:25,card:4,bank:0},reporting_ending:{cash:125,card:4,bank:60}});
   await close(earlier,ids.branchA,new Date(oldStart.getTime()-24*60*60*1000),new Date(oldStart.getTime()-1000),99999,99999);
   expect(await projection()).toEqual(before);
-  const idsByEffect:Record<string,string>={};
-  for(const [kind,account,amount,label] of [
-   ['deposit',cashAccount,100,'cash_in'],['withdrawal',cashAccount,15,'cash_out'],
-   ['deposit',ids.treasuryBankA,50,'bank_in'],['withdrawal',ids.treasuryBankA,5,'bank_out'],
-  ] as const){
-   const p=await as<{success:boolean;transaction_id:string;error?:string}>(ids.users.super_admin,
-    kind==='deposit'?'SELECT public.process_treasury_deposit($1,$2,$3,$4) r':'SELECT public.process_treasury_withdrawal($1,$2,$3,$4) r',
-    [ids.branchA,account,amount,'QA owner funds '+label]);
-   expect(p,JSON.stringify(p)).toMatchObject({success:true,transaction_id:expect.any(String)});
-   idsByEffect[label]=p.transaction_id;
-  }
   const end=(await db.query<{d:Date}>("SELECT statement_timestamp() d")).rows[0].d;
   await close(today,ids.branchA,todayStart,end,30,5);
   expect(await projection()).toEqual(before);
