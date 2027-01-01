@@ -15,7 +15,7 @@ export function OwnerFinalReviewBinding({branch,planReference,planDigest,ar,disa
    const x=await accounting.getFiscalOwnerFinalReviewPreview({p_branch_id:branch,p_plan_id:planReference,p_plan_digest:planDigest},c.signal);
    if(n!==life.current)return;const p=x.data;
    if(x.error||!p?.success||p.plan_reference!==planReference||p.plan_digest!==planDigest||!p.preview_digest||!digest.test(p.preview_digest)||p.review_only!==true||p.historically_certified!==false||p.operational_balance_changed!==false||p.ready!==false||p.period_sealed!==false||p.receipt_created!==false||typeof p.program_bundle_available!=='boolean'||typeof p.card_proposal_available!=='boolean'||typeof p.card_proposal_complete!=='boolean'||typeof p.can_bind_review!=='boolean'||
-    (p.can_bind_review&&(!p.program_bundle_available||!p.card_proposal_complete||!p.program_bundle_reference||!p.card_candidate_reference||!p.program_bundle_digest||!digest.test(p.program_bundle_digest)||!p.card_choices_digest||!digest.test(p.card_choices_digest)||!Array.isArray(p.card_choices)))){
+    (p.can_bind_review&&(!p.program_bundle_available||!p.card_proposal_complete||!p.program_bundle_reference||!p.card_candidate_reference||!p.program_bundle_digest||!digest.test(p.program_bundle_digest)||!p.card_choices_digest||!digest.test(p.card_choices_digest)||!Array.isArray(p.card_choices)||!p.coverage_digest||!digest.test(p.coverage_digest)||typeof p.coverage_count!=='number'||!Number.isSafeInteger(p.coverage_count)||p.coverage_count<0||typeof p.coverage_unresolved_count!=='number'||!Number.isSafeInteger(p.coverage_unresolved_count)||p.coverage_unresolved_count<0||p.coverage_unresolved_count>p.coverage_count))){
     setPreview(null);setError(l('تعذر تجهيز المراجعة الأخيرة أو تغيرت المصادر.','Final review could not be prepared or sources changed.'));return;
    }
    setPreview(p);
@@ -27,7 +27,7 @@ export function OwnerFinalReviewBinding({branch,planReference,planDigest,ar,disa
   try{
    req.current??=crypto.randomUUID();const x=await accounting.bindFiscalOwnerFinalReview({p_branch_id:branch,p_plan_id:planReference,p_plan_digest:planDigest,p_preview_digest:preview.preview_digest,p_request_id:req.current,p_reviewed:true},c.signal);
    if(n!==life.current)return;const p=x.data;
-   if(x.error||!p?.success||p.preview_digest!==preview.preview_digest||p.bound_card_candidate!==preview.card_candidate_reference||p.bound_program_bundle!==preview.program_bundle_reference||typeof p.binding_reference!=='string'||p.review_bound_only!==true||p.ready!==false||p.historically_certified!==false||p.operational_balance_changed!==false||p.period_sealed!==false||p.receipt_created!==false){
+   if(x.error||!p?.success||p.preview_digest!==preview.preview_digest||p.bound_card_candidate!==preview.card_candidate_reference||p.bound_program_bundle!==preview.program_bundle_reference||typeof p.binding_reference!=='string'||p.coverage_digest!==preview.coverage_digest||p.coverage_count!==preview.coverage_count||p.coverage_unresolved_count!==preview.coverage_unresolved_count||p.review_bound_only!==true||p.ready!==false||p.historically_certified!==false||p.operational_balance_changed!==false||p.period_sealed!==false||p.receipt_created!==false){
     setReviewed(false);setError(l('تغيرت المراجعة أو لم تكتمل الأدلة. أعد تحميلها.','The review changed or evidence is missing. Reload it.'));return;
    }
    setBound(p);
@@ -50,6 +50,10 @@ export function OwnerFinalReviewBinding({branch,planReference,planDigest,ar,disa
      {c.mode==='unavailable'&&<p>{l('المستند غير متاح','Document unavailable')}</p>}
     </div>)}
    </div>}
+   {typeof preview.coverage_count==='number'&&typeof preview.coverage_unresolved_count==='number'&&<section className="rounded border p-2">
+    <p className="font-bold">{l('تغطية النطاق من المصادر الأصلية والمستندات','Whole-scope original source coverage')}: {preview.coverage_count-preview.coverage_unresolved_count}/{preview.coverage_count} · {l('تحتاج إثباتًا','Need evidence')}: {preview.coverage_unresolved_count}</p>
+    {preview.coverage_summary&&Object.entries(preview.coverage_summary).map(([kind,v])=><p key={kind}>{({treasury:l('الخزائن والبنوك','Treasury and banks'),customer:l('العملاء','Customers'),supplier:l('الموردون','Suppliers'),warehouse:l('المخازن','Warehouses'),settlement:l('تسويات الدفع','Settlement'),gl:l('الحسابات','Ledger'),open_work:l('العمل المفتوح','Open work'),unscoped_stock:l('نطاق الخامات','Raw scope'),unallocated:l('مصادر غير موزعة','Unallocated sources')} as Record<string,string>)[kind]??kind}: {v.covered}/{v.total}</p>)}
+   </section>}
    {preview.can_bind_review&&<label className="flex gap-2"><input type="checkbox" checked={reviewed} disabled={busy||disabled} onChange={e=>{setReviewed(e.target.checked);setBound(null);req.current=null;}}/>{l('راجعت هذه النسخة من المصادر والمستندات وأربطها بالخطة فقط؛ لا أعتمد إغلاقًا أو تعديلًا للرصيد.','I reviewed this exact version of sources and documents and bind it to the plan only; I do not approve a close or balance change.')}</label>}
    <button type="button" className="rounded border px-3 py-2" disabled={busy||disabled||!preview.can_bind_review||!reviewed} onClick={()=>void bind()}>{l('حفظ ربط المراجعة فقط','Save review binding only')}</button>
    {bound&&<p role="status">{l('تم ربط المراجعة؛ لم يُقفل الماضي أو يعتمد أي رصيد.','Review bound; no historical period or balance was approved.')}</p>}

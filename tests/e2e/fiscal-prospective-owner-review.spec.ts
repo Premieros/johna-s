@@ -82,10 +82,10 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
   }
   if(path.endsWith('/rpc/get_fiscal_owner_final_review_preview')){
    const p=route.request().postDataJSON();
-   return route.fulfill({json:{success:true,plan_reference:p.p_plan_id,plan_digest:p.p_plan_digest,preview_digest:'b'.repeat(32),program_bundle_available:true,program_bundle_reference:'qa-program',program_bundle_digest:'a'.repeat(32),program_summary:programSummary,card_proposal_available:true,card_proposal_complete:true,card_candidate_reference:'qa-card-candidate',card_choices_digest:'c'.repeat(32),card_scope_digest:'d'.repeat(32),card_documented_count:1,card_expected_count:1,card_scope_mode:'branches',card_choices:[{key:'9'.repeat(32),branch_id:branch,currency:'EGP',mode:'documented_none',all_providers:true,document_date:'2027-01-01',reference:'QA provider none'}],can_bind_review:true,review_only:true,historically_certified:false,operational_balance_changed:false,ready:false,period_sealed:false,receipt_created:false}});
+   return route.fulfill({json:{success:true,plan_reference:p.p_plan_id,plan_digest:p.p_plan_digest,preview_digest:'b'.repeat(32),program_bundle_available:true,program_bundle_reference:'qa-program',program_bundle_digest:'a'.repeat(32),program_summary:programSummary,card_proposal_available:true,card_proposal_complete:true,card_candidate_reference:'qa-card-candidate',card_choices_digest:'c'.repeat(32),card_scope_digest:'d'.repeat(32),card_documented_count:1,card_expected_count:1,card_scope_mode:'branches',card_choices:[{key:'9'.repeat(32),branch_id:branch,currency:'EGP',mode:'documented_none',all_providers:true,document_date:'2027-01-01',reference:'QA provider none'}],can_bind_review:true,coverage_digest:'e'.repeat(32),coverage_count:3,coverage_unresolved_count:1,coverage_summary:{treasury:{total:1,covered:1,unresolved:0},warehouse:{total:1,covered:1,unresolved:0},customer:{total:1,covered:0,unresolved:1}},review_only:true,historically_certified:false,operational_balance_changed:false,ready:false,period_sealed:false,receipt_created:false}});
   }
   if(path.endsWith('/rpc/bind_fiscal_owner_final_review')){
-   const p=route.request().postDataJSON();finalBindings.push(p);return route.fulfill({json:{success:true,binding_reference:'qa-binding',preview_digest:p.p_preview_digest,bound_card_candidate:'qa-card-candidate',bound_program_bundle:'qa-program',review_bound_only:true,ready:false,historically_certified:false,operational_balance_changed:false,period_sealed:false,receipt_created:false}});
+   const p=route.request().postDataJSON();finalBindings.push(p);return route.fulfill({json:{success:true,binding_reference:'qa-binding',preview_digest:p.p_preview_digest,bound_card_candidate:'qa-card-candidate',bound_program_bundle:'qa-program',coverage_digest:'e'.repeat(32),coverage_count:3,coverage_unresolved_count:1,review_bound_only:true,ready:false,historically_certified:false,operational_balance_changed:false,period_sealed:false,receipt_created:false}});
   }
   if(path.endsWith('/rpc/prepare_fiscal_owner_reporting_openings')){
    const payload=route.request().postDataJSON();
@@ -369,6 +369,7 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const finalReview=opening.getByTestId('owner-final-review-binding');
  await finalReview.getByRole('button',{name:'Review sources and documents before binding'}).click();
  await expect(finalReview).toContainText('Documented none unsettled');
+ await expect(finalReview).toContainText('Whole-scope original source coverage');
  const saveBinding=finalReview.getByRole('button',{name:'Save review binding only'});
  await expect(saveBinding).toBeDisabled();await finalReview.getByRole('checkbox').check();await saveBinding.click();
  await expect(finalReview.getByRole('status')).toContainText('Review bound; no historical period or balance was approved.');
