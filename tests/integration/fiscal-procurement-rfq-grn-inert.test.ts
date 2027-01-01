@@ -17,7 +17,7 @@ describe.skipIf(!local)('private prospective direct RFQ product credit PO and fu
  async function action(name:string,branch:string|null,doc:string|null,payload:object,actor=ids.users.branch_manager){
   const preview=await state(name,branch,doc,actor);expect(preview,JSON.stringify(preview)).toMatchObject({success:true,ready:true,business_date:day});
   const id=randomUUID(),digest=preview.source_digest??null;const result=await execute(id,name,branch,doc,digest,payload,actor);
-  expect(result,JSON.stringify(result)).toMatchObject({success:true,replay:false});
+  expect(result,name+': '+JSON.stringify(result)).toMatchObject({success:true,replay:false});
   expect(await execute(id,name,branch,doc,digest,payload,actor)).toEqual({...result,replay:true});
   return result;
  }

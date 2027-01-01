@@ -418,7 +418,10 @@ BEGIN
  END CASE;
  DELETE FROM private.fiscal_procurement_rfq_admission WHERE operation_id=p_operation_id;
  -- A native JSON failure must never commit earlier document/stock effects.
- IF v_result->>'success' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'FISCAL_PROCUREMENT_RFQ_NATIVE_FAILED'; END IF;
+ IF v_result->>'success' IS DISTINCT FROM 'true' THEN
+  RAISE LOG 'fiscal procurement native action % error %',p_action,CASE WHEN COALESCE(v_result->>'error','')~'^[A-Z0-9_]{1,100}$' THEN v_result->>'error' ELSE 'UNKNOWN' END;
+  RAISE EXCEPTION 'FISCAL_PROCUREMENT_RFQ_NATIVE_FAILED';
+ END IF;
  IF p_action='create_rfq' THEN
   root:=(v_result->>'rfq_id')::uuid;
   IF NOT EXISTS(SELECT 1 FROM public.rfqs rr WHERE rr.id=root AND rr.branch_id=b AND rr.request_id IS NULL AND rr.status='draft' AND rr.created_by=auth.uid() AND rr.created_at>=start_at AND rr.created_at<cutoff)
@@ -490,6 +493,15 @@ BEGIN
  ) q(sig,marker,guard) LOOP
   SELECT pg_get_functiondef(p.oid),p.prosrc,to_jsonb(p.proacl),to_jsonb(p.proconfig) INTO d,body,acl,cfg FROM pg_proc p WHERE p.oid=x.sig::regprocedure AND p.prosecdef AND pg_get_userbyid(p.proowner)='postgres';
   IF NOT FOUND THEN RAISE EXCEPTION 'FISCAL_PROCUREMENT_RFQ_SOURCE_DRIFT:%',x.sig; END IF;
+  -- Original direct-RFQ JSON branch uses record v_item->> (invalid), while
+  -- request-backed copy legitimately needs the record. Split only that loop.
+  IF x.sig='public.create_rfq(uuid,uuid,date,text,jsonb)' THEN
+   IF cardinality(string_to_array(body,'v_item record;'))<>2 OR cardinality(string_to_array(body,'FOR v_item IN SELECT * FROM jsonb_array_elements(p_items)'))<>2
+   OR cardinality(string_to_array(body,'v_item->>'))<>8 OR cardinality(string_to_array(d,body))<>2
+   OR position('v_item.product_id' IN body)=0 THEN RAISE EXCEPTION 'FISCAL_PROCUREMENT_DIRECT_RFQ_JSON_SOURCE_DRIFT'; END IF;
+   replacement:=replace(replace(replace(body,'v_item record;','v_item record;'||chr(10)||'  v_json_item jsonb;'),'FOR v_item IN SELECT * FROM jsonb_array_elements(p_items)','FOR v_json_item IN SELECT value FROM jsonb_array_elements(p_items)'),'v_item->>','v_json_item->>');
+   d:=replace(d,body,replacement);body:=replacement;
+  END IF;
   replacement:='PERFORM '||x.guard||';';
   IF x.marker IS NULL THEN
    IF cardinality(string_to_array(body,start_marker))<>2 OR cardinality(string_to_array(d,body))<>2 THEN RAISE EXCEPTION 'FISCAL_PROCUREMENT_RFQ_SOURCE_DRIFT:%',x.sig; END IF;

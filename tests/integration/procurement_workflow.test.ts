@@ -408,4 +408,13 @@ describe.skipIf(skip)('procurement workflow (075)', () => {
     });
     expect(outBranch.length).toBe(0);
   });
+  it('ordinary direct JSON RFQ creates actual branch-scoped rows without changing request-backed flow',async()=>{
+    const input=items([{product_id:prodId,quantity:2,unit_name:'piece',notes:'QA direct'}]);
+    const denied=await asUser(managerBId,()=>call('SELECT public.create_rfq($1,NULL,NULL,$2,$3::jsonb) AS r',[branchA,'foreign',input]));
+    expect(denied).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
+    const direct=await asUser(managerId,()=>call('SELECT public.create_rfq($1,NULL,NULL,$2,$3::jsonb) AS r',[branchA,'QA direct JSON',input]));
+    expect(direct,JSON.stringify(direct)).toMatchObject({success:true,items_added:1});
+    const result=(await client.query("SELECT r.branch_id,r.status,r.request_id,i.product_id,i.quantity::float8 quantity,i.unit_name,i.notes FROM public.rfqs r JOIN public.rfq_items i ON i.rfq_id=r.id WHERE r.id=$1",[direct.rfq_id])).rows;
+    expect(result).toEqual([{branch_id:branchA,status:'draft',request_id:null,product_id:prodId,quantity:2,unit_name:'piece',notes:'QA direct'}]);
+  });
 });
