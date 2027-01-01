@@ -63,7 +63,17 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
   <button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={()=>void request(false)}>{label('فحص خطة الافتتاح','Review opening plan')}</button>
   {busy&&<span role="status">{label('جارٍ الفحص','Checking…')}</span>}
   {error&&<p role="alert">{label('المصدر أو النطاق أو الاختيار غير مؤكد. أعد الفحص؛ لم يُعتمد أي رصيد.','Source, scope or choice not verified. Review again; no balance approved.')}</p>}
-  {plan&&<><p role="status">{label('المصادر المحددة مرتبطة؛ الرصيد الكلي غير مثبت.','Selected sources bound; complete holdings not verified.')}</p>
+  {plan&&<><section data-testid="whole-scope-coverage-review" className="rounded border p-3">
+   <h4 className="font-bold">{label('تغطية مصادر المؤسسة','Organization source coverage')}</h4>
+   {plan.coverage_available===true&&plan.coverage_summary&&plan.coverage_current_certified===false?<>
+    <p>{label('رصد محفوظ فقط؛ لا يُثبت اكتمال الأرصدة أو القفل','Stored observation only; does not certify complete holdings or closure')} · {plan.coverage_observed_at??label('وقت غير متاح','Time unavailable')}</p>
+    <dl className="grid grid-cols-2 gap-2 text-sm">{([
+      ['branch_count','الفروع','Branches'],['coordinate_count','مصادر الحسابات والأصناف','Account/catalog coordinates'],
+      ['saved_missing_dates','أيام قفلات مفقودة','Missing saved closing days'],['saved_duplicate_dates','أيام مكررة','Duplicate closing days'],['saved_invalid_dates','أيام متعارضة','Conflicting closing days'],
+      ['treasury_coordinates_without_selected_proof','حسابات بلا إثبات محدد','Accounts without selected proof'],['party_documents_without_selected_proof','مستندات أطراف بلا إثبات محدد','Party documents without selected proof'],['current_lots_without_selected_proof','دفعات مخزون بلا إثبات محدد','Lots without selected proof']
+    ] as const).map(([key,a,b])=><div key={key}><dt>{label(a,b)}</dt><dd>{typeof plan.coverage_summary?.[key]==='number'?plan.coverage_summary[key]:label('غير متاح','Unavailable')}</dd></div>)}</dl>
+   </>:<p role="status">{label('لا يوجد رصد كامل محفوظ للنطاق والإصدار الحالي؛ لا تُفترض أرصدة صفرية.','No stored whole-scope observation for this scope and revision; no zero balances inferred.')}</p>}
+   </section><p role="status">{label('المصادر المحددة مرتبطة؛ الرصيد الكلي غير مثبت.','Selected sources bound; complete holdings not verified.')}</p>
    {Object.entries(plan.proposals??{}).map(([id,rows])=><div className="rounded border p-2" key={id}>
     <h4 className="font-bold">{branches.find(b=>b.id===id)?.name??label('الفرع','Branch')}</h4>
     <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-sm"><tbody>{categories.map(([category,arabic,english])=>{
