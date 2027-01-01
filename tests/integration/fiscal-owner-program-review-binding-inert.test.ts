@@ -109,6 +109,20 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   const wasteId=await write("SELECT public.create_waste_entry($1,$2,'damaged',1,99,NULL,NULL,NULL,$3,$4,NULL) r",[ids.branchA,wasteCategory,purchased,ids.whA],ids.users.super_admin);
   expect(typeof wasteId).toBe('string');
   expect((await runAsPersist(db,ids.users.super_admin,'SELECT public.approve_waste($1,true,NULL)',[wasteId])).error).toBeUndefined();
+  const bankFunding=await write("SELECT public.process_treasury_deposit($1,$2,5,'QA observed bank funding') r",[ids.branchA,ids.treasuryBankA],ids.users.super_admin);
+  expect(bankFunding).toMatchObject({success:true,transaction_id:expect.any(String)});
+  const bankJournal=(await db.query("SELECT id FROM public.journal_entries WHERE branch_id=$1 AND reference_id=$2 AND reference_type='treasury_deposit'",[ids.branchA,bankFunding.transaction_id])).rows[0].id;
+  const bankBook=Number((await db.query("SELECT COALESCE(sum(l.debit-l.credit),0) n FROM public.journal_entry_lines l JOIN public.journal_entries j ON j.id=l.journal_entry_id WHERE j.branch_id=$1 AND l.account_id=$2 AND j.entry_date<=CURRENT_DATE",[ids.branchA,ids.coaBankA])).rows[0].n);
+  const bankR=await write("SELECT public.create_bank_reconciliation($1,$2,CURRENT_DATE,$3) r",[ids.branchA,ids.treasuryBankA,bankBook+5],ids.users.super_admin);
+  expect(bankR).toMatchObject({success:true,reconciliation_id:expect.any(String)});
+  const bankL=await write("SELECT public.add_statement_line($1,CURRENT_DATE,'QA matched statement',5,NULL) r",[bankR.reconciliation_id],ids.users.super_admin);
+  expect(bankL).toMatchObject({success:true,line_id:expect.any(String)});
+  expect(await write("SELECT public.match_bank_line($1,$2) r",[bankL.line_id,bankJournal],ids.users.super_admin)).toMatchObject({success:true});
+  expect(await write("SELECT public.complete_bank_reconciliation($1) r",[bankR.reconciliation_id],ids.users.super_admin)).toMatchObject({success:true});
+  const unmatchedR=await write("SELECT public.create_bank_reconciliation($1,$2,CURRENT_DATE,$3) r",[ids.branchA,ids.treasuryBankA,bankBook+2],ids.users.super_admin);
+  expect(unmatchedR).toMatchObject({success:true,reconciliation_id:expect.any(String)});
+  expect(await write("SELECT public.add_statement_line($1,CURRENT_DATE,'QA unmatched statement',2,NULL) r",[unmatchedR.reconciliation_id],ids.users.super_admin)).toMatchObject({success:true});
+  expect(await write("SELECT public.complete_bank_reconciliation($1) r",[unmatchedR.reconciliation_id],ids.users.super_admin)).toMatchObject({success:true});
   const original=(await db.query("SELECT md5(to_jsonb(t)::text) digest FROM public.treasury_accounts t WHERE id=$1",[cashId])).rows;
   const old=(await db.query("SELECT id,md5(to_jsonb(d)::text) digest FROM public.daily_closes d WHERE branch_id=$1",[ids.branchA])).rows;
   const scope=await read('SELECT public.get_owner_period_opening_candidates($1,$2,$3) r',[ids.branchA,start,end]);
@@ -223,6 +237,15 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
    await db.query("UPDATE public.inventory_movements SET quantity=quantity-1 WHERE reference_id=$1 AND movement_type='waste'",[wasteId]);
    expect((await db.query("SELECT private.fiscal_late_approved_product_waste_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='waste' AND e.source_id=$2",[program.bundle_reference,wasteId])).rows[0].effect).toBeNull();
   }finally{await db.query('ROLLBACK TO SAVEPOINT waste_source_changed');await db.query('RELEASE SAVEPOINT waste_source_changed');}
+  const bankEffects=await db.query("SELECT e.source_id,private.fiscal_late_completed_bank_match_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='bank_reconciliation' AND e.source_id=ANY($2::text[])",[program.bundle_reference,[bankR.reconciliation_id,unmatchedR.reconciliation_id]]);
+  expect(bankEffects.rows.find(x=>x.source_id===bankR.reconciliation_id)).toMatchObject({effect:{recorded_matching_only:true,matched_recorded_total:5,external_statement_verified:false,physical_balance_verified:false}});
+  expect(bankEffects.rows.find(x=>x.source_id===unmatchedR.reconciliation_id)).toMatchObject({effect:null});
+  await db.query('SAVEPOINT bank_source_changed');try{
+   await db.query("UPDATE public.journal_entry_lines SET debit=debit+1 WHERE journal_entry_id=$1 AND account_id=$2",[bankJournal,ids.coaBankA]);
+   expect((await db.query("SELECT private.fiscal_late_completed_bank_match_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='bank_reconciliation' AND e.source_id=$2",[program.bundle_reference,bankR.reconciliation_id])).rows[0].effect).toBeNull();
+  }finally{await db.query('ROLLBACK TO SAVEPOINT bank_source_changed');await db.query('RELEASE SAVEPOINT bank_source_changed');}
+  expect(openProof.event_coverage.family_summary.bank_reconciliation.recorded_effect_count).toBe(1);
+  expect(openProof.event_coverage.family_summary.bank_statement_line.recorded_effect_count).toBe(1);
   expect(openProof.event_coverage.family_summary.waste.recorded_effect_count).toBeGreaterThanOrEqual(1);
   expect(openProof.event_coverage.family_summary.waste_movement.recorded_effect_count).toBeGreaterThanOrEqual(1);
   expect(openProof.event_coverage.family_summary.stock_count.recorded_effect_count).toBeGreaterThanOrEqual(2);
