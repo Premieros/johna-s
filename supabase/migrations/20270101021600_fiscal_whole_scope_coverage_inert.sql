@@ -28,7 +28,7 @@ CREATE TRIGGER fiscal_whole_scope_coverage_immutable BEFORE UPDATE OR DELETE ON 
 -- real final pin and observed next workday, in the same existing scope lock.
 -- This is not certification of historical completeness, or GL opening balance.
 CREATE FUNCTION private.fiscal_observe_recorded_gl_archive(p_org uuid,p_capture uuid,p_scope uuid[])
-RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $
+RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
 DECLARE cap private.fiscal_prospective_capture%ROWTYPE; pin private.fiscal_prospective_old_daily_close_pin%ROWTYPE;
  c public.daily_closes%ROWTYPE; b uuid; cutoff timestamptz; result jsonb:='{}'; rows jsonb; n bigint; conflicts bigint; budget bigint:=20000;
 BEGIN
@@ -74,7 +74,7 @@ BEGIN
    'cutoff_pin_id',pin.daily_close_id,'cutoff_pin_digest',pin.source_digest,'date_conflicts',conflicts,'rows',rows));
  END LOOP;
  RETURN result;
-END; $;
+END; $$;
 REVOKE ALL ON FUNCTION private.fiscal_observe_recorded_gl_archive(uuid,uuid,uuid[]) FROM PUBLIC,anon,authenticated,service_role;
 
 CREATE FUNCTION private.fiscal_materialize_whole_scope_coverage(p_org uuid,p_through date,p_request uuid,p_capture uuid,p_revisions jsonb,p_expected_observation text)
