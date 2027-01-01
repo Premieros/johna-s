@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import type pg from 'pg';
 import {getDbUrl,openDb} from './db';
-import {canImpersonate,runAsPersist,seedRlsFixture,type RlsIds} from './rls';
+import {canImpersonate,runAs,runAsPersist,seedRlsFixture,type RlsIds} from './rls';
 import {installApprovedRawWriterFixture,activateApprovedRawFixture} from './approvedRawWriterFixture';
 const url=getDbUrl();
 const local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname);
@@ -260,4 +260,55 @@ for(const alternateCutoff of [false,true])describe.skipIf(!local)('actual prospe
   expect((await q('SELECT md5(to_jsonb(c)::text) d FROM public.daily_closes c WHERE id=$1',[oldClose]))[0].d).toBe(oldDigest);
 
  });
+ it('records a new original workday price event idempotently, without stock movement or an old-period rewrite',async ctx=>{
+  if(!available)return ctx.skip();
+  const priced=rawPlus;const ordinaryRaw=randomUUID();
+  await q("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role='branch_manager'",[JSON.stringify(['raw_materials.manage'])]);
+  await q("INSERT INTO public.raw_materials(id,code,name,branch_id,unit_id,default_cost,is_active) VALUES($1,$2,'QA ordinary raw',$3,$4,4,true)",[ordinaryRaw,randomUUID(),ids.branchB,unit]);
+  expect(await call("SELECT public.set_raw_material_price($1,$2,6,'QA ordinary raw price') r",[ordinaryRaw,ids.branchB],ids.users.super_admin)).toMatchObject({success:true});
+  const legacy=await runAs(db,ids.users.branch_manager,"SELECT public.set_raw_material_price($1,$2,8,'QA unbound raw price') r",[priced,ids.branchA]);
+  expect(legacy.error).toContain('FISCAL_UNBOUND_WRITER_AFTER_RECEIPT');
+  const initial=await call("SELECT public.get_fiscal_raw_price_state($1,$2) r",[ids.branchA,priced]);
+  expect(initial).toMatchObject({success:true,ready:false,error:'FISCAL_RAW_PRICE_NOT_READY'});
+  await q("CREATE OR REPLACE FUNCTION private.fiscal_stage_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$SELECT true$$");
+  await q("CREATE OR REPLACE FUNCTION private.fiscal_raw_price_ready(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$SELECT true$$");
+  const basis=await call("SELECT public.get_fiscal_raw_price_state($1,$2) r",[ids.branchA,priced]) as Result&{business_date:string;source_digest:string};
+  expect(basis).toMatchObject({success:true,ready:true,business_date:day,source_digest:expect.stringMatching(/^[0-9a-f]{32}$/)});
+  const payload=[randomUUID(),ids.branchA,priced,day,basis.source_digest,8.123456,'QA exact approved price'];
+  const r0=await revision(),q0=await qty(priced);
+  const eventCount=Number((await q("SELECT count(*) n FROM public.raw_material_price_events WHERE raw_material_id=$1",[priced]))[0].n);
+  const post=()=>call("SELECT public.process_fiscal_raw_price($1,$2,$3,$4,$5,$6,$7) r",payload);
+  const actual=await post();expect(actual,JSON.stringify(actual)).toMatchObject({success:true,replay:false,business_date:day,unit_cost:8.123456,financial_posting:false});
+  expect(await post()).toMatchObject({success:true,replay:true,unit_cost:8.123456});
+  expect(await revision()).toBe(r0+1);expect(await qty(priced)).toBe(q0);
+  expect(Number((await q("SELECT count(*) n FROM public.raw_material_price_events WHERE raw_material_id=$1",[priced]))[0].n)).toBe(eventCount+1);
+  expect((await q("SELECT default_cost::float8 cost FROM public.raw_materials WHERE id=$1",[priced]))[0].cost).toBe(8.12);
+  expect((await q("SELECT unit_cost::float8 cost FROM public.raw_material_price_events WHERE id=(SELECT event_id FROM private.fiscal_raw_price_operation WHERE operation_id=$1)",[payload[0]]))[0].cost).toBe(8.123456);
+  expect(await call("SELECT public.process_fiscal_raw_price($1,$2,$3,$4,$5,$6,$7) r",[...payload.slice(0,5),9,payload[6]])).toMatchObject({success:false,error:'FISCAL_RAW_PRICE_OPERATION_CONFLICT'});
+  expect(await call("SELECT public.process_fiscal_raw_price($1,$2,$3,$4,$5,$6,$7) r",[randomUUID(),...payload.slice(1)])).toMatchObject({success:false,error:'FISCAL_RAW_PRICE_SOURCE_CHANGED'});
+  expect((await q("SELECT unit_cost::float8 cost FROM private.stock_count_raw_price($1,ARRAY[$2]::uuid[],statement_timestamp())",[ids.branchA,priced]))[0].cost).toBe(8.123456);
+  const secondBasis=await call("SELECT public.get_fiscal_raw_price_state($1,$2) r",[ids.branchA,priced]) as Result&{source_digest:string};
+  const secondId=randomUUID();
+  expect(await call("SELECT public.process_fiscal_raw_price($1,$2,$3,$4,$5,$6,$7) r",[secondId,ids.branchA,priced,day,secondBasis.source_digest,8.123499,'QA second exact approved price'])).toMatchObject({success:true,replay:false,unit_cost:8.123499});
+  expect(await post()).toMatchObject({success:true,replay:true,unit_cost:8.123456});
+  expect((await q("SELECT unit_cost::float8 cost FROM private.stock_count_raw_price($1,ARRAY[$2]::uuid[],statement_timestamp())",[ids.branchA,priced]))[0].cost).toBe(8.123499);
+  expect(Number((await q("SELECT count(*) n FROM public.raw_material_price_events WHERE raw_material_id=$1",[priced]))[0].n)).toBe(eventCount+2);
+  expect(await revision()).toBe(r0+2);
+  // Separate ordinary catalog change is still captured by its original trigger.
+  const ordinaryCount=Number((await q("SELECT count(*) n FROM public.raw_material_price_events WHERE raw_material_id=$1",[ordinaryRaw]))[0].n);
+  await q("UPDATE public.raw_materials SET default_cost=9 WHERE id=$1",[ordinaryRaw]);
+  expect(Number((await q("SELECT count(*) n FROM public.raw_material_price_events WHERE raw_material_id=$1",[ordinaryRaw]))[0].n)).toBe(ordinaryCount+1);
+  const fresh=await call("SELECT public.get_fiscal_raw_price_state($1,$2) r",[ids.branchA,priced]) as Result&{source_digest:string};
+  expect(await call("SELECT public.process_fiscal_raw_price($1,$2,$3,$4,$5,$6,$7) r",[randomUUID(),ids.branchA,priced,oldDay,fresh.source_digest,9,'QA stale old day'])).toMatchObject({success:false,error:'FISCAL_RAW_PRICE_DATE_UNVERIFIED'});
+  expect(await call("SELECT public.get_fiscal_raw_price_state($1,$2) r",[ids.branchA,priced],ids.users.cashier_b)).toMatchObject({success:false,error:'NOT_ALLOWED'});
+  await db.query('SAVEPOINT raw_price_receipt_failure');try{
+   await q("CREATE FUNCTION private.qa_raw_price_receipt_fail() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'QA_RAW_PRICE_RECEIPT_FAILURE'; END $f$; CREATE TRIGGER qa_raw_price_receipt_fail BEFORE INSERT ON private.fiscal_raw_price_operation FOR EACH ROW EXECUTE FUNCTION private.qa_raw_price_receipt_fail();");
+   await expect(call("SELECT public.process_fiscal_raw_price($1,$2,$3,$4,$5,$6,$7) r",[randomUUID(),ids.branchA,priced,day,fresh.source_digest,9,'QA rollback price'])).rejects.toThrow();
+   expect(await revision()).toBe(r0+2);
+   expect(Number((await q("SELECT count(*) n FROM public.raw_material_price_events WHERE raw_material_id=$1",[priced]))[0].n)).toBe(eventCount+2);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT raw_price_receipt_failure');await db.query('RELEASE SAVEPOINT raw_price_receipt_failure');}
+  expect((await q('SELECT md5(to_jsonb(c)::text) d FROM public.daily_closes c WHERE id=$1',[oldClose]))[0].d).toBe(oldDigest);
+  expect((await q("SELECT has_function_privilege('anon','public.process_fiscal_raw_price(uuid,uuid,uuid,date,text,numeric,text)','execute') anon,has_function_privilege('service_role','public.process_fiscal_raw_price(uuid,uuid,uuid,date,text,numeric,text)','execute') service"))[0]).toEqual({anon:false,service:false});
+ });
+
 });

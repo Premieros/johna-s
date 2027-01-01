@@ -402,6 +402,37 @@ describe.skipIf(!local)('inactive exact receipt period treasury selector',()=>{
    expect(denied.count,query).toBe(0);expect(denied.error,query).toContain('FISCAL_SERVICE_WRITE_REQUIRES_DATED_RPC');
   }
   expect(await serviceDml('UPDATE public.treasury_accounts SET opening_balance=opening_balance WHERE id=$1',[ids.treasuryBankB])).toEqual({count:1,error:null});
+
+  // New owner-observed source families share both exact write fences.
+  expect((await db.query("SELECT table_name FROM private.fiscal_direct_rls_coverage WHERE table_name=ANY($1::text[]) ORDER BY table_name",[['approval_requests','inventory_unit_entries','raw_material_price_events','supplier_payment_allocations']])).rows.map(x=>x.table_name)).toEqual(['approval_requests','inventory_unit_entries','raw_material_price_events','supplier_payment_allocations']);
+  const rawA=randomUUID(),rawB=randomUUID(),unitA=randomUUID(),unitB=randomUUID();
+  for(const [raw,unit,branch] of [[rawA,unitA,ids.branchA],[rawB,unitB,ids.branchB]]){
+   await db.query("INSERT INTO public.raw_materials(id,code,name,branch_id,default_cost,is_active) VALUES($1,$2,'QA observed scope raw',$3,0,true)",[raw,randomUUID(),branch]);
+   await db.query("INSERT INTO public.inventory_units(id,code,name,unit_type,branch_id,is_active) VALUES($1,$2,'QA observed scope unit','ready',$3,true)",[unit,randomUUID(),branch]);
+  }
+  const priceSql="INSERT INTO public.raw_material_price_events(raw_material_id,branch_id,unit_cost,reference_number) VALUES($1,$2,3,'QA service scope price')";
+  expect((await serviceDml(priceSql,[rawA,ids.branchA])).error).toContain('FISCAL_SERVICE_WRITE_REQUIRES_DATED_RPC');
+  expect((await serviceDml(priceSql,[rawA,ids.branchB])).error).toContain('FISCAL_OBSERVED_SOURCE_RELATION_MISMATCH');
+  expect(await serviceDml(priceSql,[rawB,ids.branchB])).toMatchObject({count:1,error:null});
+  const entrySql="INSERT INTO public.inventory_unit_entries(unit_id,branch_id,warehouse_id,quantity,unit_cost,entry_type,reference_type) VALUES($1,$2,$3,1,3,'addition','QA')";
+  expect((await serviceDml(entrySql,[unitA,ids.branchA,ids.whA])).error).toContain('FISCAL_SERVICE_WRITE_REQUIRES_DATED_RPC');
+  expect((await serviceDml(entrySql,[unitA,ids.branchB,ids.whB])).error).toContain('FISCAL_OBSERVED_SOURCE_RELATION_MISMATCH');
+  expect(await serviceDml(entrySql,[unitB,ids.branchB,ids.whB])).toMatchObject({count:1,error:null});
+  const approvalSql="INSERT INTO public.approval_requests(branch_id,requester_id,action_type,entity_type,entity_id,reason) VALUES($1,$2,'discount','order',$3,'QA branch scope')";
+  expect((await runAs(db,ids.users.owner,approvalSql,[ids.branchA,ids.users.owner,ids.rows.orders.own])).error).toContain('FISCAL_DIRECT_WRITE_REQUIRES_DATED_RPC');
+  expect((await serviceDml(approvalSql,[ids.branchB,ids.users.cashier_b,ids.rows.orders.own])).error).toContain('FISCAL_OBSERVED_SOURCE_RELATION_MISMATCH');
+  expect(await serviceDml(approvalSql,[ids.branchB,ids.users.cashier_b,ids.rows.orders.other])).toMatchObject({count:1,error:null});
+  const allocationSql="INSERT INTO public.supplier_payment_allocations(supplier_payment_id,branch_id,supplier_id,target_type,purchase_id,target_reference,event_type,amount,reason_code) VALUES($1,$2,$3,'purchase',$4,'QA fixture allocation','apply',1,'QA')";
+  // Existing service ACL does not permit direct allocation INSERT; retain
+  // denial instead of granting it only to exercise the fiscal trigger.
+  expect((await db.query("SELECT has_table_privilege('service_role','public.supplier_payment_allocations','INSERT') allowed")).rows[0].allowed).toBe(false);
+  expect((await serviceDml(allocationSql,[ids.rows.supplier_payments.own,ids.branchA,ids.suppA,ids.purchA])).error).toContain('permission denied');
+  expect((await serviceDml(allocationSql,[ids.rows.supplier_payments.own,ids.branchB,ids.suppB,ids.purchB])).error).toContain('permission denied');
+  await db.query('SAVEPOINT observed_allocation_relation');try{
+   // Exercise the additional relation fence with the owned synthetic DB
+   // migration identity, not by widening its original service permissions.
+   await expect(db.query(allocationSql,[ids.rows.supplier_payments.own,ids.branchB,ids.suppB,ids.purchB])).rejects.toThrow('FISCAL_OBSERVED_SOURCE_RELATION_MISMATCH');
+  }finally{await db.query('ROLLBACK TO SAVEPOINT observed_allocation_relation');await db.query('RELEASE SAVEPOINT observed_allocation_relation');}
   expect((await db.query("SELECT count(*)::int n FROM private.fiscal_direct_rls_coverage c JOIN pg_class rel ON rel.relname=c.table_name JOIN pg_namespace ns ON ns.oid=rel.relnamespace AND ns.nspname='public' JOIN pg_trigger t ON t.tgrelid=rel.oid WHERE t.tgname='fiscal_service_source_write_guard' AND t.tgenabled='O'")).rows[0].n).toBe(coverage);
   expect((await db.query("SELECT has_function_privilege('service_role','private.fiscal_service_source_write_guard()','EXECUTE') ok")).rows[0].ok).toBe(false);
   expect((await db.query("SELECT (SELECT md5(to_jsonb(s)::text) FROM public.sales s WHERE id=$1) sale,(SELECT md5(to_jsonb(p)::text) FROM public.purchases p WHERE id=$2) purchase,(SELECT md5(to_jsonb(i)::text) FROM public.sale_items i WHERE id=$3) item,(SELECT md5(to_jsonb(t)::text) FROM public.treasury_accounts t WHERE id=$4) treasury",[ids.saleA,ids.purchA,ids.rows.sale_items.own,cashAccount])).rows).toEqual(directBefore.rows);

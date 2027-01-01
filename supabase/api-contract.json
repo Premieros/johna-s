@@ -1,5 +1,5 @@
 {
-  "generated_at": "2027-01-01T21:30:46.889Z",
+  "generated_at": "2027-01-01T23:16:52.049Z",
   "source": "scripts/db/gen-contract.js (extracted from src/api/domains + src)",
   "rpcs": [
     {
@@ -677,6 +677,14 @@
       ]
     },
     {
+      "name": "get_fiscal_closed_dashboard_summary",
+      "params": [
+        "branch_id",
+        "from",
+        "to"
+      ]
+    },
+    {
       "name": "get_fiscal_count_document_state",
       "params": [
         "action",
@@ -825,6 +833,13 @@
         "branch_id",
         "raw_material_id",
         "warehouse_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_raw_price_state",
+      "params": [
+        "branch_id",
+        "raw_material_id"
       ]
     },
     {
@@ -1600,6 +1615,18 @@
         "stock_digest",
         "unit_id",
         "warehouse_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_raw_price",
+      "params": [
+        "branch_id",
+        "business_date",
+        "note",
+        "operation_id",
+        "raw_material_id",
+        "source_digest",
+        "unit_cost"
       ]
     },
     {
