@@ -158,7 +158,7 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
   const docChoice={mode:'document_candidate',document_date:'2021-01-01',reference:'QA explicit account opening documentary candidate',document_amount:'0',document_currency:'EGP'};
   expect((await runAsPersist(db,ids.users.owner,saveEvidence,[ids.branchA,evidence.scope_reference,evidence.scope_digest,randomUUID(),JSON.stringify({[cashEvidenceKey]:docChoice})])).rows[0]?.r).toMatchObject({success:true,saved_document_candidates:1});
   expect((await runAs(db,ids.users.super_admin,dryCall,dryArgs)).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_HOLDINGS_SCOPE_UNKNOWN'});
-  const dry=(await runAsPersist(db,ids.users.owner,dryCall,dryArgs)).rows[0]?.r;
+  const dry=(await runAsPersist(db,ids.users.owner,dryCall,dryArgs)).rows[0]?.r as Record<string,unknown>;
   expect(dry,JSON.stringify(dry)).toMatchObject({success:true,source_class:'late_coordinate_review',pinned_consistent_days:1,unresolved_old_dates:2,owner_reporting_document_choices_bound:1,owner_reporting_zero_choices_bound:0,replay:false,
    known_obligations_preserved:true,owner_document_independently_verified:false,historical_amounts_verified:false,whole_holdings_assessed:false,
    registry_revision_scope_complete:false,writer_fence_complete:false,archive_complete:false,owner_confirmation_available:false,ready:false,opening_applied:false,receipt_created:false});
