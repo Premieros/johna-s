@@ -4,27 +4,30 @@ import {useBranches} from '@/hooks/useBranches';
 import {proposedMinor} from './ProspectiveOpeningDraft';
 import {LateOwnerOpeningDraft} from './LateOwnerOpeningDraft';
 
-type Plan=NonNullable<Awaited<ReturnType<typeof accounting.previewFiscalOwnerOpening>>['data']>;
+type Plan=NonNullable<Awaited<ReturnType<typeof accounting.previewFiscalOwnerPeriodOpening>>['data']>;
 type LateArchive=NonNullable<Awaited<ReturnType<typeof accounting.prepareFiscalLateObservedArchive>>['data']>;
-type SourceProgress=NonNullable<Awaited<ReturnType<typeof accounting.advanceFiscalOwnerSourcePlan>>['data']>;
+type SourceProgress=NonNullable<Awaited<ReturnType<typeof accounting.advanceFiscalOwnerPeriodSourcePlan>>['data']>;
+type Capture=NonNullable<Awaited<ReturnType<typeof accounting.prepareFiscalPeriodCapture>>['data']>;
 type Choice={mode:'carry_known'|'owner_adjusted'|'default_zero_unverified'|'owner_cash_count_candidate'|'owner_external_statement_candidate';reason:string;amount?:number;opening_date?:string};
 const categories=[
  ['cash','نقدي','Cash'],['bank','بنك','Bank'],['card','فيزا','Card'],
  ['employee_receivable','مديونيات الموظفين','Employee receivables'],
  ['supplier_payable','مديونيات الموردين','Supplier payables'],['stock','المخزون','Stock']
 ] as const;
-export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:string;day:string;ar:boolean;onBoundDay:(day:string|null)=>void}){
+export function BoundOwnerOpeningReview({branch,periodStart,day,ar,onBoundDay}:{branch:string;periodStart:string;day:string;ar:boolean;onBoundDay:(day:string|null)=>void}){
  const {branches}=useBranches();
  const [plan,setPlan]=useState<Plan|null>(null),[error,setError]=useState(false),[busy,setBusy]=useState(false);
  const [choices,setChoices]=useState<Record<string,Record<string,{mode:string;reason:string;amount:string}>>>({});
  const [validated,setValidated]=useState(false);
  const [sourceProgress,setSourceProgress]=useState<SourceProgress|null>(null),[sourceMessage,setSourceMessage]=useState('');
  const [captureUnavailable,setCaptureUnavailable]=useState(false),[lateArchive,setLateArchive]=useState<LateArchive|null>(null);
+ const [capture,setCapture]=useState<Capture|null>(null);
+ const captureRequest=useRef<string|null>(null);
  const lateRequest=useRef<string|null>(null);
  const sourceRequest=useRef<string|null>(null);
  const generation=useRef(0);
  const controller=useRef<AbortController|null>(null);
- useEffect(()=>{generation.current++;controller.current?.abort();sourceRequest.current=null;lateRequest.current=null;setCaptureUnavailable(false);setLateArchive(null);setSourceProgress(null);setSourceMessage('');setPlan(null);setChoices({});setValidated(false);setError(false);setBusy(false);},[branch,day]);
+ useEffect(()=>{generation.current++;controller.current?.abort();sourceRequest.current=null;lateRequest.current=null;captureRequest.current=null;setCapture(null);setCaptureUnavailable(false);setLateArchive(null);setSourceProgress(null);setSourceMessage('');setPlan(null);setChoices({});setValidated(false);setError(false);setBusy(false);},[branch,periodStart,day]);
  useEffect(()=>()=>{generation.current++;controller.current?.abort();onBoundDay(null);},[onBoundDay]);
  const label=(a:string,b:string)=>ar?a:b;
  const nextOpeningDay=()=>{const d=new Date(day+'T00:00:00Z');if(!Number.isFinite(d.getTime()))return null;d.setUTCDate(d.getUTCDate()+1);return d.toISOString().slice(0,10);};
@@ -35,17 +38,19 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
   setBusy(true);setError(false);setValidated(false);setSourceMessage('');
   try{
    for(let batch=0;batch<10;batch++){
-    const result=await accounting.advanceFiscalOwnerSourcePlan({p_branch_id:branch,p_through_date:day,p_request_id:requestId,p_limit:20},abort.signal);
+    const result=await accounting.advanceFiscalOwnerPeriodSourcePlan({p_branch_id:branch,p_period_start:periodStart,p_through_date:day,p_request_id:requestId,p_limit:20},abort.signal);
     if(token!==generation.current)return;
     const p=result.data;
     if(result.error||p?.success!==true){
      const code=p?.error||result.error?.message||'FISCAL_SOURCE_PLAN_UNAVAILABLE';
      if(code.includes('FISCAL_OPENING_CAPTURE_UNAVAILABLE')){setCaptureUnavailable(true);setPlan(null);setChoices({});setSourceProgress(null);onBoundDay(null);setSourceMessage(label('لا توجد لقطة مصدر معتمدة قبل نهاية الفترة. لم تُنشأ بيانات بديلة أو أرصدة صفرية.','No source capture is available from before the period cutoff. No substitute records or zero balances were created.'));}
+     else if(code.includes('FISCAL_PERIOD_SELECTION_MISMATCH'))setSourceMessage(label('تاريخ بداية الفترة مختلف عن اللقطة المحفوظة. اختر الفترة الأصلية لعرضها؛ لم يُعتمد أي افتتاح.','The selected start differs from the saved capture. Select its original period to review; no opening was approved.'));
+     else if(code.includes('FISCAL_PERIOD_PREDECESSOR_NOT_READY'))setSourceMessage(label('الفترة السابقة أو نطاق الفروع لم يُثبت إغلاقه بالكامل؛ لا يمكن تجهيز افتتاح تالٍ بعد.','The previous period or all branch scope is not confirmed closed; the next opening cannot be prepared yet.'));
      else setSourceMessage(label('تعذر استكمال المصادر أو تغيرت البيانات. أعد الفحص؛ لم يُفتح أي رصيد.','Source preparation could not complete or became stale. Review again; no opening was applied.'));
      sourceRequest.current=null;return;
     }
     const total=p.candidate_count,processed=p.processed,verified=p.verified_selected_sources,unresolved=p.unresolved_sources;
-    if(p.ready!==false||p.whole_holdings_assessed!==false||p.opening_applied!==false||p.receipt_created!==false
+    if(p.requested_period_start!==periodStart||p.historical_range_certified!==false||typeof p.selected_start_bound!=='boolean'||p.ready!==false||p.whole_holdings_assessed!==false||p.opening_applied!==false||p.receipt_created!==false
       ||typeof total!=='number'||typeof processed!=='number'||typeof verified!=='number'||typeof unresolved!=='number'
       ||![total,processed,verified,unresolved].every(n=>Number.isInteger(n)&&n>=0)||processed>total||verified+unresolved!==processed
       ||(p.scan_complete===true&&(!p.coverage_available||processed!==total))){
@@ -57,9 +62,28 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
   }catch{if(token===generation.current)setSourceMessage(label('تعذر استكمال المصادر.','Source preparation could not complete.'));}
   finally{if(token===generation.current)setBusy(false);}
  }
+ async function prepareCapture(){
+  if(busy)return;
+  const token=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;
+  const requestId=captureRequest.current??crypto.randomUUID();captureRequest.current=requestId;
+  setBusy(true);setSourceMessage('');
+  try{
+   const result=await accounting.prepareFiscalPeriodCapture({p_branch_id:branch,p_period_start:periodStart,p_through_date:day,p_request_id:requestId},abort.signal);
+   if(token!==generation.current)return;
+   const p=result.data,s=p?.summary;
+   if(result.error||p?.success!==true||!p.capture_reference||!p.captured_at||p.period_start!==periodStart||p.through_date!==day
+    ||p.pre_cutoff_capture!==true||p.historically_certified!==false||p.whole_holdings_assessed!==false||p.ready!==false||p.owner_confirmation_available!==false||p.opening_applied!==false||p.receipt_created!==false
+    ||!s||s.historical_nonoperation_certified!==false||![s.branches,s.expected_prior_days,s.pinned_prior_days,s.uncovered_prior_days].every(n=>Number.isInteger(n)&&n>=0)||s.branches===0||s.pinned_prior_days+s.uncovered_prior_days!==s.expected_prior_days){
+    setSourceMessage(label('تعذر حفظ لقطة المصدر قبل نهاية الفترة؛ لم تُغلق الفترة.','Could not capture the source before cutoff; the period was not sealed.'));return;
+   }
+   setCapture(p);setCaptureUnavailable(false);setLateArchive(null);setSourceProgress(null);setPlan(null);setChoices({});setValidated(false);onBoundDay(null);
+   sourceRequest.current=null;lateRequest.current=null;
+  }catch{if(token===generation.current)setSourceMessage(label('تعذر حفظ لقطة المصدر.','Source capture could not be saved.'));}
+  finally{if(token===generation.current)setBusy(false);}
+ }
  async function prepareLateArchive(){
   if(busy||!captureUnavailable)return;
-  const start=day.endsWith('-12-31')?day.slice(0,4)+'-01-01':day.slice(0,7)+'-01';
+  const start=periodStart;
   const token=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;
   const requestId=lateRequest.current??crypto.randomUUID();lateRequest.current=requestId;
   setBusy(true);setLateArchive(null);setSourceMessage('');
@@ -107,11 +131,11 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
   const token=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;
   setBusy(true);setError(false);setValidated(false);
   try{
-   const result=await accounting.previewFiscalOwnerOpening({p_branch_id:branch,p_through_date:day,p_expected_digest:check?plan!.source_digest!:null,p_choices:packet},abort.signal);
+   const result=await accounting.previewFiscalOwnerPeriodOpening({p_branch_id:branch,p_period_start:periodStart,p_through_date:day,p_expected_digest:check?plan!.source_digest!:null,p_choices:packet},abort.signal);
    if(token!==generation.current)return;
    const p=result.data;
    if(p?.error==='FISCAL_OPENING_CAPTURE_UNAVAILABLE')setCaptureUnavailable(true);
-   if(result.error||p?.success!==true||p.through_date!==day||p.ready!==false||p.owner_confirmation_available!==false||p.opening_applied!==false||p.receipt_created!==false||!p.source_digest||!p.proposals?.[branch]||Object.keys(p.proposals).some(id=>!branches.some(b=>b.id===id&&b.is_active))){
+   if(result.error||p?.success!==true||p.requested_period_start!==periodStart||p.historical_range_certified!==false||typeof p.selected_start_bound!=='boolean'||p.through_date!==day||p.ready!==false||p.owner_confirmation_available!==false||p.opening_applied!==false||p.receipt_created!==false||!p.source_digest||!p.proposals?.[branch]||Object.keys(p.proposals).some(id=>!branches.some(b=>b.id===id&&b.is_active))){
     setPlan(null);onBoundDay(null);setChoices({});setError(true);return;
    }
    if(check&&(!p.proposal_digest||p.source_digest!==plan?.source_digest||Object.entries(packet).some(([id,entries])=>Object.entries(entries).some(([category,choice])=>{
@@ -129,8 +153,10 @@ export function BoundOwnerOpeningReview({branch,day,ar,onBoundDay}:{branch:strin
  }
  return <section data-testid="bound-owner-opening-review" className="space-y-2 rounded border border-ui-border p-3">
   <h3 className="font-bold">{label('مراجعة افتتاح المؤسسة من المصدر','Review organization opening from source')}</h3>
-  <p>{label('مراجعة الأرصدة المرتبطة بالمصدر فقط. لا يمكن حفظ أو اعتماد أي إغلاق هنا.','Source-bound review only. No close or opening can be saved or approved here.')}</p>
+  <p>{label('مراجعة الأرصدة المرتبطة بالمصدر فقط. يمكن حفظ اقتراح للمراجعة، دون اعتماد أي إغلاق.','Source-bound review only. A review proposal may be saved, but no close or opening is approved here.')}</p>
   <p className="text-sm">{label('يمكن للمالك اقتراح النقدي المجرد عند بداية الفترة أو مبلغ كشف البنك وتسوية الفيزا. الاقتراح لا يغيّر قفلة أو مديونية مثبتة.','The owner may propose counted opening cash or a bank/card statement amount. The proposal never changes a recorded closing or obligation.')}</p>
+  <button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={()=>void prepareCapture()}>{label('حفظ لقطة المصدر قبل نهاية الفترة','Capture source before cutoff')}</button>
+  {capture?.summary&&<p role="status" data-testid="fiscal-period-precutoff-capture">{label('لقطة مصدر محفوظة قبل النهاية؛ لم يُغلق أي حساب','Pre-cutoff source captured; no account closed')} · {capture.captured_at} · {label('أيام سابقة مثبتة','Pinned prior dates')}: {capture.summary.pinned_prior_days} / {capture.summary.expected_prior_days} · {label('أيام بلا إثبات','Uncovered dates')}: {capture.summary.uncovered_prior_days}</p>}
   <button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={()=>void prepareSources()}>{sourceProgress&&!sourceProgress.scan_complete?label('استكمال تجهيز المصادر','Continue source preparation'):label('تجهيز المصادر المتاحة','Prepare available sources')}</button>
   {sourceProgress&&<p role="status" data-testid="fiscal-source-plan-progress">{label('المصادر المفحوصة','Sources checked')}: {sourceProgress.processed} / {sourceProgress.candidate_count} · {label('أدلة محددة مثبتة','Selected proofs verified')}: {sourceProgress.verified_selected_sources} · {label('غير محسومة','Unresolved')}: {sourceProgress.unresolved_sources}. {sourceProgress.scan_complete?label('انتهى فحص المصادر؛ لم تُثبت كل الأرصدة.','Source scan complete; not all holdings verified.'):label('يمكن استكمال الفحص.','Preparation can continue.')}</p>}
   {sourceMessage&&<p role="alert">{sourceMessage}</p>}

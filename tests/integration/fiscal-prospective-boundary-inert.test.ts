@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import type pg from 'pg';
 import {getDbUrl,openDb} from './db';
-import {canImpersonate,seedRlsFixture,type RlsIds} from './rls';
+import {canImpersonate,runAs,runAsPersist,seedRlsFixture,type RlsIds} from './rls';
 const url=getDbUrl();
 const local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname);
 type Result={success:boolean;error?:string;capture_id?:string;receipt_id?:string;replay?:boolean};
@@ -54,12 +54,37 @@ describe.skipIf(!local)('inactive prospective owner cutoff and separate reportin
   // cutoff. No clock override, no customer records. Other actual writer tests
   // separately exercise canonical day close; this metadata test constructs a
   // synthetic terminal saved report only after the real cutoff.
-  await db.query("UPDATE public.branch_settings SET business_day_mode='fixed_time',business_day_start=(date_trunc('second',statement_timestamp()-interval '30 minutes') AT TIME ZONE 'Africa/Cairo')::time,business_day_end=(date_trunc('second',statement_timestamp()+interval '8 seconds') AT TIME ZONE 'Africa/Cairo')::time WHERE branch_id=$1",[ids.branchA]);
+  await db.query("UPDATE public.branch_settings SET business_day_mode='fixed_time',business_day_start=(date_trunc('second',statement_timestamp()-interval '30 minutes') AT TIME ZONE 'Africa/Cairo')::time,business_day_end=(date_trunc('second',statement_timestamp()+interval '15 seconds') AT TIME ZONE 'Africa/Cairo')::time WHERE branch_id=$1",[ids.branchA]);
   day=(await db.query<{d:string}>('SELECT private.current_fixed_business_date($1,statement_timestamp())::text d',[ids.branchA])).rows[0].d;
   const bounds=(await db.query<{cutoff:Date;start:Date}>("SELECT private.business_day_fixed_cutoff($1,$2) cutoff,($2::date+(SELECT business_day_start FROM public.branch_settings WHERE branch_id=$1)) AT TIME ZONE 'Africa/Cairo' AS start",[ids.branchA,day])).rows[0];
   cutoff=bounds.cutoff;start=bounds.start;
   await db.query('INSERT INTO public.business_day_state(branch_id,business_date,started_at) VALUES($1,$2,$3) ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at',[ids.branchA,day,start]);
   await db.query('INSERT INTO private.fiscal_period_registry(branch_id,organization_id,evidence_revision) VALUES($1,$2,0)',[ids.branchA,org]);
+  // Actual authenticated owner entry, separate rollback fixture for selected
+  // date range. The saved originals remain untouched and no receipt is made.
+  await db.query('SAVEPOINT selected_period_capture');
+  try{
+   const prior=(await db.query<{start:string;recorded:string}>('SELECT ($1::date-2)::text start,($1::date-2)::text recorded',[day])).rows[0];
+   await db.query('UPDATE private.fiscal_period_registry SET first_period_start=$2 WHERE branch_id=$1',[ids.branchA,prior.start]);
+   const source=(await db.query<{id:string}>(`INSERT INTO public.daily_closes(branch_id,business_date,status,created_at,closed_at,report_snapshot)
+    VALUES($1,$2,'closed',($2::date+time '22:01') AT TIME ZONE 'Africa/Cairo',($2::date+time '22:01') AT TIME ZONE 'Africa/Cairo',
+     jsonb_build_object('success',true,'business_day_mode','fixed_time','window_start',$2::date::text||'T08:00:00+02:00','window_end',$2::date::text||'T22:00:00+02:00',
+     'cash_after_outflows',0,'payment_methods','[]'::jsonb)) RETURNING id`,[ids.branchA,prior.recorded])).rows[0].id;
+   const prepare='SELECT public.prepare_fiscal_period_capture($1,$2,$3,$4) r',args=[ids.branchA,prior.start,day,randomUUID()];
+   expect((await runAs(db,ids.users.branch_manager,prepare,args)).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_OWNER_REQUIRED'});
+   expect((await runAs(db,ids.users.super_admin,prepare,args)).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_OWNER_REQUIRED'});
+   const prepared=(await runAsPersist(db,ids.users.owner,prepare,args)).rows[0]?.r;
+   expect(prepared,JSON.stringify(prepared)).toMatchObject({success:true,period_start:prior.start,through_date:day,pre_cutoff_capture:true,historically_certified:false,whole_holdings_assessed:false,ready:false,owner_confirmation_available:false,opening_applied:false,receipt_created:false,summary:{branches:1,expected_prior_days:2,pinned_prior_days:1,uncovered_prior_days:1,historical_nonoperation_certified:false}});
+   expect(JSON.stringify(prepared)).not.toContain(source);
+   expect((await runAs(db,ids.users.owner,prepare,args)).rows[0]?.r).toEqual(prepared);
+   expect((await runAs(db,ids.users.owner,prepare,[ids.branchA,prior.start,day,randomUUID()])).rows[0]?.r).toEqual(prepared);
+   const earlier=(await db.query<{d:string}>('SELECT ($1::date-3)::text d',[day])).rows[0].d;
+   expect((await runAs(db,ids.users.owner,prepare,[ids.branchA,earlier,day,args[3]])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_PERIOD_SELECTION_CONFLICT'});
+   expect((await runAs(db,ids.users.owner,'SELECT public.advance_fiscal_owner_period_source_plan($1,$2,$3,$4,$5) r',[ids.branchA,earlier,day,randomUUID(),1])).rows[0]?.r).toMatchObject({success:false,error:'FISCAL_PERIOD_SELECTION_MISMATCH'});
+   const pin=(await db.query('SELECT daily_close_id,source_digest FROM private.fiscal_prospective_old_daily_close_pin WHERE capture_id=$1',[prepared.capture_reference])).rows;
+   expect(pin).toEqual([{daily_close_id:source,source_digest:expect.stringMatching(/^[0-9a-f]{32}$/)}]);
+   expect(await receipts()).toBe(0);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT selected_period_capture');await db.query('RELEASE SAVEPOINT selected_period_capture');}
   request=randomUUID();
   expect(await capture(ids.users.branch_manager)).toMatchObject({success:false,error:'FISCAL_OWNER_REQUIRED'});
   const captured=await capture(ids.users.owner);expect(captured).toMatchObject({success:true,ready:false,replay:false});cap=captured.capture_id!;

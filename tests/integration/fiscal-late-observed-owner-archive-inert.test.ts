@@ -198,6 +198,23 @@ describe.skipIf(!local)('actual authenticated late-observed original close archi
   await refused('SELECT private.fiscal_assert_open_date($1,$2,$3)',[org,ids.branchA,lateThrough],'FISCAL_PROSPECTIVE_PERIOD_FROZEN');
   await refused('SELECT private.fiscal_assert_open_date($1,$2,$3)',[org,ids.branchA,secondEnd],'FISCAL_PROSPECTIVE_PERIOD_FROZEN');
   await db.query('SELECT private.fiscal_assert_open_date($1,$2,$3)',[org,ids.branchA,secondNext]);
+  // A following owner preparation must not be admitted by merely inserting
+  // a structural receipt. This explicit synthetic registry boundary models
+  // an actually committed predecessor only within the rolled-back fixture.
+  const thirdEnd='2021-02-28',thirdPrepare='SELECT public.prepare_fiscal_late_observed_archive($1,$2,$3,$4) r';
+  const thirdArgs=[ids.branchA,secondNext,thirdEnd,randomUUID()];
+  expect((await db.query('SELECT private.fiscal_period_preparation_allowed($1,$2,$3,$4) allowed',[org,thirdEnd,[ids.branchA],secondNext])).rows[0].allowed).toBe(false);
+  expect((await runAs(db,ids.users.owner,thirdPrepare,thirdArgs)).rows[0]?.r).toMatchObject({success:false});
+  await db.query('SAVEPOINT explicit_committed_predecessor_fixture');try{
+   await db.query('UPDATE private.fiscal_period_registry SET sealed_through=$2 WHERE branch_id=$1',[ids.branchA,secondEnd]);
+   expect((await db.query('SELECT private.fiscal_period_preparation_allowed($1,$2,$3,$4) allowed',[org,thirdEnd,[ids.branchA],secondNext])).rows[0].allowed).toBe(true);
+   expect((await db.query('SELECT private.fiscal_period_preparation_allowed($1,$2,$3,$4) allowed',[org,thirdEnd,[ids.branchA],lateNext])).rows[0].allowed).toBe(false);
+   expect((await runAs(db,ids.users.owner,thirdPrepare,[ids.branchA,lateNext,thirdEnd,randomUUID()])).rows[0]?.r).toMatchObject({success:false});
+   const third=(await runAsPersist(db,ids.users.owner,thirdPrepare,thirdArgs)).rows[0]?.r;
+   expect(third,JSON.stringify(third)).toMatchObject({success:true,period_start:secondNext,through_date:thirdEnd,archive_class:'late_observed_saved_closes',pre_cutoff_capture:false,historically_certified:false,receipt_created:false,summary:{branch_count:1,expected_days:28,missing_saved_close:28}});
+   expect((await runAs(db,ids.users.owner,dayReport,[ids.branchA,start])).rows[0]?.r).toMatchObject({success:true,fiscal_source:'immutable_late_archive_original',cash_after_outflows:0});
+   expect((await db.query('SELECT count(*)::int n FROM private.fiscal_prospective_receipt WHERE organization_id=$1',[org])).rows[0].n).toBe(2);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT explicit_committed_predecessor_fixture');await db.query('RELEASE SAVEPOINT explicit_committed_predecessor_fixture');}
   await refused("UPDATE private.fiscal_prospective_receipt SET choices='{}' WHERE id=$1",[lateId],'FISCAL');
  });
 });

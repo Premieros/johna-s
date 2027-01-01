@@ -67,6 +67,16 @@
       ]
     },
     {
+      "name": "advance_fiscal_owner_period_source_plan",
+      "params": [
+        "branch_id",
+        "limit",
+        "period_start",
+        "request_id",
+        "through_date"
+      ]
+    },
+    {
       "name": "advance_fiscal_owner_source_plan",
       "params": [
         "branch_id",
@@ -1265,11 +1275,30 @@
       ]
     },
     {
+      "name": "prepare_fiscal_period_capture",
+      "params": [
+        "branch_id",
+        "period_start",
+        "request_id",
+        "through_date"
+      ]
+    },
+    {
       "name": "preview_fiscal_owner_opening",
       "params": [
         "branch_id",
         "choices",
         "expected_digest",
+        "through_date"
+      ]
+    },
+    {
+      "name": "preview_fiscal_owner_period_opening",
+      "params": [
+        "branch_id",
+        "choices",
+        "expected_digest",
+        "period_start",
         "through_date"
       ]
     },
