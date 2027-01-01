@@ -44,6 +44,7 @@ describe.skipIf(!local)('owner-only opening evidence proposals, not operational 
   expect(await save(ids.users.branch_manager,s,randomUUID(),{[a.key]:{mode:'unavailable'}})).toMatchObject({success:false,error:'FISCAL_REVIEW_OWNER_REQUIRED'});
   expect(await save(ids.users.owner,s,randomUUID(),{[a.key]:{mode:'new_reporting_zero'}})).toMatchObject({success:false,error:'OWNER_OPENING_ZERO_NOT_ALLOWED'});
   expect(await save(ids.users.owner,s,randomUUID(),{[a.key]:{mode:'document_candidate',amount:18.45,document_date:'2025-02-02',reference:'Count 1'}})).toMatchObject({success:false,error:'OWNER_OPENING_DOCUMENT_INVALID'});
+  expect(await save(ids.users.owner,s,randomUUID(),{[a.key]:{mode:'document_candidate',amount:18.45,document_date:end,reference:'01234567890123'}})).toMatchObject({success:false,error:'OWNER_OPENING_DOCUMENT_INVALID'});
   expect(await save(ids.users.owner,s,randomUUID(),{['f'.repeat(32)]:{mode:'unavailable'}})).toMatchObject({success:false,error:'OWNER_OPENING_ACCOUNT_UNKNOWN'});
   const choices={[a.key]:{mode:'document_candidate',amount:18.45,document_date:end,reference:'Count 1'},[z.key]:{mode:'new_reporting_zero'}};
   const id=randomUUID();const saved=await save(ids.users.owner,s,id,choices);expect(saved,JSON.stringify(saved)).toMatchObject({success:true,count:2,proposal_only:true,operational_balance_changed:false,period_sealed:false,historically_certified:false});

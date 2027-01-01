@@ -42,7 +42,7 @@ export function OwnerOpeningCandidates({branch,from,to,ar}:{branch:string;from:s
   for(const row of scope?.rows??[]){
    const x=draft[row.key];if(!x?.mode)continue;
    if(x.mode==='document_candidate'){
-    if(!/^-?\d+(\.\d{1,2})?$/.test(x.amount)||!Number.isFinite(Number(x.amount))||Math.abs(Number(x.amount))>999999999999.99||row.account_type==='cash'&&Number(x.amount)<0||![to,scope?.opening_date].includes(x.date)||!x.reference.trim()||x.reference.trim().length>200)return null;
+    if(!/^-?\d+(\.\d{1,2})?$/.test(x.amount)||!Number.isFinite(Number(x.amount))||Math.abs(Number(x.amount))>999999999999.99||row.account_type==='cash'&&Number(x.amount)<0||![to,scope?.opening_date].includes(x.date)||!x.reference.trim()||x.reference.trim().length>80||/[@\u0000-\u001f\u007f]/.test(x.reference)||x.reference.includes('://')||/\d{10,}/.test(x.reference.replace(/[\s-]/g,'')))return null;
     out[row.key]={mode:x.mode,amount:Number(x.amount),document_date:x.date,reference:x.reference.trim()};
    }else if(x.mode==='unavailable')out[row.key]={mode:x.mode};
    else if(x.mode==='new_reporting_zero'&&row.zero_eligible)out[row.key]={mode:x.mode};
@@ -69,6 +69,7 @@ export function OwnerOpeningCandidates({branch,from,to,ar}:{branch:string;from:s
  return <section className="space-y-3 rounded border border-ui-border p-3" data-testid="owner-opening-candidates">
   <h3 className="font-bold">{l('مقترحات أرصدة افتتاح الفترة الجديدة','Proposed opening balances')}</h3>
   <p>{l('لا تعِد إدخال المبيعات أو الإقفالات أو المديونيات الموجودة. أدخل فقط الرصيد الفعلي للخزنة أو البنك المثبت بمستند عند الحد الفاصل. مبيعات الفيزا ليست رصيد البنك؛ احتفظ بكشوف المبالغ غير المسوّاة لكل مزود دفع للمراجعة اللاحقة.','Do not enter sales, saved closes or recorded debts again. Enter only physical cash or bank holdings supported by a boundary document. Card sales are not a bank balance; retain each provider’s unsettled-payment statements for later review.')}</p>
+  <p className="text-sm">{l('استخدم مرجعًا داخليًا قصيرًا للمستند فقط، لا رقم الحساب أو البطاقة أو بيانات شخصية.','Use a short internal document reference only, not bank/card numbers or personal details.')}</p>
   <button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={()=>void load()}>{l('قراءة الحسابات لمقترح الافتتاح','Load accounts for opening proposal')}</button>
   {error&&<p role="alert">{error}</p>}
   {scope&&<>
@@ -87,7 +88,7 @@ export function OwnerOpeningCandidates({branch,from,to,ar}:{branch:string;from:s
      {v.mode==='document_candidate'&&<div className="flex flex-wrap gap-3">
       <label>{l('المبلغ الفعلي','Actual amount')} <input className="rounded border p-2 w-36" inputMode="decimal" value={v.amount} onChange={e=>edit(row.key,{amount:e.target.value})}/></label>
       <label>{l('تاريخ المستند','Document date')} <input type="date" className="rounded border p-2" min={to} max={scope.opening_date} value={v.date} onChange={e=>edit(row.key,{date:e.target.value})}/></label>
-      <label>{l('مرجع الجرد / كشف البنك','Count or statement reference')} <input className="rounded border p-2" maxLength={200} value={v.reference} onChange={e=>edit(row.key,{reference:e.target.value})}/></label>
+      <label>{l('مرجع الجرد / كشف البنك','Count or statement reference')} <input className="rounded border p-2" maxLength={80} value={v.reference} onChange={e=>edit(row.key,{reference:e.target.value})}/></label>
      </div>}
      {v.mode==='new_reporting_zero'&&<p>{l('صفر مقترح للتقارير الجديدة فقط، ليس إثباتًا لرصيد تاريخي أو تصفيرًا فعليًا. المديونيات والمخزون المسجلان محفوظان.','Proposed zero for new reporting only, not historical evidence or a physical reset. Recorded debt and stock remain intact.')}</p>}
     </fieldset>;
