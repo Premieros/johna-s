@@ -72,6 +72,23 @@ const permissionLabels: Record<string, { ar: string; en: string }> = {
 };
 
 const messages: Record<string, { ar: string; en: string }> = {
+  FISCAL_ONLINE_ORIGINAL_WORKDAY_REQUIRED:{
+    ar:'رقم الفاتورة غير مرتبط بيوم العمل الأصلي. لم يُسجل بيع جديد. راجع العملية السابقة ثم حدّث شاشة البيع.',
+    en:'This invoice is not bound to its original workday. No new sale was posted. Review the previous attempt, then reload the POS.',
+  },
+  FISCAL_ONLINE_RELOAD_WORKDAY:{
+    ar:'انتهى يوم العمل الذي بدأت عليه الفاتورة. لم يُسجل بيع جديد؛ راجع المحاولة السابقة ثم حدّث الشاشة.',
+    en:'The original business day ended. No new sale was posted; review the previous attempt, then reload the POS.',
+  },
+  FISCAL_ONLINE_ORIGINAL_ATTEMPT_REQUIRED:{
+    ar:'تغيرت بيانات المحاولة الأصلية. راجع الفاتورة قبل إنشاء محاولة جديدة.',
+    en:'The original attempt has changed. Review the invoice before starting a new attempt.',
+  },
+  FISCAL_ONLINE_BOUNDARY_BUSY:{
+    ar:'يُراجع النظام حد يوم العمل الآن. حاول مرة أخرى بنفس الفاتورة؛ لم يتم تأكيد البيع.',
+    en:'The business-day boundary is busy. Retry the same invoice; the sale was not confirmed.',
+  },
+
   STAFF_ONLY_PRODUCT_ACTIVE_ORDER: {
     ar: "الصنف موجود في طلب عادي مفتوح أو معلق. أكمل الطلب أو أزل الصنف منه قبل تخصيصه للموظفين.",
     en: "This product is in an open or held regular order. Complete that order or remove the product before marking it employees-only.",

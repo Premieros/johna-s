@@ -1,11 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ normal: vi.fn(), split: vi.fn(), enqueue: vi.fn() }));
-vi.mock('@/api', () => ({ pos: { processSaleIdempotent: mocks.normal, processSaleSplitIdempotent: mocks.split }, supabase: {} }));
+const mocks = vi.hoisted(() => ({ normal: vi.fn(), split: vi.fn(), enqueue: vi.fn(), number:vi.fn() }));
+vi.mock('@/api', () => ({ pos: { processSaleIdempotent: mocks.normal, processSaleSplitIdempotent: mocks.split,nextFiscalSaleNumber:mocks.number }, supabase: {} }));
 vi.mock('@/core/offline/offlineStorage', () => ({ enqueueOfflineSale: mocks.enqueue }));
-import { processSaleForOrder, processSplitSaleForOrder, type ProcessSalePayload, type ProcessSplitSalePayload } from '@/features/pos/services/payment';
+import { nextInvoiceNumber,processSaleForOrder, processSplitSaleForOrder, type ProcessSalePayload, type ProcessSplitSalePayload } from '@/features/pos/services/payment';
 const payload = { p_shift_id: 'shift', p_client_operation_key: 'same-operation', p_order_id: 'order' } as ProcessSalePayload;
 beforeEach(() => { vi.clearAllMocks(); });
 describe('payment diagnostic forwarding', () => {
+  it('allocates a server-issued original workday number for the exact branch shift and order, without a fallback number',async()=>{
+    mocks.number.mockResolvedValueOnce({data:{success:true,number:'S-100',original_workday_bound:true},error:null});
+    expect(await nextInvoiceNumber('branch','shift','order')).toBe('S-100');
+    expect(mocks.number).toHaveBeenCalledWith({p_branch_id:'branch',p_shift_id:'shift',p_order_id:'order'});
+    mocks.number.mockResolvedValueOnce({data:{success:false,error:'FISCAL_ONLINE_RELOAD_WORKDAY'},error:null});
+    await expect(nextInvoiceNumber('branch','shift','order')).rejects.toThrow('FISCAL_ONLINE_RELOAD_WORKDAY');
+    expect(mocks.normal).not.toHaveBeenCalled();
+  });
   it('keeps a Supabase rejection and original payload without another financial attempt', async () => {
     const error = { code: 'PGRST116', message: 'API rejection' };
     mocks.normal.mockResolvedValue({ data: null, error });

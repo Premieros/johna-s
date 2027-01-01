@@ -1,5 +1,5 @@
 {
-  "generated_at": "2027-01-01T21:13:05.895Z",
+  "generated_at": "2027-01-01T21:30:46.889Z",
   "source": "scripts/db/gen-contract.js (extracted from src/api/domains + src)",
   "rpcs": [
     {
@@ -1344,6 +1344,14 @@
       ]
     },
     {
+      "name": "next_fiscal_pos_sale_number",
+      "params": [
+        "branch_id",
+        "order_id",
+        "shift_id"
+      ]
+    },
+    {
       "name": "next_purchase_document_number",
       "params": [
         "type"
@@ -1649,6 +1657,7 @@
         "order_type",
         "paid_amount",
         "payment_method",
+        "reconcile_only",
         "salesperson_id",
         "shift_id",
         "status",

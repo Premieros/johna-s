@@ -45,6 +45,30 @@ export type OfflineSaleReplayPayload = {
     p_order_id: string | null;
     p_guest_count: number | null;
   };
+export type OfflineSaleReplayRequest = {
+    p_client_operation_key: string;
+    p_invoice_number: string;
+    p_branch_id: string;
+    p_shift_id: string | null;
+    p_warehouse_id: string | null;
+    p_customer_id: string | null;
+    p_salesperson_id: string | null;
+    p_subtotal: number;
+    p_discount_amount: number;
+    p_discount_type: 'percent' | 'amount';
+    p_tax_amount: number;
+    p_bonus_amount: number;
+    p_total: number;
+    p_paid_amount: number;
+    p_payment_method: string;
+    p_status: string;
+    p_items: SaleItemInput[];
+    p_order_type: OrderType;
+    p_table_id: string | null;
+    p_order_id: string | null;
+    p_guest_count: number | null;
+    p_reconcile_only:boolean;
+};
 
 export const pos = {
   async getActiveShift(p: { p_branch_id: string }): ApiResult<Shift> {
@@ -87,6 +111,7 @@ export const pos = {
 
   sendToKitchen(p: { p_order_id: string; p_sent_by?: string | null }): ApiResult<RpcResult & { order_id?: string; sent?: unknown[]; items_sent_count?: number; all_sent?: boolean }> { return rpc('send_to_kitchen', p); },
   nextDocumentNumber(p: { p_type: string }): ApiResult<RpcResult> { return rpc('next_sale_document_number', p); },
+  nextFiscalSaleNumber(p:{p_branch_id:string;p_shift_id:string|null;p_order_id:string|null}):ApiResult<RpcResult & {number?:string;fiscal_work_date?:string;original_workday_bound?:boolean}>{return rpc('next_fiscal_pos_sale_number',p);},
   transferOrderItemToTable(p: { p_order_id: string; p_order_item_id: string; p_target_table_id: string }): ApiResult<RpcResult & { target_order_id?: string; target_order_number?: string; source_order_empty?: boolean; inventory_changed?: boolean; kds_changed?: boolean }> {
     return rpc('transfer_order_item_to_table', p);
   },
@@ -136,7 +161,7 @@ export const pos = {
     return rpc('process_sale_idempotent', p);
   },
 
-  processOfflineSaleIdempotent(p:OfflineSaleReplayPayload & {p_reconcile_only:boolean}):ApiResult<RpcResult & {invoice_number?:string;idempotent_replay?:boolean;reconciled?:boolean}>{
+  processOfflineSaleIdempotent(p:OfflineSaleReplayRequest):ApiResult<RpcResult & {invoice_number?:string;idempotent_replay?:boolean;reconciled?:boolean}>{
     return rpc('process_offline_sale_idempotent',p);
   },
 

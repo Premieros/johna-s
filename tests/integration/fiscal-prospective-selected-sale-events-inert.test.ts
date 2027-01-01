@@ -7,9 +7,10 @@ import {canImpersonate,runAsPersist,seedRlsFixture,type RlsIds} from './rls';
 import {attachRawComponentToUnit} from './componentTestFixtures';
 const url=getDbUrl();
 const local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname);
-describe.skipIf(!local)('inert selected sale tender and refund receipt projection',()=>{
+describe.skipIf(!local).each([{late:false},{late:true}])('inert selected sale tender and refund receipt projection $late',({late})=>{
  let db:pg.Client,ids:RlsIds,available=false,org='',receipt='',oldSale='',oldClose='',today='',through='',oldStart:Date,oldEnd:Date,todayStart:Date;
- let product='',unit='';
+ let product='',unit='',legacyInvoice='';
+ async function allocate(){const r=await runAsPersist(db,ids.users.cashier,'SELECT public.next_fiscal_pos_sale_number($1,$2,NULL) r',[ids.branchA,ids.shiftA]);expect(r.error).toBeUndefined();expect(r.rows[0].r).toMatchObject({success:true,number:expect.any(String)});return r.rows[0].r as {success:boolean;number:string;original_workday_bound?:boolean;fiscal_work_date?:string};}
  async function asOwner<T>(sql:string,args:unknown[]):Promise<T>{
   await db.query('SAVEPOINT qa_owner_read');
   await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
@@ -29,16 +30,32 @@ describe.skipIf(!local)('inert selected sale tender and refund receipt projectio
  async function read(saleId:string,from:string,to=from){
   return asOwner<Record<string,unknown>>('SELECT private.fiscal_prospective_selected_sale_read($1,$2,$3,$4,$5,$6) r',[org,ids.branchA,receipt,saleId,from,to]);
  }
- async function sell(split:boolean){
+ async function attemptSale(split:boolean,invoice:string,key:string,direct=false){
   const items=JSON.stringify([{product_id:product,unit_name:'piece',quantity:1,unit_price:20,discount_amount:0,bonus_quantity:0,total:20}]);
   const tail=`p_invoice_number := $1,p_branch_id := $2,p_warehouse_id := $3,p_customer_id := NULL,p_salesperson_id := NULL,
    p_subtotal := 20,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 20,
    ${split?"p_payments := $4::jsonb":"p_paid_amount := 20,p_payment_method := 'cash'"},p_status := 'completed',p_items := $5::jsonb,p_shift_id := $6,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL`;
-  const sql=split?'SELECT public.process_sale_split('+tail+') r':'SELECT public.process_sale('+tail.replace('$5','$4').replace('$6','$5')+') r';
-  const args=split?['QA-'+randomUUID(),ids.branchA,ids.whA,JSON.stringify([{payment_method:'cash',amount:5},{payment_method:'card',amount:15}]),items,ids.shiftA]:['QA-'+randomUUID(),ids.branchA,ids.whA,items,ids.shiftA];
+  const fn=split?'process_sale_split':'process_sale';
+  const boundTail=split?tail:tail.replace('$5','$4').replace('$6','$5');
+  const sql='SELECT public.'+fn+(direct?'':'_idempotent')+'('+(direct?'':'p_client_operation_key := $'+(split?7:6)+',')+boundTail+') r';
+  const args=split?[invoice,ids.branchA,ids.whA,JSON.stringify([{payment_method:'cash',amount:5},{payment_method:'card',amount:15}]),items,ids.shiftA]:[invoice,ids.branchA,ids.whA,items,ids.shiftA];
+  if(!direct)args.push(key);
   const r=await runAsPersist(db,ids.users.cashier,sql,args);
-  expect(r.error).toBeUndefined();const v=r.rows[0].r as {success:boolean;sale_id:string};
-  expect(v,JSON.stringify(v)).toMatchObject({success:true,sale_id:expect.any(String)});return v.sale_id;
+  expect(r.error).toBeUndefined();return r.rows[0].r as {success:boolean;sale_id:string;error?:string;idempotent_replay?:boolean};
+ }
+ async function sell(split:boolean){
+  const n=await allocate();if(receipt)expect(n).toMatchObject({original_workday_bound:true,fiscal_work_date:today});
+  const key='sale:'+randomUUID(),v=await attemptSale(split,n.number,key);
+  expect(v,JSON.stringify(v)).toMatchObject({success:true,sale_id:expect.any(String)});
+  if(receipt){
+   expect(await attemptSale(split,n.number,key)).toMatchObject({success:true,sale_id:v.sale_id,idempotent_replay:true});
+   expect(await attemptSale(split,n.number,'sale:'+randomUUID())).toMatchObject({success:false,error:'FISCAL_ONLINE_ORIGINAL_ATTEMPT_REQUIRED'});
+   await db.query('SAVEPOINT committed_ticket_source_changed');
+   await db.query("UPDATE public.business_day_state SET updated_at=updated_at+interval '1 second' WHERE branch_id=$1",[ids.branchA]);
+   expect(await attemptSale(split,n.number,key)).toMatchObject({success:true,sale_id:v.sale_id,idempotent_replay:true});
+   await db.query('ROLLBACK TO SAVEPOINT committed_ticket_source_changed');
+  }
+  return v.sale_id;
  }
  async function fullRefund(id:string){
   const row=(await db.query<{id:string;invoice:string}>("SELECT i.id,s.invoice_number invoice FROM public.sale_items i JOIN public.sales s ON s.id=i.sale_id WHERE s.id=$1",[id])).rows[0];
@@ -54,13 +71,14 @@ describe.skipIf(!local)('inert selected sale tender and refund receipt projectio
   org=(await db.query<{id:string}>('SELECT organization_id id FROM public.branches WHERE id=$1',[ids.branchA])).rows[0].id;
   await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role IN ('owner','super_admin')",[JSON.stringify(['accounts.view','reports.financial','history.unlimited','accounting.reconciliation.manage','accounting.treasury.transfer'])]);
   await db.query("UPDATE public.roles SET permissions=COALESCE(permissions,'[]'::jsonb)||'[\"sales.refund.create\"]'::jsonb WHERE role='cashier' AND NOT COALESCE(permissions,'[]'::jsonb) ? 'sales.refund.create'");
-  await db.query("UPDATE public.branch_settings SET business_day_mode='fixed_time',business_day_start='00:00',business_day_end='23:59:59' WHERE branch_id=$1",[ids.branchA]);
+  await db.query("UPDATE public.branch_settings SET business_day_mode='fixed_time',business_day_start=$2::time,business_day_end='23:59:59' WHERE branch_id=$1",[ids.branchA,late?'23:59:59':'00:00']);
   const dates=(await db.query<{today:string;through:string;old_start:Date;old_end:Date;today_start:Date}>(`
-   WITH d AS (SELECT (now() AT TIME ZONE 'Africa/Cairo')::date AS work_date)
+   WITH d AS (SELECT (now() AT TIME ZONE 'Africa/Cairo')::date-CASE WHEN $1::boolean THEN 1 ELSE 0 END work_date,
+    CASE WHEN $1::boolean THEN time '23:59:59' ELSE time '00:00' END start_time)
    SELECT work_date::text today,(work_date-1)::text through,
-    ((work_date-1)::timestamp AT TIME ZONE 'Africa/Cairo') old_start,
-    (work_date::timestamp AT TIME ZONE 'Africa/Cairo')-interval '1 second' old_end,
-    (work_date::timestamp AT TIME ZONE 'Africa/Cairo') today_start FROM d`)).rows[0];
+    (((work_date-1)+start_time) AT TIME ZONE 'Africa/Cairo') old_start,
+    ((work_date+start_time) AT TIME ZONE 'Africa/Cairo')-CASE WHEN $1::boolean THEN interval '0 seconds' ELSE interval '1 second' END old_end,
+    ((work_date+start_time) AT TIME ZONE 'Africa/Cairo') today_start FROM d`,[late])).rows[0];
   today=dates.today;through=dates.through;oldStart=dates.old_start;oldEnd=dates.old_end;todayStart=dates.today_start;
   await db.query("UPDATE public.shifts SET opened_at=$2,status='open',closed_at=NULL WHERE id=$1",[ids.shiftA,todayStart]);
   await db.query(`INSERT INTO public.business_day_state(branch_id,business_date,started_at,updated_at) VALUES($1,$2,$3,now()) ON CONFLICT(branch_id) DO UPDATE SET business_date=EXCLUDED.business_date,started_at=EXCLUDED.started_at`,[ids.branchA,today,todayStart]);
@@ -75,10 +93,12 @@ describe.skipIf(!local)('inert selected sale tender and refund receipt projectio
   // Generate real canonical old source in isolated fixture, then assign the
   // synthetic pre-cutoff date to it before pinning (never a live historical repair).
   oldSale=await sell(false);
+  legacyInvoice=(await allocate()).number;
   const oldAt=new Date(oldStart.getTime()+12*60*60*1000);
   await db.query('UPDATE public.sales SET created_at=$2 WHERE id=$1',[oldSale,oldAt]);
   await db.query("UPDATE public.shift_operations SET created_at=$2 WHERE reference_id=$1 AND reference_type='sale'",[oldSale,oldAt]);
-  await db.query("UPDATE public.journal_entries SET entry_date=$2 WHERE reference_id=$1 AND reference_type='sale'",[oldSale,through]);
+  await db.query("UPDATE public.journal_entries SET entry_date=$2,created_at=$3 WHERE reference_id=$1 AND reference_type='sale'",[oldSale,through,oldAt]);
+  await db.query("UPDATE public.journal_entry_lines SET created_at=$2 WHERE journal_entry_id IN(SELECT id FROM public.journal_entries WHERE reference_id=$1 AND reference_type='sale')",[oldSale,oldAt]);
   await db.query("UPDATE public.inventory_unit_entries SET created_at=$2 WHERE reference_id=$1 AND reference_type='sale'",[oldSale,oldAt]);
   oldClose=(await db.query<{id:string}>(`INSERT INTO public.daily_closes(branch_id,business_date,status,created_at,closed_at,report_snapshot)
    VALUES($1,$2,'closed',$3,$3,jsonb_build_object('business_day_mode','fixed_time','window_start',$4::timestamptz,'window_end',$3::timestamptz,
@@ -105,10 +125,28 @@ describe.skipIf(!local)('inert selected sale tender and refund receipt projectio
   for(const name of ['fiscal_stage_ready','fiscal_sale_stage_ready','fiscal_split_sale_stage_ready','fiscal_refund_stage_ready','fiscal_split_refund_stage_ready']){
    await db.query('CREATE OR REPLACE FUNCTION private.'+name+'(p_org uuid) RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $qa$ SELECT true $qa$');
   }
+  const beforeSales=(await db.query("SELECT md5(jsonb_agg(to_jsonb(s) ORDER BY id)::text) d FROM public.sales s WHERE branch_id=$1",[ids.branchA])).rows[0].d;
+  expect(await attemptSale(false,legacyInvoice,'sale:'+randomUUID())).toMatchObject({success:false,error:'FISCAL_ONLINE_ORIGINAL_WORKDAY_REQUIRED'});
+  expect(await attemptSale(true,legacyInvoice,'sale:'+randomUUID())).toMatchObject({success:false,error:'FISCAL_ONLINE_ORIGINAL_WORKDAY_REQUIRED'});
+  const denied=await runAsPersist(db,ids.users.cashier_b,'SELECT public.next_fiscal_pos_sale_number($1,$2,NULL) r',[ids.branchA,ids.shiftA]);
+  expect(denied.error).toBeUndefined();expect(denied.rows[0].r).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
+  expect((await db.query("SELECT has_function_privilege('anon','public.next_fiscal_pos_sale_number(uuid,uuid,uuid)','EXECUTE') anon,has_function_privilege('authenticated','public.next_fiscal_pos_sale_number(uuid,uuid,uuid)','EXECUTE') allowed,has_function_privilege('service_role','public.next_fiscal_pos_sale_number(uuid,uuid,uuid)','EXECUTE') service")).rows[0]).toEqual({anon:false,allowed:true,service:false});
+
+  const directTicket=await allocate();expect(directTicket.original_workday_bound).toBe(true);
+  expect(await attemptSale(false,directTicket.number,'sale:'+randomUUID(),true)).toMatchObject({success:false,error:'FISCAL_ONLINE_ORIGINAL_WORKDAY_REQUIRED'});
+  await db.query('SAVEPOINT stale_workday_ticket');
+  const stale=await allocate();
+  await db.query("UPDATE public.business_day_state SET updated_at=updated_at+interval '1 second' WHERE branch_id=$1",[ids.branchA]);
+  expect(await attemptSale(false,stale.number,'sale:'+randomUUID())).toMatchObject({success:false,error:'FISCAL_ONLINE_RELOAD_WORKDAY'});
+  await db.query('ROLLBACK TO SAVEPOINT stale_workday_ticket');
+  expect((await db.query("SELECT md5(jsonb_agg(to_jsonb(s) ORDER BY id)::text) d FROM public.sales s WHERE branch_id=$1",[ids.branchA])).rows[0].d).toBe(beforeSales);
   for(const split of [false,true]){
    const id=await sell(split);
    expect(await read(id,today)).toMatchObject({success:false,error:'FISCAL_SALES_EVENT_UNPINNED'});
    const saleSource=await pin(id,'sale',today,false);
+   expect(saleSource).toMatchObject({original_workday_source:expect.objectContaining({work_date:today,receipt_id:receipt})});
+   if(late)expect((await db.query("SELECT (created_at AT TIME ZONE 'Africa/Cairo')::date::text actual_date FROM public.sales WHERE id=$1",[id])).rows[0].actual_date).not.toBe(today);
+
    const before=await read(id,today);
    expect(before,JSON.stringify(before)).toMatchObject({success:true,period_side:'new',recorded_net:20,recorded_cash:split?5:20,recorded_card:split?15:0,recorded_cogs:10});
    await fullRefund(id);
