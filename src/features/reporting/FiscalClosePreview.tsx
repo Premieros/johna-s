@@ -8,6 +8,7 @@ import { useCan } from '@/lib/permissions';
 import { useReportPermissionVersion } from '@/hooks/useReportPermissionVersion';
 import { addIsoDays } from '@/lib/businessTime';
 import { ProspectiveOpeningDraft, prospectiveConfiguredCutoff } from './ProspectiveOpeningDraft';
+import { BoundOwnerOpeningReview } from './BoundOwnerOpeningReview';
 export { proposedMinor } from './ProspectiveOpeningDraft';
 
 type CloseResult=NonNullable<Awaited<ReturnType<typeof accounting.getBranchTreasuryFinalCloses>>['data']>;
@@ -117,6 +118,7 @@ function Preview({branch,name,currency,start,cutoff,mode,ar,onAuthorityLost}:Pre
     {status==='loaded'&&period&&!record&&<p role="alert">{ar?'لا توجد قفلة يومية مؤكدة المصدر ضمن النتائج المسترجعة للفترة المختارة؛ تغطية الفترة والرصيد غير مؤكدين.':'No uniquely identified daily close in returned results for this period; coverage and balance are unverified.'}</p>}
     {status==='unavailable'&&<p role="alert">{ar?'تعذر قراءة المصدر المصرح به. لا تُستخدم أي أرقام بديلة.':'Authorized source unavailable. No substitute values used.'}</p>}
     {record&&<div className="rounded border border-ui-border p-3"><p>{ar?'آخر قفلة يومية ضمن النتائج المسترجعة (ليست أرصدة إغلاق الفترة أو افتتاح الفترة التالية):':'Last daily close in returned results (not period ending or verified opening balances):'} {record.business_date}</p><p>{ar?'صافي النقدي':'Net cash'}: {money(record.cash_after_outflows)} · {ar?'الفيزا المسجلة باليوم':'Recorded daily card'}: {money(record.card)}</p>{record.business_date!==period?.end&&<p role="status">{ar?'اليوم المعروض ليس آخر يوم في الفترة؛ لا يوجد إثبات اكتمال الإغلاق.':'Displayed day is not period end; completeness is not established.'}</p>}</div>}
+    {period&&<BoundOwnerOpeningReview key={period.end} branch={branch} day={period.end} ar={ar}/>}
     {period&&<ProspectiveOpeningDraft key={period.end} branch={branch} periodEnd={period.end} currency={currency} ar={ar} observation={null}/>}
     <div role="alert" className="rounded border border-ui-border bg-ui-warning-soft p-3" data-testid="prospective-readiness-blockers">
      <h3 className="font-bold">{ar?'اعتماد الإغلاق غير متاح الآن':'Final close unavailable now'}</h3>
