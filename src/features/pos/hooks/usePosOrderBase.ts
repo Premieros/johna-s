@@ -96,6 +96,33 @@ export function usePosOrder(input: UsePosOrderInput) {
   const [completing, setCompleting] = useState(false);
   const saleMutationLockRef = useRef(false);
   const workspaceEpochRef = useRef(0);
+  // A confirmed terminal update belongs only to this exact mounted workspace.
+  // Keep the local cart (including unsaved additions), but do not retry a
+  // known closed order or silently turn its cart into a new order.
+  const persistenceIdentityRef = useRef({ orderId: activeOrderId, branchId, actorId: user?.id ?? null });
+  const identity = persistenceIdentityRef.current;
+  if (identity.orderId !== activeOrderId || identity.branchId !== branchId || identity.actorId !== (user?.id ?? null)) {
+    persistenceIdentityRef.current = { orderId: activeOrderId, branchId, actorId: user?.id ?? null };
+  }
+  type TerminalPersistenceScope = { identity: typeof identity; epoch: number };
+  const terminalScopeRef = useRef<TerminalPersistenceScope | null>(null);
+  const [terminalScope, setTerminalScope] = useState<TerminalPersistenceScope | null>(null);
+  const terminalMessage = isAr
+    ? 'انتهى هذا الطلب ولم يكتمل الإجراء. الأصناف المحلية ما زالت موجودة؛ ارجع للطلبات الحالية أو ابدأ طلبًا جديدًا بعد مراجعتها.'
+    : 'This order has ended; the action did not complete. Your local items are retained. Return to active orders or review them before starting a new order.';
+  const knownTerminalOrder = terminalScope !== null && terminalScope.identity === persistenceIdentityRef.current && terminalScope.epoch === workspaceEpochRef.current;
+  const blockKnownTerminalOrder = useCallback(() => {
+    const blocked = terminalScopeRef.current;
+    if (!blocked || blocked.identity !== persistenceIdentityRef.current || blocked.epoch !== workspaceEpochRef.current) return false;
+    show(terminalMessage, 'warning');
+    return true;
+  }, [show, terminalMessage]);
+  const rememberTerminalOrder = useCallback((scope: TerminalPersistenceScope, source: unknown, action: string) => {
+    if (scope.identity !== persistenceIdentityRef.current || scope.epoch !== workspaceEpochRef.current || !scope.identity.actorId || !scope.identity.orderId) return;
+    terminalScopeRef.current = scope;
+    setTerminalScope(scope);
+    show(terminalMessage, 'error', { source, action, branchId: scope.identity.branchId, entityType: 'order', entityId: scope.identity.orderId });
+  }, [show, terminalMessage]);
   const pendingSaleRef = useRef<{payload: ProcessSalePayload; payments?: SplitTenderInput[]; receipt: ReceiptData; cartRevision:number} | null>(null);
   const saleAttemptRef = useRef<{ fingerprint: string; operationKey: string } | null>(null);
   const [orderLoading, setOrderLoading] = useState(false);
@@ -672,7 +699,10 @@ export function usePosOrder(input: UsePosOrderInput) {
       show(isAr ? 'لا تملك صلاحية هذا النوع من الطلبات.' : 'You do not have permission for this order type.', 'error');
       return { ok: false, orderId: null, orderNumber: null };
     }
+    if (activeOrderId && blockKnownTerminalOrder()) return { ok: false, orderId: null, orderNumber: null };
     const epoch = workspaceEpochRef.current;
+    const persistenceIdentity = persistenceIdentityRef.current;
+    if (activeOrderId && (persistenceIdentity.orderId !== activeOrderId || persistenceIdentity.branchId !== branchId || persistenceIdentity.actorId !== (user?.id ?? null))) return { ok: false, orderId: null, orderNumber: null };
     const itemRows = cartToItems(cart);
     const binding = resolveOrderBindingForSave({
       activeOrderId,
@@ -699,8 +729,15 @@ export function usePosOrder(input: UsePosOrderInput) {
       });
       if (error) { show(error.message, 'error', { source: error, action: 'pos_update_order', branchId, entityType: 'order', entityId: activeOrderId }); return { ok: false, orderId: null, orderNumber: null }; }
       const r = data as RpcResult | null;
-      if (!r?.success) { show(userFacingErrorMessage(r ?? 'POS_EMPTY_RESPONSE', isAr ? 'ar' : 'en'), 'error', { source: r ?? 'POS_EMPTY_RESPONSE', action: 'pos_update_order', branchId, entityType: 'order', entityId: activeOrderId }); return { ok: false, orderId: null, orderNumber: null }; }
-      if (epoch !== workspaceEpochRef.current) return { ok: false, orderId: null, orderNumber: null };
+      if (!r?.success) {
+        if (r?.error === 'ORDER_NOT_EDITABLE' || r?.error === 'ORDER_CLOSED') {
+          rememberTerminalOrder({ identity: persistenceIdentity, epoch }, r, 'pos_update_order');
+          return { ok: false, orderId: null, orderNumber: null };
+        }
+        show(userFacingErrorMessage(r ?? 'POS_EMPTY_RESPONSE', isAr ? 'ar' : 'en'), 'error', { source: r ?? 'POS_EMPTY_RESPONSE', action: 'pos_update_order', branchId, entityType: 'order', entityId: activeOrderId });
+        return { ok: false, orderId: null, orderNumber: null };
+      }
+      if (epoch !== workspaceEpochRef.current || persistenceIdentity !== persistenceIdentityRef.current) return { ok: false, orderId: null, orderNumber: null };
       return { ok: true, orderId: activeOrderId, orderNumber: activeOrderNumber };
     }
 
@@ -728,7 +765,7 @@ export function usePosOrder(input: UsePosOrderInput) {
       setActiveOrderNumber((r as RpcResult & { order_number?: string }).order_number || null);
     }
     return { ok: true, orderId: r.order_id || null, orderNumber: (r as RpcResult & { order_number?: string }).order_number || null };
-  }, [perms, isAr, branchId, activeOrderId, activeOrderNumber, activeTable?.id, orderType, tableId, customerId, guestCount, orderNotes, cart, subtotal, discountValue, discountType, taxAmount, total, user?.id, show, t]);
+  }, [perms, isAr, branchId, activeOrderId, activeOrderNumber, activeTable?.id, orderType, tableId, customerId, guestCount, orderNotes, cart, subtotal, discountValue, discountType, taxAmount, total, user?.id, show, t, blockKnownTerminalOrder, rememberTerminalOrder]);
 
   const holdOrder = useCallback(async (): Promise<boolean> => {
     if (saleMutationLockRef.current || cart.length === 0 || completing || orderLoading) return false;
@@ -768,6 +805,7 @@ export function usePosOrder(input: UsePosOrderInput) {
   }, [cart.length, completing, orderLoading, branchId, orderType, tableId, activeOrderId, persistCart, show, t, isAr]);
 
   const sendToKitchen = useCallback(async (): Promise<boolean> => {
+    if (blockKnownTerminalOrder()) return false;
     if (!perms.canOperateType(orderType, tableId)) {
       show(isAr ? 'لا تملك صلاحية إنشاء وإرسال هذا النوع من الطلبات.' : 'You do not have create and send permission for this order type.', 'error');
       return false;
@@ -780,6 +818,7 @@ export function usePosOrder(input: UsePosOrderInput) {
     }
     saleMutationLockRef.current = true;
     const epoch = workspaceEpochRef.current;
+    const sendIdentity = persistenceIdentityRef.current;
     setKitchenSending(true);
     try {
       // A sender without edit capability sends the saved server order as-is.
@@ -790,6 +829,12 @@ export function usePosOrder(input: UsePosOrderInput) {
 
       const res = await sendOrderToKitchen({ p_order_id: targetOrderId, p_sent_by: null, p_branch_id: branchId, p_is_ar: isAr });
       if (!res.success) {
+        // Only an already bound order is eligible: a newly created order may
+        // not have reached this render's identity yet. No status inference.
+        if (activeOrderId && targetOrderId === activeOrderId && (res.error === 'ORDER_NOT_EDITABLE' || res.error === 'ORDER_CLOSED')) {
+          rememberTerminalOrder({ identity: sendIdentity, epoch }, res, 'pos_send_kitchen');
+          return false;
+        }
         if (res.error === 'ORDER_OPERATOR_REQUIRED') {
           show(
             isAr
@@ -850,7 +895,7 @@ export function usePosOrder(input: UsePosOrderInput) {
       saleMutationLockRef.current = false;
       setKitchenSending(false);
     }
-  }, [perms, activeOrderId, cart.length, completing, orderLoading, kitchenSending, branchId, orderType, tableId, activeOrderNumber, persistCart, effSettings, activeTable, guestCount, orderNotes, t, isAr, onInventoryChanged, show]);
+  }, [perms, activeOrderId, cart.length, completing, orderLoading, kitchenSending, branchId, orderType, tableId, activeOrderNumber, persistCart, effSettings, activeTable, guestCount, orderNotes, t, isAr, onInventoryChanged, show, blockKnownTerminalOrder, rememberTerminalOrder]);
 
   const printKitchenTicket = useCallback(() => {
     if (cart.length === 0 || !effSettings) return;
@@ -1016,10 +1061,12 @@ export function usePosOrder(input: UsePosOrderInput) {
 
   const printReceipt = useCallback(async () => {
     if (!effSettings) return;
+    if (blockKnownTerminalOrder()) return;
     try {
       if (cart.length > 0) {
         const persisted = await persistCart('open');
         if (!persisted.ok || !persisted.orderId) {
+          if (terminalScopeRef.current?.identity === persistenceIdentityRef.current && terminalScopeRef.current?.epoch === workspaceEpochRef.current) return;
           show(isAr ? 'تعذر حفظ الطلب قبل الطباعة.' : 'Could not save the order before printing.', 'error');
           return;
         }
@@ -1079,7 +1126,7 @@ export function usePosOrder(input: UsePosOrderInput) {
     } catch (error) {
       showReceiptPrintError(error);
     }
-  }, [cart, lastReceipt, effSettings, activeOrderNumber, branchName, subtotal, discountValue, taxAmount, total, customers, customerId, activeTable, orderType, guestCount, user, t, lang, isAr, showReceiptPrintError, persistCart, show, openCheckPrintStateReady]);
+  }, [cart, lastReceipt, effSettings, activeOrderNumber, branchName, subtotal, discountValue, taxAmount, total, customers, customerId, activeTable, orderType, guestCount, user, t, lang, isAr, showReceiptPrintError, persistCart, show, openCheckPrintStateReady, blockKnownTerminalOrder]);
 
   const closeReceipt = useCallback(() => setReceiptSaleId(null), []);
 
@@ -1107,6 +1154,7 @@ export function usePosOrder(input: UsePosOrderInput) {
 
   return {
     mutationLockRef: saleMutationLockRef,
+    knownTerminalOrder, blockKnownTerminalOrder, terminalMessage,
     cart,
     customerId, setCustomerId,
     orderNotes, setOrderNotes,

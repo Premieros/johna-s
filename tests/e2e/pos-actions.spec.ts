@@ -483,6 +483,53 @@ test.describe('POS action-level', () => {
     expect(statusPayload.p_status).toBe('held');
   });
 
+  test('terminal order refusal keeps the local cart, blocks repeat writes and requires explicit discard', async ({ page }) => {
+    await page.getByTestId('pos-start-quick-order').click();
+    await addProduct(page);
+    await sendCurrentOrderToKitchen(page);
+    const cartLine=page.getByTestId(`pos-cart-qty-${PRODUCT_ID}`);
+    await expect(cartLine).toHaveText('1');
+    let updates=0;
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/update_order`,async route=>{
+      updates++;
+      expect(route.request().postDataJSON()).toMatchObject({p_order_id:ORDER_ID});
+      return route.fulfill({json:{success:false,error:'ORDER_NOT_EDITABLE'}});
+    });
+    await page.getByTestId('pos-action-hold').click();
+    const warning=page.getByTestId('pos-terminal-order-warning');
+    await expect(warning).toBeVisible();
+    await expect(warning).toHaveText(/الأصناف المحلية ما زالت موجودة|local items are retained/);
+    await expect(cartLine).toHaveText('1');
+    expect(updates).toBe(1);
+    const previews=rpcCalls.filter(x=>x==='get_order_settlement_preview').length;
+    await page.getByTestId('pos-action-hold').click();
+    await page.getByTestId('pos-action-print').click();
+    expect(updates).toBe(1);
+    expect(rpcCalls.filter(x=>x==='get_order_settlement_preview')).toHaveLength(previews);
+    await expect(cartLine).toHaveText('1');
+    page.once('dialog',dialog=>dialog.dismiss());
+    await page.getByTestId('pos-action-new-order').click();
+    await expect(warning).toBeVisible();
+    page.once('dialog',dialog=>dialog.accept());
+    await page.getByTestId('pos-action-new-order').click();
+    await expect(warning).toHaveCount(0);
+    expect(rpcCalls.filter(x=>x==='create_order')).toHaveLength(1);
+  });
+
+  test('terminal local cart remains on cancelled dashboard exit and leaves only after confirmation', async ({ page })=>{
+    await page.getByTestId('pos-start-quick-order').click();
+    await addProduct(page);await sendCurrentOrderToKitchen(page);
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/update_order`,route=>route.fulfill({json:{success:false,error:'ORDER_NOT_EDITABLE'}}));
+    await page.getByTestId('pos-action-hold').click();
+    const warning=page.getByTestId('pos-terminal-order-warning');await expect(warning).toBeVisible();
+    const exit=page.getByRole('button',{name:/^(خروج|Exit)$/});
+    page.once('dialog',dialog=>dialog.dismiss());await exit.click();
+    await expect(warning).toBeVisible();await expect(page.getByTestId(`pos-cart-qty-${PRODUCT_ID}`)).toHaveText('1');
+    page.once('dialog',dialog=>dialog.accept());await exit.click();
+    await expect(page).toHaveURL(/#\/dashboard$/);
+    expect(rpcCalls.filter(x=>x==='create_order')).toHaveLength(1);
+  });
+
   test('send to kitchen sends the selected item and shows the kitchen confirmation', async ({ page }) => {
     await page.getByTestId('pos-start-quick-order').click();
     await addProduct(page);
