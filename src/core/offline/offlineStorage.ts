@@ -370,7 +370,12 @@ export async function blockOfflineSale(id: string, error: string): Promise<void>
       delete item.next_retry_at;
       store.put(item);
     };
-    tx.oncomplete = () => notifyQueueListeners();
+    await new Promise<void>((resolve,reject)=>{
+      tx.oncomplete=()=>resolve();
+      tx.onerror=()=>reject(tx.error);
+      tx.onabort=()=>reject(tx.error);
+    });
+    notifyQueueListeners();
   } catch (e) {
     console.warn('[OfflineDB] block sale error', e);
   }

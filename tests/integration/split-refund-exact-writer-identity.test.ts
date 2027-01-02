@@ -38,7 +38,7 @@ describe.skipIf(!enabled).each(['baseline','corrected'] as const)('actual repeat
   try{
    const names=readdirSync(new URL('../../supabase/migrations/',import.meta.url)).filter(x=>x.endsWith('.sql')).sort();
    expect(names).toContain(releaseName);
-   for(const name of names)if(name!==releaseName)copyFileSync(new URL('../../supabase/migrations/'+name,import.meta.url),join(priorDir,name));
+   for(const name of names)if(name<releaseName)copyFileSync(new URL('../../supabase/migrations/'+name,import.meta.url),join(priorDir,name));
    migrate(['--dir',priorDir]);
   }finally{rmSync(priorDir,{recursive:true,force:true});}
   for(const path of ['supabase/ci/disable_subscription_guard.sql','supabase/ci/seed_raw_material_branch.sql','supabase/ci/permission_first_role_fixture.sql'])migrate(['--file',path]);

@@ -45,7 +45,7 @@ const branch = {
   is_active: true,
 };
 
-async function mockInventoryBackend(page: Page) {
+async function mockInventoryBackend(page: Page, fiscal=false) {
   await mockSupabaseRealtime(page);
   await page.route(`${SUPABASE_ORIGIN}/auth/v1/**`, async (route) => {
     const url = route.request().url();
@@ -93,6 +93,7 @@ async function mockInventoryBackend(page: Page) {
       return route.fulfill({ status: 200, contentType: 'application/json', body: '[]', headers: { 'content-range': '0-0/0' } });
     }
     if (path.endsWith('/rpc/get_raw_material_stock_summary')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: MATERIAL_ID, raw_material_id: MATERIAL_ID, branch_id: BRANCH_ID, quantity: 16, avg_cost: 3, min_stock: 0, raw_material: material, branch, price_source: 'pricing', priced_at: null, reference_number: null }]) });
+    if (path.endsWith('/rpc/get_fiscal_count_document_state')) return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(fiscal?{success:true,mode:'fiscal',ready:true,business_date:'2027-01-01'}:{success:true,mode:'legacy'})});
     if (path.includes('/rpc/')) {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true }) });
     }
@@ -151,4 +152,94 @@ test('explicit raw warehouse draft handoff mobile WebKit scroll layout', async (
   release();
   await expect(page.getByTestId('raw-adjustment-count-context')).not.toBeVisible();
   expect(writes).toHaveLength(1);
+});
+
+test('receipt-era raw count draft uses dated operation through actual handoff',async({page})=>{
+ await mockInventoryBackend(page,true);
+ const writes:{path:string;body:unknown}[]=[];
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/process_fiscal_count_document_action`,async route=>{
+  await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,stock_count_id:'synthetic-fiscal-draft',replay:false})});
+ });
+ page.on('request',request=>{
+  if(/\/rpc\/(create_stock_count|process_fiscal_count_document_action|adjust_raw_stock|submit_stock_count|approve_stock_count|apply_stock_count)$/.test(new URL(request.url()).pathname))writes.push({path:new URL(request.url()).pathname,body:request.postDataJSON()});
+ });
+ await login(page);await page.goto('/#/raw-materials/stock');
+ await page.locator('button[title="تسوية رصيد مادة خام"]:visible, button[title="Adjust Raw Material Stock"]:visible').click();
+ await page.getByTestId('raw-adjustment-warehouse').selectOption(SECOND_WAREHOUSE);
+ await page.getByTestId('raw-adjustment-open-count').click();
+ await page.getByRole('spinbutton').first().fill('3');
+ await page.getByRole('button',{name:/حفظ المسودة|Save Draft/}).click();
+ await expect.poll(()=>writes.length).toBe(1);
+ await expect(page.getByTestId('raw-adjustment-count-context')).not.toBeVisible();
+ expect(writes).toEqual([{path:'/rest/v1/rpc/process_fiscal_count_document_action',body:expect.objectContaining({p_action:'create',p_branch_id:BRANCH_ID,p_warehouse_id:SECOND_WAREHOUSE,p_count_type:'partial',p_business_date:'2027-01-01',p_operation_id:expect.any(String),p_items:[expect.objectContaining({raw_material_id:MATERIAL_ID,counted_quantity:3})]})}]);
+});
+
+test('receipt-era raw multi-count form admits exact two measured entries before save',async({page})=>{
+ await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
+ await mockInventoryBackend(page,true);
+ const second='00000000-0000-0000-0000-000000000076',secondMaterial={...material,id:second,name:'Synthetic Sugar',code:'QA-RM-2'};
+ await page.route(url=>url.origin===SUPABASE_ORIGIN&&url.pathname==='/rest/v1/raw_materials',route=>route.fulfill({json:[material,secondMaterial]}));
+ const admission:unknown[]=[],writes:unknown[]=[],legacy:unknown[]=[];let ready=false;
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_fiscal_count_document_state`,route=>{
+  admission.push(route.request().postDataJSON());
+  return route.fulfill({json:ready?{success:true,mode:'fiscal',ready:true,business_date:'2027-01-01',branch_id:BRANCH_ID,warehouse_id:WAREHOUSE_ID}:{success:true,mode:'fiscal',ready:false,error:'FISCAL_COUNT_DOCUMENT_NOT_READY'}});
+ });
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/process_fiscal_count_document_action`,route=>{
+  writes.push(route.request().postDataJSON());return route.fulfill({json:{success:true,stock_count_id:'00000000-0000-0000-0000-000000000077',replay:false}});
+ });
+ page.on('request',r=>{if(new URL(r.url()).pathname.endsWith('/rpc/create_stock_count'))legacy.push(r.postDataJSON());});
+ await login(page);await page.goto('/#/stock-counts');
+ await page.getByRole('button',{name:'New Count',exact:true}).click();
+ const panel=page.getByTestId('modal-panel');
+ await panel.getByLabel('Warehouse',{exact:true}).selectOption(WAREHOUSE_ID);
+ await panel.getByLabel('Count Type',{exact:true}).selectOption('cycle');
+ await panel.getByLabel('Raw material',{exact:true}).selectOption(MATERIAL_ID);
+ await panel.getByRole('spinbutton').first().fill('7');
+ await panel.getByRole('button',{name:'Add Item',exact:true}).click();
+ await panel.locator('select').nth(4).selectOption(second);
+ await panel.getByRole('spinbutton').nth(1).fill('4');
+ await panel.getByRole('button',{name:'Save Draft',exact:true}).click();
+ await expect.poll(()=>admission.length).toBe(1);
+ await expect(page.getByText('The current-period count path could not be confirmed. No change was approved.')).toBeVisible();
+ expect(writes).toEqual([]);expect(legacy).toEqual([]);
+ ready=true;await panel.getByRole('button',{name:'Save Draft',exact:true}).click();
+ await expect.poll(()=>writes.length).toBe(1);
+ expect(admission).toHaveLength(2);expect(legacy).toEqual([]);
+ expect(writes[0]).toMatchObject({p_action:'create',p_business_date:'2027-01-01',p_branch_id:BRANCH_ID,p_warehouse_id:WAREHOUSE_ID,p_count_type:'cycle',p_items:[{raw_material_id:MATERIAL_ID,product_id:null,counted_quantity:7},{raw_material_id:second,product_id:null,counted_quantity:4}]});
+ await expect(panel).not.toBeVisible();
+});
+
+test('direct raw warehouse adjustment uses exact approved scope and retry intent, never a count',async({page})=>{
+ await page.addInitScript(()=>{localStorage.setItem('pos_lang','en');localStorage.setItem('pos_lang_preference_locked','1');});
+ await mockInventoryBackend(page,true);
+ const unit='00000000-0000-0000-0000-000000000078',price='a'.repeat(32),stock='b'.repeat(32);
+ let ready=false;const states:unknown[]=[],writes:Array<Record<string,unknown>>=[],legacy:unknown[]=[];
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_fiscal_raw_direct_adjustment_state`,route=>{
+  states.push(route.request().postDataJSON());
+  return route.fulfill({json:ready?{success:true,mode:'fiscal',ready:true,business_date:'2027-01-01',branch_id:BRANCH_ID,warehouse_id:SECOND_WAREHOUSE,raw_material_id:MATERIAL_ID,unit_id:unit,unit_name:'kg',recorded_quantity:5,approved_unit_cost:9,price_source:'pricing',price_at:'2027-01-01T00:00:00Z',price_source_digest:price,stock_digest:stock,decrease_supported:true}:{success:true,mode:'fiscal',ready:false,error:'FISCAL_RAW_DIRECT_NOT_READY'}});
+ });
+ await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/process_fiscal_raw_direct_adjustment`,route=>{
+  const payload=route.request().postDataJSON() as Record<string,unknown>;writes.push(payload);
+  if(writes.length===1)return route.fulfill({status:500,json:{message:'QA lost response'}});
+  return route.fulfill({json:{success:true,replay:true,operation_id:payload.p_operation_id,recorded_quantity:7,approved_unit_cost:9,quantity_delta:2,movement_value:18}});
+ });
+ page.on('request',r=>{if(/\/rpc\/(adjust_raw_stock|create_stock_count|process_fiscal_count_document_action)$/.test(new URL(r.url()).pathname))legacy.push(r.postDataJSON());});
+ await login(page);await page.goto('/#/raw-materials/stock');
+ await page.locator('button[title="Adjust Raw Material Stock"]:visible').click();
+ await page.getByTestId('raw-adjustment-warehouse').selectOption(SECOND_WAREHOUSE);
+ const draft=page.getByTestId('raw-direct-adjustment-draft');
+ await draft.getByRole('button',{name:'Check direct adjustment'}).click();
+ await expect(draft.getByText('No verified direct adjustment path for this warehouse and material. Stock was not changed.')).toBeVisible();
+ expect(writes).toEqual([]);expect(legacy).toEqual([]);
+ ready=true;await draft.getByRole('button',{name:'Check direct adjustment'}).click();
+ await expect(draft.getByText(/Recorded warehouse quantity: 5 kg · Approved cost: 9/)).toBeVisible();
+ await draft.getByLabel('Actual new quantity').fill('7');await draft.getByLabel('Adjustment reason').fill('QA actual physical correction');
+ await draft.getByRole('button',{name:'Confirm direct adjustment'}).click();
+ await expect.poll(()=>writes.length).toBe(1);
+ await expect(draft.getByRole('button',{name:'Retry exact adjustment'})).toBeVisible();
+ await draft.getByRole('button',{name:'Retry exact adjustment'}).click();
+ await expect.poll(()=>writes.length).toBe(2);expect(writes[1]).toEqual(writes[0]);
+ expect(states).toEqual([{p_branch_id:BRANCH_ID,p_warehouse_id:SECOND_WAREHOUSE,p_raw_material_id:MATERIAL_ID},{p_branch_id:BRANCH_ID,p_warehouse_id:SECOND_WAREHOUSE,p_raw_material_id:MATERIAL_ID}]);
+ expect(writes[0]).toMatchObject({p_branch_id:BRANCH_ID,p_warehouse_id:SECOND_WAREHOUSE,p_raw_material_id:MATERIAL_ID,p_unit_id:unit,p_business_date:'2027-01-01',p_expected_quantity:5,p_new_quantity:7,p_price_source_digest:price,p_stock_digest:stock,p_reason:'QA actual physical correction'});
+ await expect(draft.getByText('Direct adjustment was recorded once at the approved price.')).toBeVisible();expect(legacy).toEqual([]);
 });

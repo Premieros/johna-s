@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import { APP_ROUTES } from '@/core/navigation/routes';
+import { RawDirectAdjustmentDraft } from '@/features/manufacturing/components/RawDirectAdjustmentDraft';
 import { loadRawAdjustmentWarehouses, rawAdjustmentActorScope, type RawAdjustmentWarehouse } from '@/features/inventory/services/rawAdjustmentHandoff';
 import { Plus, Edit2, Trash2 } from 'lucide-react';
 import * as api from '@/api';
@@ -53,6 +54,7 @@ export function RawMaterialsPage({ view: tab = 'materials' }: { view?: Tab } = {
   const { user, session } = useAuth();
   const actorScope = rawAdjustmentActorScope(user, session?.user?.id);
   const canCount = can('inventory.view') && can('inventory.count.create');
+  const canDirect = can('inventory.view') && can('inventory.adjust') && can('raw_materials.view');
 
   const [search, setSearch] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
@@ -209,7 +211,7 @@ export function RawMaterialsPage({ view: tab = 'materials' }: { view?: Tab } = {
     setAdjustWarehouses([]);
     setAdjustWarehouse('');
     setAdjustLoad('idle');
-    if (!adjustTarget || !adjustScopeCurrent || !canCount) return;
+    if (!adjustTarget || !adjustScopeCurrent || (!canCount&&!canDirect)) return;
     let cancelled = false;
     setAdjustLoad('loading');
     loadRawAdjustmentWarehouses(adjustTarget.row.branch_id)
@@ -220,7 +222,7 @@ export function RawMaterialsPage({ view: tab = 'materials' }: { view?: Tab } = {
       })
       .catch(() => { if (!cancelled) setAdjustLoad('error'); });
     return () => { cancelled = true; };
-  }, [adjustTarget, adjustScopeCurrent, canCount, adjustRetry]);
+  }, [adjustTarget, adjustScopeCurrent, canCount, canDirect, adjustRetry]);
 
   const openAdjust = (inv: RawMaterialInventory) => {
     if (!actorScope || !branchFilter || inv.branch_id !== branchFilter || !can('raw_materials.manage')
@@ -320,13 +322,14 @@ export function RawMaterialsPage({ view: tab = 'materials' }: { view?: Tab } = {
         {adjustTarget && adjustScopeCurrent && <div className="space-y-4" data-testid="raw-adjustment-handoff">
           <div><p className="text-sm text-ui-subtle">{t('rawMaterial')}</p><p className="font-medium text-ui-text">{adjustTarget.row.raw_material?.name} <span className="text-xs text-ui-subtle">({unitLabel(adjustTarget.row.raw_material?.unit_id)})</span></p></div>
           <div><p className="text-sm text-ui-subtle">{t('branch')}</p><p className="font-medium text-ui-text">{branchLabel(adjustTarget.row.branch_id)}</p></div>
-          <p className="text-sm text-ui-muted">{isAr ? 'التسوية المباشرة لرصيد الفرع غير متاحة لأن التصحيح يحتاج مخزناً محدداً. يمكنك اختيار جرد جزئي للخامة في المخزن الفعلي. لن يتغير الرصيد إلا بعد إرسال الجرد واعتماده وتطبيقه حسب الصلاحيات.' : 'Direct adjustment of the branch total is currently unavailable because a specific warehouse is required. You can choose a partial raw-material count in the actual warehouse. Stock changes only after submit, approval and apply under the existing permissions.'}</p>
+          <p className="text-sm text-ui-muted">{isAr ? 'التسوية المباشرة لرصيد الفرع غير متاحة لأن التصحيح يحتاج مخزناً محدداً. اختر جرداً جزئياً أو تحقق من مسار تسوية المخزن المباشرة إذا توفر. الجرد لا يغير الرصيد إلا بعد الإرسال والاعتماد والتطبيق.' : 'Direct adjustment of the branch total is currently unavailable because a specific warehouse is required. Choose a partial count or check the distinct direct warehouse adjustment route if available. Counts change stock only after submit, approval and apply.'}</p>
           {canCount ? <>
             {adjustLoad === 'loading' && <p role="status" className="text-sm text-ui-subtle">{isAr ? 'جارٍ تحميل المخازن المصرح بها...' : 'Loading authorized warehouses...'}</p>}
             {adjustLoad === 'error' && <div><p role="alert" className="text-sm text-ui-danger">{isAr ? 'تعذر تحميل المخازن. لم يتم إنشاء جرد.' : 'Could not load warehouses. No count was created.'}</p><Button variant="secondary" size="sm" onClick={() => setAdjustRetry((value) => value + 1)}>{isAr ? 'إعادة المحاولة' : 'Retry'}</Button></div>}
             {adjustLoad === 'ready' && adjustWarehouses.length === 0 && <p className="text-sm text-ui-subtle">{isAr ? 'لا يوجد مخزن نشط مصرح به لهذا الفرع.' : 'No authorized active warehouse is available for this branch.'}</p>}
             {adjustLoad === 'ready' && adjustWarehouses.length > 0 && <Select data-testid="raw-adjustment-warehouse" label={t('warehouse')} value={adjustWarehouse} onChange={(event) => setAdjustWarehouse(event.target.value)}><option value="">{isAr ? 'اختر المخزن الفعلي' : 'Choose the actual warehouse'}</option>{adjustWarehouses.map((warehouse) => <option key={warehouse.id} value={warehouse.id}>{warehouse.name}</option>)}</Select>}
           </> : <p className="text-sm text-ui-subtle">{isAr ? 'لا توجد لديك صلاحية فتح وإنشاء الجرد. اطلب من المسؤول المخول تنفيذ التصحيح.' : 'You do not have permission to open and create a stock count. Ask an authorized manager to perform the correction.'}</p>}
+          {canDirect&&adjustLoad==='ready'&&adjustWarehouse&&actorScope&&<RawDirectAdjustmentDraft branch={adjustTarget.row.branch_id} warehouse={adjustWarehouse} raw={adjustTarget.row.raw_material_id} actorScope={actorScope} isAr={isAr} onSaved={()=>void loadMeta()}/>}
           <div className="flex justify-end gap-2"><Button variant="secondary" onClick={() => setAdjustTarget(null)}>{t('cancel')}</Button>{canCount && <Button data-testid="raw-adjustment-open-count" disabled={adjustLoad !== 'ready' || !adjustWarehouse} onClick={openWarehouseCount}>{isAr ? 'فتح مسودة جرد المخزن' : 'Open warehouse count draft'}</Button>}</div>
         </div>}
       </Modal>

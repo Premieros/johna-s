@@ -251,11 +251,21 @@ describe.skipIf(skip)('procurement workflow (075)', () => {
     const quote = await client.query<{ id: string }>(
       `SELECT id FROM public.supplier_quotations WHERE status = 'selected' LIMIT 1`,
     );
-    const po = await asUser(managerId, () =>
-      call(`SELECT public.create_purchase_order($1, $2, $3, 'cash', 'PO from quote', NULL, $4) AS r`,
-        [branchA, supplierA, whId, quote.rows[0].id]),
-    );
-    expect(po.success).toBe(true);
+    const qid=quote.rows[0].id;
+    const state=await asUser(managerId,()=>call('SELECT public.get_procurement_selected_quote_order_state($1,$2) AS r',[qid,branchA]));
+    expect(state).toMatchObject({success:true,ready:true,supplier_id:supplierA,total:880,warehouses:[{id:whId,name:'Proc WH'}]});
+    expect(await asUser(managerBId,()=>call('SELECT public.get_procurement_selected_quote_order_state($1,$2) AS r',[qid,branchA]))).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
+    const invalid=await asUser(managerId,()=>call("SELECT public.process_procurement_selected_quote_order($1,$2,$3,$4,'cash','PO from quote',$5) AS r",[qid,branchA,supplierA,whId,'0'.repeat(32)]));
+    expect(invalid).toMatchObject({success:false,error:'PROCUREMENT_QUOTE_ORDER_SOURCE_CHANGED'});
+    const po = await asUser(managerId,()=>call("SELECT public.process_procurement_selected_quote_order($1,$2,$3,$4,'cash','PO from quote',$5) AS r",[qid,branchA,supplierA,whId,state.source_digest]));
+    expect(po).toMatchObject({success:true,replay:false});
+    const same=await asUser(managerId,()=>call("SELECT public.create_purchase_order($1,$2,$3,'cash','PO from quote',NULL,$4) AS r",[branchA,supplierA,whId,qid]));
+    expect(same).toMatchObject({success:true,replay:true,purchase_id:po.purchase_id});
+    const changed=await asUser(managerId,()=>call("SELECT public.create_purchase_order($1,$2,$3,'credit','PO from quote',NULL,$4) AS r",[branchA,supplierA,whId,qid]));
+    expect(changed).toMatchObject({success:false,error:'PROCUREMENT_QUOTE_ORDER_ALREADY_CREATED'});
+    expect((await client.query("SELECT count(*)::int n FROM private.procurement_quote_order_link WHERE quotation_id=$1",[qid])).rows[0].n).toBe(1);
+    expect((await client.query("SELECT count(*)::int n FROM public.journal_entries WHERE reference_type='purchase' AND reference_id=$1",[po.purchase_id])).rows[0].n).toBe(0);
+    expect(await asUser(managerId,()=>call('SELECT public.get_procurement_selected_quote_order_state($1,$2) AS r',[qid,branchA]))).toMatchObject({success:true,ready:false,already_created:true,purchase_id:po.purchase_id});
     expect(po.items_added).toBe(1);
     const purchaseId = po.purchase_id as string;
 
@@ -397,5 +407,14 @@ describe.skipIf(skip)('procurement workflow (075)', () => {
       return res.rows;
     });
     expect(outBranch.length).toBe(0);
+  });
+  it('ordinary direct JSON RFQ creates actual branch-scoped rows without changing request-backed flow',async()=>{
+    const input=items([{product_id:prodId,quantity:2,unit_name:'piece',notes:'QA direct'}]);
+    const denied=await asUser(managerBId,()=>call('SELECT public.create_rfq($1,NULL,NULL,$2,$3::jsonb) AS r',[branchA,'foreign',input]));
+    expect(denied).toMatchObject({success:false,error:'BRANCH_MISMATCH'});
+    const direct=await asUser(managerId,()=>call('SELECT public.create_rfq($1,NULL,NULL,$2,$3::jsonb) AS r',[branchA,'QA direct JSON',input]));
+    expect(direct,JSON.stringify(direct)).toMatchObject({success:true,items_added:1});
+    const result=(await client.query("SELECT r.branch_id,r.status,r.request_id,i.product_id,i.quantity::float8 quantity,i.unit_name,i.notes FROM public.rfqs r JOIN public.rfq_items i ON i.rfq_id=r.id WHERE r.id=$1",[direct.rfq_id])).rows;
+    expect(result).toEqual([{branch_id:branchA,status:'draft',request_id:null,product_id:prodId,quantity:2,unit_name:'piece',notes:'QA direct'}]);
   });
 });

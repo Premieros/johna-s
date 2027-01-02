@@ -1,7 +1,19 @@
 {
-  "generated_at": "2027-01-01T05:30:18.103Z",
+  "generated_at": "2027-01-02T00:54:13.899Z",
   "source": "scripts/db/gen-contract.js (extracted from src/api/domains + src)",
   "rpcs": [
+    {
+      "name": "ack_fiscal_offline_drain",
+      "params": [
+        "barrier_reference",
+        "branch_id",
+        "counts",
+        "device_key",
+        "device_reference",
+        "receipt_candidates",
+        "request_id"
+      ]
+    },
     {
       "name": "add_inventory_batch",
       "params": [
@@ -67,6 +79,25 @@
       ]
     },
     {
+      "name": "advance_fiscal_owner_period_source_plan",
+      "params": [
+        "branch_id",
+        "limit",
+        "period_start",
+        "request_id",
+        "through_date"
+      ]
+    },
+    {
+      "name": "advance_fiscal_owner_source_plan",
+      "params": [
+        "branch_id",
+        "limit",
+        "request_id",
+        "through_date"
+      ]
+    },
+    {
       "name": "apply_stock_count",
       "params": [
         "stock_count_id"
@@ -105,6 +136,17 @@
       ]
     },
     {
+      "name": "bind_fiscal_owner_final_review",
+      "params": [
+        "branch_id",
+        "plan_digest",
+        "plan_id",
+        "preview_digest",
+        "request_id",
+        "reviewed"
+      ]
+    },
+    {
       "name": "bootstrap_initial_super_admin",
       "params": [
         "email",
@@ -117,6 +159,15 @@
       "name": "can_review_fiscal_period",
       "params": [
         "branch_id"
+      ]
+    },
+    {
+      "name": "capture_fiscal_late_coordinate_review",
+      "params": [
+        "archive_id",
+        "branch_id",
+        "request_id",
+        "source_digest"
       ]
     },
     {
@@ -382,6 +433,13 @@
       ]
     },
     {
+      "name": "fiscal_legacy_report_scope_guard",
+      "params": [
+        "branch_id",
+        "kind"
+      ]
+    },
+    {
       "name": "floor_plan_add_table",
       "params": [
         "area_id",
@@ -631,11 +689,235 @@
       ]
     },
     {
+      "name": "get_fiscal_closed_dashboard_summary",
+      "params": [
+        "branch_id",
+        "from",
+        "to"
+      ]
+    },
+    {
+      "name": "get_fiscal_count_document_state",
+      "params": [
+        "action",
+        "branch_id",
+        "count_id",
+        "count_type",
+        "items",
+        "warehouse_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_late_coordinate_review",
+      "params": [
+        "archive_id",
+        "branch_id",
+        "source_digest"
+      ]
+    },
+    {
+      "name": "get_fiscal_late_opening_basis",
+      "params": [
+        "archive_id",
+        "branch_id",
+        "source_digest"
+      ]
+    },
+    {
+      "name": "get_fiscal_mixed_purchase_batch_admission",
+      "params": [
+        "branch_id",
+        "payment_method",
+        "product_ids",
+        "raw_material_ids"
+      ]
+    },
+    {
+      "name": "get_fiscal_obligation_report",
+      "params": [
+        "as_of",
+        "branch_id",
+        "side"
+      ]
+    },
+    {
+      "name": "get_fiscal_offline_device_barriers",
+      "params": [
+        "branch_id",
+        "device_key",
+        "device_reference"
+      ]
+    },
+    {
+      "name": "get_fiscal_owner_final_review_preview",
+      "params": [
+        "branch_id",
+        "plan_digest",
+        "plan_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_owner_holdings_evidence_page",
+      "params": [
+        "branch_id",
+        "filter_branch_id",
+        "kind",
+        "limit",
+        "offset",
+        "scope_digest",
+        "scope_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_owner_offline_barrier_status",
+      "params": [
+        "barrier_reference",
+        "branch_id",
+        "scope_digest",
+        "scope_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_owner_period_review",
+      "params": [
+        "branch_id",
+        "expected_source_digest",
+        "period_start",
+        "through_date"
+      ]
+    },
+    {
+      "name": "get_fiscal_owner_program_balance_page",
+      "params": [
+        "branch_id",
+        "bundle_digest",
+        "bundle_id",
+        "keys",
+        "scope_digest",
+        "scope_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_owner_program_stock_page",
+      "params": [
+        "branch_id",
+        "bundle_digest",
+        "bundle_id",
+        "limit",
+        "offset",
+        "scope_digest",
+        "scope_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_owner_saved_opening_import_preview",
+      "params": [
+        "archive_id",
+        "branch_id",
+        "manifest_digest",
+        "review_id",
+        "source_digest"
+      ]
+    },
+    {
       "name": "get_fiscal_owner_saved_period_review",
       "params": [
         "branch_id",
         "from_date",
         "to_date"
+      ]
+    },
+    {
+      "name": "get_fiscal_period_treasury_report",
+      "params": [
+        "branch_id",
+        "from",
+        "to"
+      ]
+    },
+    {
+      "name": "get_fiscal_procurement_rfq_state",
+      "params": [
+        "action",
+        "branch_id",
+        "document_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_product_purchase_batch_admission",
+      "params": [
+        "branch_id",
+        "payment_method",
+        "product_ids"
+      ]
+    },
+    {
+      "name": "get_fiscal_product_waste_state",
+      "params": [
+        "action",
+        "branch_id",
+        "waste_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_purchase_admission_state",
+      "params": [
+        "branch_id",
+        "item_id",
+        "item_type",
+        "payment_method"
+      ]
+    },
+    {
+      "name": "get_fiscal_raw_direct_adjustment_state",
+      "params": [
+        "branch_id",
+        "raw_material_id",
+        "warehouse_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_raw_price_state",
+      "params": [
+        "branch_id",
+        "raw_material_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_raw_purchase_batch_admission",
+      "params": [
+        "branch_id",
+        "payment_method",
+        "raw_material_ids"
+      ]
+    },
+    {
+      "name": "get_fiscal_recorded_financial_archive",
+      "params": [
+        "account_id",
+        "branch_id",
+        "from",
+        "item_id",
+        "item_type",
+        "mode",
+        "to",
+        "warehouse_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_transfer_pending_state",
+      "params": [
+        "action",
+        "transfer_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_transfer_request_state",
+      "params": [
+        "branch_id",
+        "from_warehouse_id",
+        "items",
+        "to_warehouse_id"
       ]
     },
     {
@@ -803,6 +1085,14 @@
       ]
     },
     {
+      "name": "get_owner_period_card_settlement_candidates",
+      "params": [
+        "branch_id",
+        "from_date",
+        "to_date"
+      ]
+    },
+    {
       "name": "get_owner_period_opening_candidates",
       "params": [
         "branch_id",
@@ -838,6 +1128,13 @@
         "branch_id",
         "from",
         "to"
+      ]
+    },
+    {
+      "name": "get_procurement_selected_quote_order_state",
+      "params": [
+        "branch_id",
+        "quotation_id"
       ]
     },
     {
@@ -1064,6 +1361,18 @@
       ]
     },
     {
+      "name": "import_fiscal_owner_saved_opening_candidates",
+      "params": [
+        "archive_id",
+        "branch_id",
+        "candidate_id",
+        "manifest_digest",
+        "request_id",
+        "review_id",
+        "source_digest"
+      ]
+    },
+    {
       "name": "link_employee_credit_account",
       "params": [
         "branch_id",
@@ -1088,6 +1397,14 @@
       "params": [
         "journal_entry_id",
         "line_id"
+      ]
+    },
+    {
+      "name": "next_fiscal_pos_sale_number",
+      "params": [
+        "branch_id",
+        "order_id",
+        "shift_id"
       ]
     },
     {
@@ -1163,6 +1480,281 @@
         "payment_method",
         "shift_id",
         "treasury_account_id"
+      ]
+    },
+    {
+      "name": "prepare_fiscal_late_observed_archive",
+      "params": [
+        "branch_id",
+        "period_start",
+        "request_id",
+        "through_date"
+      ]
+    },
+    {
+      "name": "prepare_fiscal_owner_atomic_dry_run",
+      "params": [
+        "branch_id",
+        "request_id",
+        "scope_digest",
+        "scope_id"
+      ]
+    },
+    {
+      "name": "prepare_fiscal_owner_holdings_evidence",
+      "params": [
+        "branch_id",
+        "request_id",
+        "review_id",
+        "source_class",
+        "source_digest"
+      ]
+    },
+    {
+      "name": "prepare_fiscal_owner_offline_barrier",
+      "params": [
+        "branch_id",
+        "request_id",
+        "scope_digest",
+        "scope_id"
+      ]
+    },
+    {
+      "name": "prepare_fiscal_owner_program_balances",
+      "params": [
+        "branch_id",
+        "request_id",
+        "scope_digest",
+        "scope_id"
+      ]
+    },
+    {
+      "name": "prepare_fiscal_owner_reporting_openings",
+      "params": [
+        "branch_id",
+        "dry_run_digest",
+        "dry_run_id",
+        "request_id"
+      ]
+    },
+    {
+      "name": "prepare_fiscal_period_capture",
+      "params": [
+        "branch_id",
+        "period_start",
+        "request_id",
+        "through_date"
+      ]
+    },
+    {
+      "name": "preview_fiscal_owner_opening",
+      "params": [
+        "branch_id",
+        "choices",
+        "expected_digest",
+        "through_date"
+      ]
+    },
+    {
+      "name": "preview_fiscal_owner_period_opening",
+      "params": [
+        "branch_id",
+        "choices",
+        "expected_digest",
+        "period_start",
+        "through_date"
+      ]
+    },
+    {
+      "name": "process_fiscal_count_document_action",
+      "params": [
+        "action",
+        "branch_id",
+        "business_date",
+        "count_id",
+        "count_type",
+        "items",
+        "notes",
+        "operation_id",
+        "reason",
+        "warehouse_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_mixed_purchase_batch",
+      "params": [
+        "branch_id",
+        "business_date",
+        "invoice_number",
+        "items",
+        "operation_id",
+        "payment_method",
+        "supplier_id",
+        "treasury_id",
+        "warehouse_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_procurement_rfq_action",
+      "params": [
+        "action",
+        "branch_id",
+        "business_date",
+        "document_id",
+        "expected_digest",
+        "operation_id",
+        "payload"
+      ]
+    },
+    {
+      "name": "process_fiscal_product_purchase_batch",
+      "params": [
+        "branch_id",
+        "business_date",
+        "invoice_number",
+        "items",
+        "operation_id",
+        "payment_method",
+        "supplier_id",
+        "treasury_id",
+        "warehouse_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_product_waste_action",
+      "params": [
+        "action",
+        "branch_id",
+        "business_date",
+        "expected_digest",
+        "operation_id",
+        "origin",
+        "payload",
+        "waste_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_purchase",
+      "params": [
+        "branch_id",
+        "business_date",
+        "invoice_number",
+        "item_id",
+        "item_type",
+        "operation_id",
+        "payment_method",
+        "quantity",
+        "supplier_id",
+        "treasury_id",
+        "unit_cost",
+        "unit_id",
+        "warehouse_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_raw_direct_adjustment",
+      "params": [
+        "branch_id",
+        "business_date",
+        "expected_quantity",
+        "new_quantity",
+        "operation_id",
+        "price_source_digest",
+        "raw_material_id",
+        "reason",
+        "stock_digest",
+        "unit_id",
+        "warehouse_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_raw_price",
+      "params": [
+        "branch_id",
+        "business_date",
+        "note",
+        "operation_id",
+        "raw_material_id",
+        "source_digest",
+        "unit_cost"
+      ]
+    },
+    {
+      "name": "process_fiscal_raw_purchase_batch",
+      "params": [
+        "branch_id",
+        "business_date",
+        "invoice_number",
+        "items",
+        "operation_id",
+        "payment_method",
+        "supplier_id",
+        "treasury_id",
+        "warehouse_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_transfer_pending_action",
+      "params": [
+        "action",
+        "business_date",
+        "items",
+        "operation_id",
+        "original_items",
+        "reason",
+        "transfer_id"
+      ]
+    },
+    {
+      "name": "process_fiscal_transfer_request",
+      "params": [
+        "branch_id",
+        "business_date",
+        "from_warehouse_id",
+        "items",
+        "notes",
+        "operation_id",
+        "reason",
+        "to_warehouse_id"
+      ]
+    },
+    {
+      "name": "process_offline_sale_idempotent",
+      "params": [
+        "bonus_amount",
+        "branch_id",
+        "client_operation_key",
+        "customer_id",
+        "discount_amount",
+        "discount_type",
+        "guest_count",
+        "invoice_number",
+        "items",
+        "order_id",
+        "order_type",
+        "paid_amount",
+        "payment_method",
+        "reconcile_only",
+        "salesperson_id",
+        "shift_id",
+        "status",
+        "subtotal",
+        "table_id",
+        "tax_amount",
+        "total",
+        "warehouse_id"
+      ]
+    },
+    {
+      "name": "process_procurement_selected_quote_order",
+      "params": [
+        "branch_id",
+        "notes",
+        "payment_method",
+        "quotation_id",
+        "source_digest",
+        "supplier_id",
+        "warehouse_id"
       ]
     },
     {
@@ -1413,6 +2005,14 @@
       ]
     },
     {
+      "name": "register_fiscal_offline_device",
+      "params": [
+        "app_version",
+        "branch_id",
+        "device_key"
+      ]
+    },
+    {
       "name": "reject_stock_count",
       "params": [
         "reason",
@@ -1469,6 +2069,62 @@
         "branch_id",
         "enabled",
         "name"
+      ]
+    },
+    {
+      "name": "save_fiscal_late_coordinate_proposal",
+      "params": [
+        "archive_id",
+        "branch_id",
+        "choices",
+        "manifest_digest",
+        "request_id",
+        "review_id",
+        "source_digest"
+      ]
+    },
+    {
+      "name": "save_fiscal_late_opening_proposal",
+      "params": [
+        "archive_id",
+        "branch_id",
+        "choices",
+        "request_id",
+        "source_digest"
+      ]
+    },
+    {
+      "name": "save_fiscal_owner_holdings_evidence",
+      "params": [
+        "branch_id",
+        "entries",
+        "request_id",
+        "scope_digest",
+        "scope_id"
+      ]
+    },
+    {
+      "name": "save_fiscal_owner_period_review",
+      "params": [
+        "branch_id",
+        "choices",
+        "expected_proposal_digest",
+        "expected_source_digest",
+        "period_start",
+        "request_id",
+        "through_date"
+      ]
+    },
+    {
+      "name": "save_owner_period_card_settlement_candidates",
+      "params": [
+        "branch_id",
+        "choices",
+        "from_date",
+        "request_id",
+        "scope_digest",
+        "scope_mode",
+        "to_date"
       ]
     },
     {

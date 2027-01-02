@@ -1,4 +1,4 @@
-import { supabase } from '@/api';
+import { supabase, inventory } from '@/api';
 import type { WasteCategory, WasteEntry } from '@/lib/types';
 
 export type WasteProductOption = { id: string; name: string; name_en?: string | null; sale_price?: number | null; cost_price?: number | null };
@@ -67,6 +67,8 @@ export async function createWasteEntry(params: {
     throw new Error('LEGACY_PRODUCTION_WASTE_READ_ONLY');
   }
 
+  const fiscal=await inventory.routeFiscalWasteAction('create','direct',params.branchId,null,{warehouse_id:params.warehouseId,product_id:params.productId,inventory_unit_id:params.inventoryUnitId,waste_category_id:params.wasteCategoryId,waste_type:params.wasteType,quantity:params.quantity,estimate:params.unitCost,reason:params.reason});
+  if(fiscal.handled){if(fiscal.result?.success!==true)throw new Error(fiscal.result?.error||'FISCAL_PRODUCT_WASTE_FAILED');return;}
   const { error } = await supabase.rpc('create_waste_entry', {
     p_branch_id: params.branchId,
     p_waste_category_id: params.wasteCategoryId,
@@ -86,6 +88,8 @@ export async function decideWasteEntry(params: {
   approve: boolean;
   rejectionReason: string | null;
 }): Promise<void> {
+  const fiscal=await inventory.routeFiscalWasteAction(params.approve?'approve':'reject','direct',null,params.wasteId,{reason:params.rejectionReason});
+  if(fiscal.handled){if(fiscal.result?.success!==true)throw new Error(fiscal.result?.error||'FISCAL_PRODUCT_WASTE_FAILED');return;}
   const { error } = await supabase.rpc('approve_waste', {
     p_waste_id: params.wasteId,
     p_approve: params.approve,

@@ -9,8 +9,10 @@ import type { Branch } from '@/lib/types';
 import type { ActiveShiftInfo } from '../../hooks/usePosOrder';
 import { usePosPermissions } from '../../hooks/usePosPermissions';
 import { useCan } from '@/lib/permissions';
+import { FiscalOfflineDrainReview } from '../settings/FiscalOfflineDrainReview';
 import { ManualPrintRecovery } from '../settings/ManualPrintRecovery';
 import { offlinePosManager } from '../../services/offlinePos';
+import { isFiscalOfflineDateRequired } from '@/core/offline/fiscalOfflineBoundary';
 
 export type PosPanelId = 'orders' | 'tables' | 'kitchen' | null;
 
@@ -64,12 +66,16 @@ export function PosTopBar({
   const [online, setOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const can = useCan();
   const [manualPrintOpen, setManualPrintOpen] = useState(false);
+  const [offlineDrainOpen,setOfflineDrainOpen]=useState(false);
   const [more, setMore] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
+  const [fiscalHoldCount,setFiscalHoldCount]=useState(0);
   const [syncing, setSyncing] = useState(false);
 
   const refreshPending = useCallback(() => {
-    setPendingCount(offlinePosManager.getPendingCount());
+    const pending=offlinePosManager.getQueue().filter(x=>!x.synced);
+    setPendingCount(pending.length);
+    setFiscalHoldCount(pending.filter(x=>isFiscalOfflineDateRequired(x.syncError)).length);
   }, []);
 
   const triggerSync = useCallback(async () => {
@@ -151,6 +157,7 @@ export function PosTopBar({
 
   return (
     <>
+    {offlineDrainOpen&&perms.canPay&&branchId&&user?.id&&<FiscalOfflineDrainReview key={branchId+':'+user.id} branchId={branchId} actorId={user.id} ar={isAr} onClose={()=>setOfflineDrainOpen(false)}/>}
     {manualPrintOpen && can('pos.print_recovery') && <ManualPrintRecovery key={branchId} branchId={branchId} onClose={() => setManualPrintOpen(false)} />}
     <header data-testid="pos-top-bar" className="sticky top-0 z-50 flex flex-wrap min-h-14 items-center gap-1.5 border-b border-ui-border bg-ui-surface px-2.5 shadow-ui-sm md:px-3">
       <div className="flex shrink-0 items-center gap-2">
@@ -199,12 +206,12 @@ export function PosTopBar({
           onClick={triggerSync}
           disabled={syncing || !online}
           className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-black transition animate-pulse ${online ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 hover:bg-amber-500/20' : 'border-ui-danger/40 bg-ui-danger/10 text-ui-danger'}`}
-          title={isAr ? 'فواتير تم حفظها أثناء انقطاع النت في انتظار المزامنة' : 'Queued offline sales pending sync'}
+          title={fiscalHoldCount?(isAr?'فواتير محفوظة تحتاج إثبات تاريخها الأصلي؛ التحقق من التسجيل السابق فقط':'Original-date invoices retained; check previous recording only'):(isAr ? 'فواتير تم حفظها أثناء انقطاع النت في انتظار المزامنة' : 'Queued offline sales pending sync')}
         >
           <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
           <span className="hidden sm:inline">
             {pendingCount} {isAr ? 'فواتير أوفلاين معلقة' : 'offline sales queued'}
-            {online && !syncing && ` (${isAr ? 'مزامنة' : 'Sync'})`}
+            {online && !syncing && ` (${fiscalHoldCount?(isAr?'مراجعة':'Review'):(isAr ? 'مزامنة' : 'Sync')})`}
           </span>
           <span className="sm:hidden">{pendingCount}</span>
         </button>
@@ -246,6 +253,7 @@ export function PosTopBar({
             <button disabled={!can('pos.print_recovery') || !branchId} onClick={() => { setManualPrintOpen(true); setMore(false); }} className="w-full rounded-xl px-3 py-2 text-start text-sm disabled:opacity-50">
               {isAr ? 'طباعة يدوية للتذاكر المتأخرة' : 'Print delayed tickets manually'}
             </button>
+            {perms.canPay&&branchId&&user?.id&&<button type="button" onClick={()=>{setOfflineDrainOpen(true);setMore(false);}} className="w-full rounded-xl px-3 py-2 text-start text-sm" data-testid="pos-offline-drain-open">{isAr?'فحص طوابير الجهاز للفترة':'Review device queues for period'}</button>}
             <div className="mb-1 px-3 py-2 text-xs font-black text-ui-subtle">{isAr ? 'إجراءات إضافية' : 'More actions'}</div>
             <button
               onClick={() => { onPanel('orders'); setMore(false); }}

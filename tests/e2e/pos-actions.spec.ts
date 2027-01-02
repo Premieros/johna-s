@@ -224,7 +224,7 @@ async function mockPosBackend(page: Page) {
         }),
       });
     }
-    if (name === 'next_sale_document_number') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, number: 'E2E-INV-001' }) });
+    if (name === 'next_fiscal_pos_sale_number') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, number: 'E2E-INV-001' }) });
     if (name === 'process_sale_idempotent') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, sale_id: 'e2e-sale-id', invoice_number: 'E2E-INV-001', order_completed: true, idempotent_replay: false }) });
     return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, id: ORDER_ID, order_id: ORDER_ID, order_number: 'E2E-001', sale_id: 'e2e-sale-id' }) });
   });
@@ -282,6 +282,31 @@ test.describe('POS action-level', () => {
     await expect(tableButton(page)).toBeVisible({ timeout: 10000 });
     await expect(page.locator('body')).not.toHaveText(/Error Loading Data|خطأ في تحميل البيانات/i);
   });
+
+  test('device drain review strictly reads current browser queues and never claims the branch drained', async ({page})=>{
+    const acknowledgments:unknown[]=[];
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/register_fiscal_offline_device`,async r=>r.fulfill({json:{success:true,device_reference:'qa-device',branch_id:BRANCH_ID,registered_only:true,offline_lease_enforced:false,ready:false}}));
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_fiscal_offline_device_barriers`,async r=>r.fulfill({json:{success:true,branch_id:BRANCH_ID,rows:[{barrier_reference:'qa-barrier',period_start:'2026-12-01',through_date:'2026-12-31',roster_changed:false}],local_queues_frozen:false,ready:false}}));
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/ack_fiscal_offline_drain`,async r=>{acknowledgments.push(r.request().postDataJSON());return r.fulfill({json:{success:true,ack_reference:'qa-ack',unresolved_count:3,verified_receipt_count:0,receipt_candidate_count:0,local_candidate_clear:false,local_queues_frozen:false,receipt_payload_verified:false,whole_branch_verified:false,ready:false}});});
+    await page.evaluate(()=>localStorage.setItem('pos_offline_sales_queue_v1','{broken'));
+    await page.getByRole('button',{name:/^(المزيد|More)$/}).click();
+    await page.getByTestId('pos-offline-drain-open').click();
+    const dialog=page.getByTestId('pos-offline-drain-review');await expect(dialog).toBeVisible();
+    await dialog.getByRole('button',{name:/تسجيل الجهاز|Register device/}).click();
+    await dialog.getByRole('combobox').selectOption('qa-barrier');
+    await dialog.getByRole('button',{name:/فحص الطوابير وإرسال النتيجة|Inspect queues and report/}).click();
+    await expect(dialog.getByRole('alert')).toHaveText(/تعذر فحص الطوابير|Local queues could not be inspected/);expect(acknowledgments).toHaveLength(0);
+    await page.evaluate(async branch=>{
+      localStorage.setItem('pos_offline_sales_queue_v1',JSON.stringify([{localId:'old-local',synced:true,payload:{p_branch_id:branch,p_client_operation_key:'sale:old-legacy-key-123'}}]));
+      await new Promise<void>((resolve,reject)=>{const req=indexedDB.open('premier_pos_offline_db',3);req.onerror=()=>reject(req.error);req.onupgradeneeded=()=>{for(const name of ['sales_queue','orders_queue'])if(!req.result.objectStoreNames.contains(name))req.result.createObjectStore(name,{keyPath:'id'});};req.onsuccess=()=>{const db=req.result,tx=db.transaction(['sales_queue','orders_queue'],'readwrite');tx.objectStore('sales_queue').put({id:'qa-blocked-sale',status:'blocked',payload:{p_branch_id:branch,p_client_operation_key:'sale:qa-blocked-1234'}});tx.objectStore('orders_queue').put({id:'qa-hold',status:'pending',payload:{branch_id:branch}});tx.oncomplete=()=>{db.close();resolve();};tx.onabort=()=>{db.close();reject(tx.error);};};});
+    },BRANCH_ID);
+    await dialog.getByRole('button',{name:/فحص الطوابير وإرسال النتيجة|Inspect queues and report/}).click();
+    await expect(dialog.getByRole('status')).toHaveText(/الحركات المعلقة أو غير المثبتة|Pending or unverified movements/);
+    expect(acknowledgments).toHaveLength(1);expect(acknowledgments[0]).toMatchObject({p_branch_id:BRANCH_ID,p_barrier_reference:'qa-barrier',p_counts:[1,0,1,0,1],p_receipt_candidates:[]});
+    await expect(dialog.getByRole('status')).toHaveText(/اعتماد كل الأجهزة غير مثبت|Complete device coverage remains unverified/);
+    await dialog.getByRole('button',{name:/إغلاق النافذة|Close dialog/}).click();await expect(dialog).toHaveCount(0);
+  });
+
 
 
   test('table landing uses full width without cart; Online opens direct quick-order workspace', async ({ page }) => {
@@ -510,14 +535,25 @@ test.describe('POS action-level', () => {
     await expect(page.getByTestId('pos-payment-method-cash')).toBeVisible({ timeout: 10000 });
     await page.getByTestId('pos-payment-method-cash').click();
     await page.getByTestId('pos-payment-confirm').click();
-    await expect.poll(() => rpcCalls.includes('next_sale_document_number'), { timeout: 10000 }).toBe(true);
+    await expect.poll(() => rpcCalls.includes('next_fiscal_pos_sale_number'), { timeout: 10000 }).toBe(true);
     await expect.poll(() => rpcCalls.includes('process_sale_idempotent'), { timeout: 10000 }).toBe(true);
+    expect(rpcPayloads.next_fiscal_pos_sale_number?.[0]).toMatchObject({p_branch_id:BRANCH_ID,p_shift_id:SHIFT_ID,p_order_id:ORDER_ID});
+    expect(rpcCalls).not.toContain('next_sale_document_number');
     const payload = (rpcPayloads.process_sale_idempotent?.[0] || {}) as { p_client_operation_key?: string; p_status?: string; p_payment_method?: string; p_order_type?: string; p_shift_id?: string };
     expect(payload.p_status).toBe('completed');
     expect(payload.p_payment_method).toBe('cash');
     expect(payload.p_order_type).toBe('takeaway');
     expect(payload.p_shift_id).toBe(SHIFT_ID);
     expect(payload.p_client_operation_key).toMatch(/^sale:/);
+  });
+
+  test('refused original workday does not submit another financial sale',async ({page})=>{
+    await page.route('**/rest/v1/rpc/next_fiscal_pos_sale_number',r=>r.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:false,error:'FISCAL_ONLINE_RELOAD_WORKDAY'})}));
+    await page.getByTestId('pos-start-quick-order').click();await addProduct(page);await sendCurrentOrderToKitchen(page);
+    await page.getByTestId('pos-action-pay').click();await expect(page.getByTestId('pos-payment-method-cash')).toBeVisible({timeout:10000});
+    await page.getByTestId('pos-payment-method-cash').click();await page.getByTestId('pos-payment-confirm').click();
+    await expect(page.getByText(/انتهى يوم العمل الذي بدأت عليه الفاتورة|The original business day ended/)).toBeVisible({timeout:10000});
+    expect(rpcCalls).not.toContain('process_sale_idempotent');
   });
 
   test('landing actions expose tables-first direct flows and back navigation', async ({ page }) => {

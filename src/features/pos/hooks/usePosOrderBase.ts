@@ -897,7 +897,7 @@ export function usePosOrder(input: UsePosOrderInput) {
     try {
       // Stock authorization and deductions belong to the server RPC, including direct sales.
       const warehouseId = pendingSaleRef.current?.payload.p_warehouse_id ?? await fetchBranchWarehouseId(branchId, activeOrderId);
-      const invoiceNumber = pendingSaleRef.current?.payload.p_invoice_number ?? await nextInvoiceNumber();
+      const invoiceNumber = pendingSaleRef.current?.payload.p_invoice_number ?? await nextInvoiceNumber(branchId,activeShift?.id||null,activeOrderId||null);
       if (epoch !== workspaceEpochRef.current) return false;
       const itemsPayload = cartToItems(cart);
       const paidAmountToUse = paymentMethod === 'credit' ? 0 : paidAmount || total;
@@ -969,7 +969,8 @@ export function usePosOrder(input: UsePosOrderInput) {
       const { result, error: saleError } = await processSaleForOrder(attempt.payload, attempt.payments);
       if (saleError || !result?.success) {
         if (result?.success === false) pendingSaleRef.current = null;
-        show(saleError || result?.detail || result?.error || t('error'), 'error');
+        const saleMessage=saleError || result?.detail || result?.error || t('error');
+        show(saleMessage.includes('FISCAL_ONLINE_')?userFacingErrorMessage(saleMessage,isAr?'ar':'en'):saleMessage, 'error');
         return false;
       }
       pendingSaleRef.current = null;
@@ -1008,6 +1009,12 @@ export function usePosOrder(input: UsePosOrderInput) {
 
       // The saved receipt is offered in the success dialog; printing requires a user action.
       return true;
+    } catch(error) {
+      if(error instanceof Error && error.message.includes('FISCAL_ONLINE_')){
+        show(userFacingErrorMessage(error.message,isAr?'ar':'en'),'error');
+        return false;
+      }
+      throw error;
     } finally {
       saleMutationLockRef.current = false;
       setCompleting(false);

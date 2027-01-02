@@ -8,7 +8,7 @@ vi.mock('@/context/ThemeContext', () => ({ useTheme: () => ({ theme: 'light', to
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: null, signOut: vi.fn() }) }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn(), useLocation: () => ({ pathname: '/pos/order/test' }) }));
 vi.mock('@/components/Logo', () => ({ Logo: () => null }));
-vi.mock('@/features/pos/services/offlinePos', () => ({ offlinePosManager: { getPendingCount: () => 0, syncAllPending: vi.fn() } }));
+vi.mock('@/features/pos/services/offlinePos', () => ({ offlinePosManager: { getPendingCount: () => 0, getQueue: () => [], syncAllPending: vi.fn() } }));
 import { PosOrderHeaderBar } from '@/features/pos/components/order/PosOrderHeaderBar';
 import { PosTopBar } from '@/features/pos/components/topbar/PosTopBar';
 

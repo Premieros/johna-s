@@ -5,6 +5,7 @@ import { useLanguage } from '@/context/LanguageContext';
 import { Modal } from '@/components/Modal';
 import { Button } from '@/components/Button';
 import { formatCurrency } from '@/lib/format';
+import { isFiscalOfflineDateRequired } from '@/core/offline/fiscalOfflineBoundary';
 import type { OfflineSaleQueueItem } from '@/core/offline/offlineStorage';
 
 interface OfflineSyncCenterModalProps {
@@ -51,6 +52,7 @@ export function OfflineSyncCenterModal({ open, onClose }: OfflineSyncCenterModal
   };
 
   const handleDiscard = async (id: string) => {
+    if (queue.some(item=>item.id===id&&isFiscalOfflineDateRequired(item.error))) return;
     const confirm = window.confirm(
       isAr ? 'هل أنت متأكد من حذف هذه الفاتورة من قائمة الانتظار المحلية؟' : 'Are you sure you want to discard this offline invoice?'
     );
@@ -140,7 +142,7 @@ export function OfflineSyncCenterModal({ open, onClose }: OfflineSyncCenterModal
         {lastError && (
           <div className="p-3 rounded-xl bg-ui-danger-soft text-ui-danger text-xs font-bold flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{lastError}</span>
+            <span>{isFiscalOfflineDateRequired(lastError)?(isAr?'الفاتورة محفوظة؛ يلزم إثبات تاريخها الأصلي قبل أي ترحيل.':'Sale retained; original workdate evidence is required before posting.'):lastError}</span>
           </div>
         )}
 
@@ -237,7 +239,7 @@ export function OfflineSyncCenterModal({ open, onClose }: OfflineSyncCenterModal
                         </span>
                         {item.error && (
                           <p className="text-[10px] text-ui-danger mt-0.5 truncate max-w-[150px]" title={item.error}>
-                            {item.error}
+                            {isFiscalOfflineDateRequired(item.error)?(isAr?'الفاتورة محفوظة؛ يلزم إثبات تاريخها الأصلي. المزامنة تتحقق فقط من تسجيلها السابق.':'Original date required. Sale retained; sync checks prior recording only.'):item.error}
                           </p>
                         )}
                         {item.retry_count > 0 && (
@@ -252,6 +254,7 @@ export function OfflineSyncCenterModal({ open, onClose }: OfflineSyncCenterModal
                           variant="ghost"
                           size="sm"
                           onClick={() => handleDiscard(item.id)}
+                          disabled={isFiscalOfflineDateRequired(item.error)}
                           className="text-ui-danger hover:bg-ui-danger-soft p-1 h-7 w-7"
                           title={isAr ? 'حذف من الطابور' : 'Discard'}
                         >

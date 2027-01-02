@@ -63,3 +63,36 @@ describe('original day closing payment methods',()=>{
     expect(emptySection).not.toContain('0.00 EGP');
   });
 });
+
+describe('frozen fiscal day closing details',()=>{
+ const summary={success:true,branch_id:'A',branch_name:'QA branch',business_date:'2026-12-31',snapshot:true,daily_close_status:'closed',
+  fiscal_period_side:'old',fiscal_source:'immutable_receipt_pin',window_start:'2026-12-31T08:00:00Z',window_end:'2027-01-01T01:00:00Z',
+  gross_sales:50,discounts:0,taxes:0,returns:0,net_sales:50,expenses:3,cash_purchases:2,net_after_expenses:47,
+  net_after_expenses_and_cash_purchases:45,cash_sales:50,cash_expenses:3,cash_after_outflows:45,invoice_count:1,shift_count:1,
+  payment_methods:[{method:'cash',invoice_count:1,sales_total:50}],sales_details:[{sale_id:'original',status:'completed'}]};
+ it('uses only frozen detail arrays and explicitly distinguishes unrecorded details from no rows',async()=>{
+  m.final.mockResolvedValueOnce({data:summary});
+  const missing=await fetchDayClosingReportServer('A','2026-12-31','frozen');
+  expect(m.products).not.toHaveBeenCalled();expect(m.raw).not.toHaveBeenCalled();
+  expect(missing.frozenDetailEvidence).toEqual({products:false,rawMaterials:false});
+  const html=buildA4DayClosingReportHtml(missing,'EGP','en');
+  expect(html).toContain('Product detail is not recorded in the original close');
+  expect(html).toContain('Raw-material cost detail is not recorded in the original close');
+  expect(html).not.toContain('No sold products in this day’s invoices');
+  m.final.mockResolvedValueOnce({data:{...summary,products_sold:[],raw_materials:[]}});
+  const zero=await fetchDayClosingReportServer('A','2026-12-31','frozen');
+  expect(zero.frozenDetailEvidence).toEqual({products:true,rawMaterials:true});
+  expect(buildA4DayClosingReportHtml(zero,'EGP','en')).toContain('No sold products in this day’s invoices');
+  m.final.mockResolvedValueOnce({data:{...summary,products_sold:[{product_id:'p',product_name:'Stored burger',unit_name:'piece',quantity:1,total:50}],
+    raw_materials:[{raw_material_id:'r',raw_material_name:'Stored flour',unit_name:'kg',consumed_quantity:2,actual_quantity:2,estimated_quantity:0,actual_cost:8,estimated_cost:0,displayed_cost:8}]}});
+  const known=await fetchDayClosingReportServer('A','2026-12-31','frozen');
+  expect(known.productsSold[0].productName).toBe('Stored burger');expect(known.rawMaterials[0].displayedCost).toBe(8);
+  expect(buildA4DayClosingReportHtml(known,'EGP','en')).toContain('Cost recorded in the original close, without repricing');
+  expect(m.products).not.toHaveBeenCalled();expect(m.raw).not.toHaveBeenCalled();
+ });
+ it('refuses partial frozen financial summaries instead of inventing zero',async()=>{
+  m.final.mockResolvedValueOnce({data:{...summary,net_sales:null}});
+  await expect(fetchDayClosingReportServer('A','2026-12-31','frozen')).rejects.toThrow('FISCAL_FROZEN_SUMMARY_INCOMPLETE');
+  expect(m.products).not.toHaveBeenCalled();expect(m.raw).not.toHaveBeenCalled();
+ });
+});
