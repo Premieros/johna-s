@@ -513,6 +513,10 @@ export function PosWorkspacePage() {
   }, [effectiveBranch]);
 
 
+  const confirmTerminalCartExit = () => !pos.knownTerminalOrder || pos.cart.length === 0 || window.confirm(
+    isAr ? 'الأصناف المحلية للطلب المنتهي قد تتضمن تعديلات لم تحفظ. هل تريد تركها؟' : 'Local items in the ended order may contain unsaved changes. Leave them behind?',
+  );
+
   const openOrderWorkspace = (orderId: string, opts: { pay?: boolean } = {}) => {
     if (pos.completing || pos.kitchenSending) return;
     if (pos.activeOrderId === orderId) {
@@ -521,7 +525,7 @@ export function PosWorkspacePage() {
       setMobileOrderOpen(false);
       return;
     }
-    if (pos.knownTerminalOrder && pos.cart.length > 0 && !window.confirm(isAr ? 'سيتم ترك الأصناف المحلية غير المحفوظة في الطلب المنتهي. متابعة؟' : 'The unsaved local items in the ended order will be left behind. Continue?')) return;
+    if (!confirmTerminalCartExit()) return;
     navigate(`/pos/${orderId}`, { state: { branchId: effectiveBranch, ...(opts.pay ? { pay: 1 } : {}) } });
   };
 
@@ -797,7 +801,7 @@ export function PosWorkspacePage() {
         activeShift={activeShift}
         onOpenShiftModal={() => setShiftModalOpen(true)}
         onNewOrder={() => {
-          if (pos.knownTerminalOrder && pos.cart.length > 0 && !window.confirm(isAr ? 'الأصناف المحلية للطلب المنتهي لم تحفظ. هل تريد تركها وبدء طلب جديد؟' : 'The ended order has unsaved local items. Leave them and start a new order?')) return;
+          if (!confirmTerminalCartExit()) return;
           pos.resetWorkspace();
           setTablesLandingDismissed(false);
           setTablesCollapsed(false);
@@ -808,7 +812,8 @@ export function PosWorkspacePage() {
           setMobileOrderOpen(false);
           if (orderIdParam) navigate('/pos');
         }}
-        onExit={() => navigate('/dashboard')}
+        onBeforeLeaveWorkspace={confirmTerminalCartExit}
+        onExit={() => { if (confirmTerminalCartExit()) navigate('/dashboard'); }}
       />
 
       {pos.knownTerminalOrder && (

@@ -2,11 +2,12 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 const granted = vi.hoisted(() => new Set(['pos.order.takeaway']));
+const navigateMock=vi.hoisted(()=>vi.fn());
 vi.mock('@/lib/permissions', () => ({ useCan: () => (key: string) => granted.has(key) }));
 vi.mock('@/context/LanguageContext', () => ({ useLanguage: () => ({ lang: 'ar', t: (key: string) => key }) }));
 vi.mock('@/context/ThemeContext', () => ({ useTheme: () => ({ theme: 'light', toggleTheme: vi.fn() }) }));
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: null, signOut: vi.fn() }) }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn(), useLocation: () => ({ pathname: '/pos/order/test' }) }));
+vi.mock('react-router-dom', () => ({ useNavigate: () => navigateMock, useLocation: () => ({ pathname: '/pos/order/test' }) }));
 vi.mock('@/components/Logo', () => ({ Logo: () => null }));
 vi.mock('@/features/pos/services/offlinePos', () => ({ offlinePosManager: { getPendingCount: () => 0, syncAllPending: vi.fn() } }));
 import { PosOrderHeaderBar } from '@/features/pos/components/order/PosOrderHeaderBar';
@@ -38,6 +39,16 @@ describe('quick-order access without broadening kitchen permissions', () => {
     expect(screen.getByTestId('pos-action-send-kitchen')).toBeDisabled();fireEvent.click(screen.getByTestId('pos-action-send-kitchen'));expect(headerProps.onSendKitchen).not.toHaveBeenCalled();
   });
 
+  it('respects workspace confirmation before shift-page fallback, but not for the local shift modal',()=>{
+    granted.add('shifts.open');granted.add('shifts.close');
+    const guard=vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true),modal=vi.fn();
+    const props:ComponentProps<typeof PosTopBar>={panel:null,onPanel:vi.fn(),onOpenQuickOrders:vi.fn(),counts:{activeOrders:0,takeawayOrders:0,occupiedTables:0,kitchenOrders:0,heldOrders:0,deliveryOrders:0},branchId:'test',branches:[],canChangeBranch:false,onBranchChange:vi.fn(),shiftChecked:true,activeShift:null,onNewOrder:vi.fn(),onExit:vi.fn(),onBeforeLeaveWorkspace:guard,onOpenShiftModal:modal};
+    const {rerender}=render(<PosTopBar {...props}/>);
+    fireEvent.click(screen.getByTestId('pos-shift-button'));expect(guard).toHaveBeenCalledTimes(1);expect(navigateMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('pos-shift-button'));expect(guard).toHaveBeenCalledTimes(2);expect(navigateMock).toHaveBeenCalledWith('/shifts');
+    rerender(<PosTopBar {...props} activeShift={{id:'shift',expected:0,opened_at:'2027-01-02T08:00:00Z',opening_amount:0}}/>);
+    fireEvent.click(screen.getByTestId('pos-shift-button'));expect(modal).toHaveBeenCalledOnce();expect(guard).toHaveBeenCalledTimes(2);expect(navigateMock).toHaveBeenCalledTimes(1);
+  });
   it('opens the dedicated quick-order list without starting or resetting an order', () => {
     const onOpenQuickOrders = vi.fn();
     const onNewOrder = vi.fn();

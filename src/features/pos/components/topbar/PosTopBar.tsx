@@ -34,6 +34,7 @@ interface PosTopBarProps {
   activeShift: ActiveShiftInfo | null;
   onNewOrder: () => void;
   onExit: () => void;
+  onBeforeLeaveWorkspace?: () => boolean;
   onOpenShiftModal?: () => void;
 }
 
@@ -49,6 +50,7 @@ export function PosTopBar({
   activeShift,
   onNewOrder,
   onExit,
+  onBeforeLeaveWorkspace,
   onOpenShiftModal,
 }: PosTopBarProps) {
   const { t, lang } = useLanguage();
@@ -121,6 +123,7 @@ export function PosTopBar({
       onOpenShiftModal();
       return;
     }
+    if (onBeforeLeaveWorkspace && !onBeforeLeaveWorkspace()) return;
     navigate('/shifts');
   };
 
