@@ -3,7 +3,15 @@ import { CheckCircle, XCircle, AlertCircle, Info, X } from 'lucide-react';
 import { userFacingErrorMessage, userFacingErrorCategory, type ErrorContext } from '@/lib/userFacingError';
 import { reportUserIssue, type ReportUserIssueOptions } from '@/lib/userIssueTelemetry';
 
-type ToastErrorContext = ReportUserIssueOptions & ErrorContext & { source?: unknown };
+// Known shift guard diagnostics can retain their code without changing the visible
+// category/message derived from the existing presentation source.
+type ShiftDiagnosticCode = 'SHIFT_ALREADY_OPEN' | 'OPEN_ORDERS_BLOCK_SHIFT_CLOSE' |
+  'OPEN_SHIFTS_REMAIN' | 'CURRENT_BUSINESS_DAY_ALREADY_CLOSED' |
+  'NO_SHIFTS_FOR_DAY' | 'BUSINESS_DAY_NOT_FINISHED';
+type ToastErrorContext = ReportUserIssueOptions & ErrorContext & {
+  source?: unknown;
+  diagnosticCode?: ShiftDiagnosticCode;
+};
 
 type ToastType = 'success' | 'error' | 'warning' | 'info';
 
@@ -39,9 +47,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       : undefined;
     if (type === 'error') {
       if (context) {
-        const { source, operation: _operation, ...options } = context;
+        const { source, diagnosticCode, operation: _operation, ...options } = context;
         void _operation;
-        void reportUserIssue(source ?? message, { action: 'toast_error', ...options, correlationId: reference });
+        void reportUserIssue(diagnosticCode ?? source ?? message, { action: 'toast_error', ...options, correlationId: reference });
       } else {
         void reportUserIssue(message, { action: 'toast_error', correlationId: reference });
       }
