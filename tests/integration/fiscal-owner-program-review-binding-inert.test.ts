@@ -235,8 +235,21 @@ describe.skipIf(!local).each(committedEnabled?['transaction','committed'] as con
   expect(counts.treasury.covered).toBeGreaterThanOrEqual(1);expect(counts.open_work.unresolved).toBeGreaterThan(0);
   expect(await write(bind,[...finalArgs,final.preview_digest,randomUUID(),false])).toMatchObject({success:false,error:'FISCAL_FINAL_REVIEW_CONFIRMATION_REQUIRED'});
   expect(await write(bind,[...finalArgs,'f'.repeat(32),randomUUID(),true])).toMatchObject({success:false,error:'FISCAL_FINAL_REVIEW_EVIDENCE_CHANGED_OR_MISSING'});
+  await db.query("SELECT set_config('app.user_id',$1,true)",[owner]);
+  expect((await db.query('SELECT private.fiscal_late_owner_plan_final_gate($1,$2,$3) r',finalArgs)).rows[0].r).toMatchObject({success:false,error:'FISCAL_FINAL_COMPREHENSIVE_EVIDENCE_REQUIRED',ready:false,receipt_created:false});
+  await db.query('RESET app.user_id');
   const bindReq=randomUUID(),binding=await write(bind,[...finalArgs,final.preview_digest,bindReq,true]);
   expect(binding,JSON.stringify(binding)).toMatchObject({success:true,bound_card_candidate:card.reference,bound_program_bundle:program.bundle_reference,ready:false,receipt_created:false,review_bound_only:true,coverage_digest:final.coverage_digest,coverage_count:final.coverage_count,coverage_unresolved_count:final.coverage_unresolved_count});
+  const reviewedSource=final.recorded_source_status as {source_readiness_digest:string;blockers:string[]};
+  expect(binding).toMatchObject({recorded_source_readiness_digest:reviewedSource.source_readiness_digest,recorded_source_complete_candidate:false});
+  expect((await db.query('SELECT recorded_source_readiness_digest,recorded_source_complete_candidate FROM private.fiscal_owner_final_review_binding WHERE id=$1',[binding.binding_reference])).rows[0]).toEqual({recorded_source_readiness_digest:reviewedSource.source_readiness_digest,recorded_source_complete_candidate:false});
+  await db.query("SELECT set_config('app.user_id',$1,true)",[owner]);
+  const sourceGate=(await db.query('SELECT private.fiscal_late_owner_plan_final_gate($1,$2,$3) r',finalArgs)).rows[0].r;
+  expect(sourceGate).toMatchObject({success:false,error:'FISCAL_FINAL_COMPREHENSIVE_EVIDENCE_REQUIRED',ready:false,receipt_created:false,source_readiness_digest:reviewedSource.source_readiness_digest,source_blockers:reviewedSource.blockers});
+  expect((await db.query('SELECT private.fiscal_confirm_late_owner_reporting_plan($1,$2,$3,$4) r',[...finalArgs,randomUUID()])).rows[0].r).toMatchObject({success:false,error:'FISCAL_FINAL_COMPREHENSIVE_EVIDENCE_REQUIRED',ready:false,receipt_created:false});
+  await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.cashier]);
+  expect((await db.query('SELECT private.fiscal_late_owner_plan_final_gate($1,$2,$3) r',finalArgs)).rows[0].r).toMatchObject({success:false,error:'FISCAL_FINAL_OWNER_PLAN_UNKNOWN'});
+  await db.query('RESET app.user_id');
   const matrix=(await db.query("SELECT coverage_manifest FROM private.fiscal_owner_final_review_binding WHERE id=$1",[binding.binding_reference])).rows[0].coverage_manifest as Array<{kind:string;covered:boolean;status:string}>;
   expect(matrix.length).toBe(final.coverage_count);
   expect(matrix.filter(x=>!x.covered).length).toBe(final.coverage_unresolved_count);
@@ -374,7 +387,12 @@ describe.skipIf(!local).each(committedEnabled?['transaction','committed'] as con
   expect(staleProgram.success).toBe(false);
   expect(['FISCAL_FINAL_REVIEW_PROGRAM_CHANGED','FISCAL_FINAL_REVIEW_SOURCE_CHANGED']).toContain(staleProgram.error);
   expect(await write(bind,[...finalArgs,final.preview_digest,randomUUID(),true])).toMatchObject({success:false});
+  await db.query("SELECT set_config('app.user_id',$1,true)",[owner]);
+  expect((await db.query('SELECT private.fiscal_confirm_late_owner_reporting_plan($1,$2,$3,$4) r',[...finalArgs,randomUUID()])).rows[0].r).toMatchObject({success:false});
   await db.query('ROLLBACK TO SAVEPOINT changed_program');
+  await db.query("SELECT set_config('app.user_id',$1,true)",[owner]);
+  expect((await db.query('SELECT private.fiscal_late_owner_plan_final_gate($1,$2,$3) r',finalArgs)).rows[0].r).toMatchObject({success:false,source_readiness_digest:reviewedSource.source_readiness_digest,source_blockers:reviewedSource.blockers});
+  await db.query('RESET app.user_id');
   // Normalizing timestamps is not permission to accept a changed historical report.
   await db.query('SAVEPOINT changed_terminal');
   await db.query("UPDATE public.daily_closes SET report_snapshot=report_snapshot||jsonb_build_object('cash_after_outflows',999) WHERE branch_id=$1 AND business_date=$2",[ids.branchA,end]);
