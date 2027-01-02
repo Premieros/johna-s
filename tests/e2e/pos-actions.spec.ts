@@ -309,6 +309,45 @@ test.describe('POS action-level', () => {
 
 
 
+
+  test('confirmed browser outbox cleanup loses local provenance after reload but does not certify the branch', async ({page})=>{
+    const operationKey='sale:qa-cleanup-123456',rowId='qa-confirmed-delete';
+    const posted:unknown[]=[],acks:unknown[]=[];
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/process_offline_sale_idempotent`,async r=>{
+      posted.push(r.request().postDataJSON());
+      // Synthetic transport response only; this test does not certify a real server receipt or original workday.
+      return r.fulfill({json:{success:true,sale_id:'00000000-0000-0000-0000-000000000999'}});
+    });
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/register_fiscal_offline_device`,async r=>r.fulfill({json:{success:true,device_reference:'qa-device',branch_id:BRANCH_ID,registered_only:true,offline_lease_enforced:false,ready:false}}));
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_fiscal_offline_device_barriers`,async r=>r.fulfill({json:{success:true,branch_id:BRANCH_ID,rows:[{barrier_reference:'qa-barrier',period_start:'2026-12-01',through_date:'2026-12-31',roster_changed:false}],local_queues_frozen:false,ready:false}}));
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/ack_fiscal_offline_drain`,async r=>{acks.push(r.request().postDataJSON());return r.fulfill({json:{success:true,ack_reference:'qa-ack',unresolved_count:0,verified_receipt_count:0,receipt_candidate_count:0,local_candidate_clear:true,local_queues_frozen:false,receipt_payload_verified:false,whole_branch_verified:false,ready:false}});});
+    await page.evaluate(async ({branch,actor,warehouse,shift,key,id})=>{
+      window.dispatchEvent(new Event('offline'));
+      await new Promise<void>((resolve,reject)=>{const req=indexedDB.open('premier_pos_offline_db',3);req.onerror=()=>reject(req.error);req.onupgradeneeded=()=>{for(const name of ['sales_queue','orders_queue'])if(!req.result.objectStoreNames.contains(name))req.result.createObjectStore(name,{keyPath:'id'});};req.onsuccess=()=>{const db=req.result,tx=db.transaction('sales_queue','readwrite');tx.objectStore('sales_queue').put({id,client_id:key,status:'pending',retry_count:0,created_by_user_id:actor,created_at:new Date().toISOString(),invoice_number:'INV-QA-001',payload:{p_branch_id:branch,p_warehouse_id:warehouse,p_shift_id:shift,p_invoice_number:'INV-QA-001',p_client_operation_key:key,p_paid_amount:40,p_payment_method:'cash'}});tx.oncomplete=()=>{db.close();resolve();};tx.onabort=()=>{db.close();reject(tx.error);};};});
+    },{branch:BRANCH_ID,actor:TEST_USER_ID,warehouse:WAREHOUSE_ID,shift:SHIFT_ID,key:operationKey,id:rowId});
+    const stored=()=>page.evaluate(id=>new Promise<boolean>((resolve,reject)=>{const req=indexedDB.open('premier_pos_offline_db',3);req.onerror=()=>reject(req.error);req.onsuccess=()=>{const db=req.result,tx=db.transaction('sales_queue','readonly'),get=tx.objectStore('sales_queue').get(id);tx.oncomplete=()=>{db.close();resolve(Boolean(get.result));};tx.onabort=()=>{db.close();reject(tx.error);};};}),rowId);
+    expect(await stored()).toBe(true);
+    await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+    await expect.poll(()=>posted.length,{timeout:15000}).toBe(1);
+    expect(posted[0]).toMatchObject({p_client_operation_key:operationKey,p_branch_id:BRANCH_ID,p_reconcile_only:false});
+    // Only application sync removes the row; the test never deletes it.
+    await expect.poll(stored,{timeout:15000}).toBe(false);
+    await page.reload();
+    await expect(page.getByTestId('pos-offline-drain-open')).toBeHidden();
+    expect(await stored()).toBe(false);
+    await page.getByRole('button',{name:/^(المزيد|More)$/}).click();
+    await page.getByTestId('pos-offline-drain-open').click();
+    const dialog=page.getByTestId('pos-offline-drain-review');
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button',{name:/تسجيل الجهاز|Register device/}).click();
+    await dialog.getByRole('combobox').selectOption('qa-barrier');
+    await dialog.getByRole('button',{name:/فحص الطوابير وإرسال النتيجة|Inspect queues and report/}).click();
+    await expect(dialog.getByRole('status')).toHaveText(/اعتماد كل الأجهزة غير مثبت|Complete device coverage remains unverified/);
+    expect(acks).toHaveLength(1);
+    expect(acks[0]).toMatchObject({p_branch_id:BRANCH_ID,p_barrier_reference:'qa-barrier',p_counts:[0,0,0,0,0],p_receipt_candidates:[]});
+    expect(posted).toHaveLength(1);
+  });
+
   test('table landing uses full width without cart; Online opens direct quick-order workspace', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     const landing = page.getByTestId('pos-tables-workspace');
