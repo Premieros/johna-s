@@ -1,5 +1,6 @@
 import {afterAll,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {OfflineSaleQueueItem} from '@/core/offline/offlineStorage';
+import {summarizeFiscalLocalDrain} from '@/core/offline/fiscalOfflineDrainEvidence';
 import {isFiscalOfflineDateRequired,FISCAL_OFFLINE_DATE_REQUIRED} from '@/core/offline/fiscalOfflineBoundary';
 const m=vi.hoisted(()=>({rows:[] as Array<OfflineSaleQueueItem&{created_by_user_id:string}>,user:'cashier',process:vi.fn(),read:vi.fn(),remove:vi.fn(),block:vi.fn(),retry:vi.fn()}));
 vi.mock('@/api',()=>({pos:{processOfflineSaleIdempotent:(p:{p_reconcile_only:boolean})=>p.p_reconcile_only?m.read(p):m.process(p),reconcileOfflineSale:vi.fn()},supabase:{auth:{getSession:async()=>({data:{session:{user:{id:m.user}}},error:null})}}}));
@@ -39,6 +40,17 @@ describe('offline fiscal boundary retains original sale and reconciles only',()=
   await offlinePosManager.syncAllPending();expect(offlinePosManager.getPendingCount()).toBe(1);
   m.read.mockResolvedValueOnce({data:{success:true,sale_id:'durable-original'},error:null});
   await offlinePosManager.syncAllPending();expect(offlinePosManager.getPendingCount()).toBe(0);expect(m.process).toHaveBeenCalledOnce();
+ });
+ it('legacy actual cleanup persists an empty outbox across independent storage reads, not period readiness',async()=>{
+  const key='legacy:qa-cleanup-123456';
+  const row=offlinePosManager.enqueueSale({...payload,p_client_operation_key:key});
+  expect(offlinePosManager.getQueue()).toEqual([expect.objectContaining({localId:row.localId,payload:expect.objectContaining({p_client_operation_key:key}),synced:false})]);
+  m.process.mockResolvedValueOnce({data:{success:true,sale_id:'synthetic-response-only'},error:null});
+  expect(await offlinePosManager.syncAllPending()).toMatchObject({success:1,failed:0});
+  expect(m.process).toHaveBeenCalledWith(expect.objectContaining({p_client_operation_key:key,p_reconcile_only:false}));
+  expect(JSON.parse(localStorage.getItem('pos_offline_sales_queue_v1')!)).toEqual([]);
+  expect(offlinePosManager.getQueue()).toEqual([]);
+  expect(summarizeFiscalLocalDrain('branch','cashier',{sales:[],orders:[],legacy:JSON.parse(localStorage.getItem('pos_offline_sales_queue_v1')!)})).toMatchObject({receiptCandidateKeys:[],localCandidateClear:true,wholeBranchVerified:false});
  });
  it('does not classify ordinary network or unrelated string as a fiscal date hold',()=>{
   expect(isFiscalOfflineDateRequired('network failed')).toBe(false);
