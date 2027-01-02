@@ -36,6 +36,75 @@ describe('POS saved-order and cart recovery', () => {
     expect(JSON.stringify(result.current.cart)).toBe(local);
     expect(mocks.show).toHaveBeenCalledWith(expect.stringContaining('local items are retained'),'error',expect.objectContaining({action:'pos_update_order'}));
   });
+  it.each(['ORDER_CLOSED','ORDER_CANCELLED','ORDER_NOT_EDITABLE'].flatMap(code =>
+    (['holdOrder','sendToKitchen','printReceipt'] as const).map(entry => [code, entry] as const)))
+  ('blocks %s after known resume refusal before %s writes', async (code, entry) => {
+    mocks.fetch.mockRejectedValueOnce(new Error(code));
+    mocks.update.mockResolvedValue({data:{success:false,error:'ORDER_NOT_EDITABLE'},error:null});
+    const {result}=renderHook(()=>usePosOrder({...input('order'),effSettings:{} as UsePosOrderInput['effSettings']}));
+    await waitFor(()=>expect(mocks.show).toHaveBeenCalledWith(code,'error',expect.objectContaining({action:'pos_order_resume_load',issueKind:'expected'})));
+    expect(result.current.cart).toHaveLength(0);
+    expect(result.current.activeOrderId).toBe('order');
+    act(()=>result.current.addToCart(product));
+    const local=JSON.stringify(result.current.cart);
+    await act(async()=>{await result.current[entry]();});
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();expect(mocks.send).not.toHaveBeenCalled();expect(processSaleForOrder).not.toHaveBeenCalled();
+    expect(result.current.knownTerminalOrder).toBe(true);
+    expect(JSON.stringify(result.current.cart)).toBe(local);
+  });
+  it('requires an explicit reset after a terminal resume before creating a new order', async () => {
+    mocks.fetch.mockRejectedValueOnce(new Error('ORDER_CLOSED'));
+    const {result}=renderHook(()=>usePosOrder(input('order')));
+    await waitFor(()=>expect(result.current.knownTerminalOrder).toBe(true));
+    act(()=>result.current.addToCart(product));
+    await act(async()=>{expect(await result.current.holdOrder()).toBe(false);});
+    expect(mocks.update).not.toHaveBeenCalled();
+    act(()=>result.current.resetWorkspace());act(()=>result.current.addToCart(product));
+    expect(result.current.knownTerminalOrder).toBe(false);
+    mocks.send.mockResolvedValue({success:true,items_sent_count:0});
+    await act(async()=>{await result.current.sendToKitchen();});
+    expect(mocks.create).toHaveBeenCalledTimes(1);expect(mocks.update).not.toHaveBeenCalled();
+  });
+  it('latches a quickly rejected next route without retaining the previous order cart', async () => {
+    const {result,rerender}=renderHook(({id})=>usePosOrder(input(id)),{initialProps:{id:'order'}});
+    await waitFor(()=>expect(result.current.cart).toHaveLength(1));
+    mocks.fetch.mockRejectedValueOnce(new Error('ORDER_CLOSED'));
+    rerender({id:'next-order'});
+    await waitFor(()=>expect(result.current.knownTerminalOrder).toBe(true));
+    expect(result.current.activeOrderId).toBe('next-order');expect(result.current.cart).toHaveLength(0);
+    act(()=>result.current.addToCart(product));
+    await act(async()=>{await result.current.holdOrder();});
+    expect(mocks.update).not.toHaveBeenCalled();expect(mocks.create).not.toHaveBeenCalled();
+  });
+  it('keeps new local staging when a terminal hydration refusal arrives late', async () => {
+    let refuse!: (e: Error)=>void;
+    mocks.fetch.mockImplementationOnce(()=>new Promise((_resolve,reject)=>{refuse=reject;}));
+    const {result}=renderHook(()=>usePosOrder(input('order')));
+    act(()=>result.current.addToCart(product));
+    const local=JSON.stringify(result.current.cart);
+    await act(async()=>{refuse(new Error('ORDER_CLOSED'));});
+    expect(result.current.knownTerminalOrder).toBe(true);expect(JSON.stringify(result.current.cart)).toBe(local);
+    await act(async()=>{await result.current.holdOrder();});
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+  it.each(['actor','branch','order'] as const)('ignores a late terminal hydration rejection after %s changes',async changed=>{
+    let refuse!: (e:Error)=>void;
+    mocks.fetch.mockImplementationOnce(()=>new Promise((_resolve,reject)=>{refuse=reject;}));
+    const {result,rerender}=renderHook(({branch,id})=>usePosOrder({...input(id),branchId:branch}),{initialProps:{branch:'branch',id:'order'}});
+    if(changed==='actor')mocks.actor='other-cashier';
+    const nextOrder=changed==='order'?'another-order':'order';
+    const nextBranch=changed==='branch'?'other-branch':'branch';
+    const nextSnapshot=snapshot();
+    mocks.fetch.mockResolvedValueOnce({...nextSnapshot,order:{...nextSnapshot.order,id:nextOrder,branch_id:nextBranch}});
+    rerender({branch:nextBranch,id:nextOrder});
+    await waitFor(()=>expect(result.current.cart).toHaveLength(1));
+    expect(result.current.activeOrderId).toBe(nextOrder);
+    const local=JSON.stringify(result.current.cart);
+    await act(async()=>{refuse(new Error('ORDER_CLOSED'));});
+    expect(result.current.knownTerminalOrder).toBe(false);expect(JSON.stringify(result.current.cart)).toBe(local);
+    expect(mocks.show.mock.calls.some(x=>x[0]==='ORDER_CLOSED')).toBe(false);
+  });
   it('latches terminal kitchen refusal only after the already bound order update succeeded',async()=>{
     mocks.send.mockResolvedValueOnce({success:false,error:'ORDER_NOT_EDITABLE'});
     const {result}=renderHook(()=>usePosOrder(input('order')));
@@ -196,6 +265,7 @@ describe('POS saved-order and cart recovery', () => {
     }));
     expect(result.current.orderLoading).toBe(false);
     expect(result.current.cart).toHaveLength(0);
+    expect(result.current.knownTerminalOrder).toBe(false);
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.send).not.toHaveBeenCalled();
@@ -211,6 +281,7 @@ describe('POS saved-order and cart recovery', () => {
       }));
       expect(result.current.orderLoading).toBe(false);
       expect(result.current.cart).toHaveLength(0);
+      expect(result.current.knownTerminalOrder).toBe(['ORDER_CLOSED','ORDER_CANCELLED'].includes(code));
       expect(mocks.update).not.toHaveBeenCalled();
       expect(mocks.send).not.toHaveBeenCalled();
     },

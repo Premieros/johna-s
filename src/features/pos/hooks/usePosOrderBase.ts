@@ -186,6 +186,8 @@ export function usePosOrder(input: UsePosOrderInput) {
     }
     let cancelled = false;
     const requestedCartRevision = cartRevisionRef.current;
+    const requestedWorkspaceEpoch = workspaceEpochRef.current;
+    const requestedActorId = user?.id ?? null;
     setOrderLoading(true);
 
     void getCloudOpenOrderPrintState(orderId).then((printState) => {
@@ -237,13 +239,34 @@ export function usePosOrder(input: UsePosOrderInput) {
       })
       .catch((error: unknown) => {
         if (cancelled) return;
-        setCartState(EMPTY_CART);
-        setOrderLoading(false);
         const diagnostic = orderLoadDiagnostic(error);
+        const terminal = diagnostic.context.issueKind === 'expected'
+          && ['ORDER_CLOSED', 'ORDER_CANCELLED', 'ORDER_NOT_EDITABLE'].includes(diagnostic.context.source);
+        const identity = persistenceIdentityRef.current;
+        if (terminal) {
+          // This is the same confirmed terminal refusal as a rejected update,
+          // only observed earlier during hydration. Never retire a different
+          // actor/order/branch or a workspace explicitly reset in the meantime.
+          if (requestedWorkspaceEpoch !== workspaceEpochRef.current || identity.actorId !== requestedActorId) {
+            setOrderLoading(false);
+            return;
+          }
+          if (requestedActorId && identity.orderId === orderId && identity.branchId === branchId) {
+            const scope = { identity, epoch: requestedWorkspaceEpoch };
+            terminalScopeRef.current = scope;
+            setTerminalScope(scope);
+          }
+          // The previous workspace was cleared at load start. Do not discard
+          // local staging performed while this terminal result was in flight.
+          if (cartRevisionRef.current === requestedCartRevision) setCartState(EMPTY_CART);
+        } else {
+          setCartState(EMPTY_CART);
+        }
+        setOrderLoading(false);
         workspaceFeedbackRef.current.show(diagnostic.message, 'error', diagnostic.context);
       });
     return () => { cancelled = true; };
-  }, [orderId, branchId, setCart]);
+  }, [orderId, branchId, user?.id, setCart]);
 
   useEffect(() => {
     if (!tableId) { setActiveTable(null); return; }
