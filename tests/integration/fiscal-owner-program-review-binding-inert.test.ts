@@ -42,6 +42,14 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   const actualSale=await write(`SELECT public.process_sale_split_idempotent(p_client_operation_key := $7,p_invoice_number := $1,p_branch_id := $2,p_warehouse_id := $3,p_customer_id := NULL,p_salesperson_id := NULL,
     p_subtotal := 20,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 20,p_payments := $4::jsonb,p_status := 'completed',p_items := $5::jsonb,p_shift_id := $6,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) r`,[saleNumber.number,ids.branchA,ids.whA,JSON.stringify([{payment_method:'cash',amount:5},{payment_method:'card',amount:15}]),JSON.stringify([{product_id:product,unit_name:'piece',quantity:1,unit_price:20,discount_amount:0,bonus_quantity:0,total:20}]),ids.shiftA,'sale:'+randomUUID()],ids.users.cashier);
   expect(actualSale,JSON.stringify(actualSale)).toMatchObject({success:true,sale_id:expect.any(String)});
+  await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role='cashier'",[JSON.stringify(['pos.discount'])]);
+  await db.query("UPDATE public.branch_settings SET tax_enabled=true,tax_rate=10 WHERE branch_id=$1",[ids.branchA]);
+  const taxSaleNumber=await write('SELECT public.next_fiscal_pos_sale_number($1,$2,NULL) r',[ids.branchA,ids.shiftA],ids.users.cashier);
+  const taxSale=await write(`SELECT public.process_sale_split_idempotent(p_client_operation_key := $7,p_invoice_number := $1,p_branch_id := $2,p_warehouse_id := $3,p_customer_id := NULL,p_salesperson_id := NULL,
+    p_subtotal := 20,p_discount_amount := 2,p_discount_type := 'amount',p_tax_amount := 1.8,p_bonus_amount := 0,p_total := 19.8,p_payments := $4::jsonb,p_status := 'completed',p_items := $5::jsonb,p_shift_id := $6,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) r`,[taxSaleNumber.number,ids.branchA,ids.whA,JSON.stringify([{payment_method:'cash',amount:5},{payment_method:'card',amount:14.8}]),JSON.stringify([{product_id:product,unit_name:'piece',quantity:1,unit_price:20,discount_amount:0,bonus_quantity:0,total:20}]),ids.shiftA,'sale:'+randomUUID()],ids.users.cashier);
+  expect(taxSale,JSON.stringify(taxSale)).toMatchObject({success:true,sale_id:expect.any(String)});
+  await db.query("UPDATE public.branch_settings SET tax_enabled=false,tax_rate=0 WHERE branch_id=$1",[ids.branchA]);
+
   const purchased=randomUUID(),supplier=randomUUID();
   const oldAt=(await db.query("SELECT ($1::date+time '12:00') AT TIME ZONE 'Africa/Cairo' at",[end])).rows[0].at;
   await db.query("INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active,created_at,product_type) VALUES($1,'QA recorded purchase product',$2,7,15,true,$3,'ready')",[purchased,ids.branchA,oldAt]);
@@ -220,7 +228,13 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   }finally{await db.query('ROLLBACK TO SAVEPOINT altered_price_read_model');await db.query('RELEASE SAVEPOINT altered_price_read_model');}
   expect((await db.query(priceProofSql,[program.bundle_reference,approvedPrice.event_id])).rows[0].proof).toMatchObject({recorded_pricing_metadata_only:true});
 
-  expect(openProof.event_coverage.family_summary.sale.recorded_effect_count).toBeGreaterThan(0);
+  expect(openProof.event_coverage.family_summary.sale.recorded_effect_count).toBeGreaterThanOrEqual(2);
+  const taxSaleProofSql="SELECT private.fiscal_late_sale_money_effect(b,e) proof FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='sale' AND e.source_id=$2";
+  expect((await db.query(taxSaleProofSql,[program.bundle_reference,taxSale.sale_id])).rows[0].proof).toMatchObject({recorded_invoice_money_only:true,recorded_subtotal:20,recorded_discount:2,recorded_tax:1.8,recorded_funding_total:19.8,updated_tax_policy_used:false,stock_valuation_certified:false});
+  await db.query('SAVEPOINT changed_recorded_tax_sale');try{
+   await db.query('UPDATE public.sales SET tax_amount=3 WHERE id=$1',[taxSale.sale_id]);
+   expect((await db.query(taxSaleProofSql,[program.bundle_reference,taxSale.sale_id])).rows[0].proof).toBeNull();
+  }finally{await db.query('ROLLBACK TO SAVEPOINT changed_recorded_tax_sale');await db.query('RELEASE SAVEPOINT changed_recorded_tax_sale');}
   expect(openProof.event_coverage.family_summary.sale_payment.recorded_effect_count).toBeGreaterThanOrEqual(2);
   expect(openProof.event_coverage.family_summary.purchase.recorded_effect_count).toBeGreaterThanOrEqual(2);
   expect(openProof.event_coverage.family_summary.purchase_item.recorded_effect_count).toBeGreaterThanOrEqual(2);
