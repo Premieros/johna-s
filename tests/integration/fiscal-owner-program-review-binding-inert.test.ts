@@ -263,6 +263,7 @@ describe.skipIf(!local).each(committedEnabled?['transaction','committed'] as con
   }finally{await db.query('ROLLBACK TO SAVEPOINT altered_price_read_model');await db.query('RELEASE SAVEPOINT altered_price_read_model');}
   expect((await db.query(priceProofSql,[program.bundle_reference,approvedPrice.event_id])).rows[0].proof).toMatchObject({recorded_pricing_metadata_only:true});
 
+  expect(openProof.event_coverage.family_summary.treasury.recorded_effect_count).toBeGreaterThanOrEqual(2);
   expect(openProof.event_coverage.family_summary.sale.recorded_effect_count).toBeGreaterThanOrEqual(3);
   const refundProofSql="SELECT private.fiscal_late_cumulative_refund_effect(b,e,p.pin_digest) proof FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id JOIN private.fiscal_late_cash_reconciliation_pin p ON p.reconciliation_id=b.cash_id AND p.family='drawer' AND p.payload->>'operation_type'='sale' AND p.payload->>'reference_id'=e.source_id WHERE b.id=$1 AND e.source_kind='sale' AND e.source_id=$2";
   const repeatedProof=(await db.query(refundProofSql,[program.bundle_reference,refundSale.sale_id])).rows[0].proof;

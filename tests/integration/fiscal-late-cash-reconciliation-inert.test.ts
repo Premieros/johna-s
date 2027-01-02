@@ -85,6 +85,23 @@ describe.skipIf(!local)('existing native treasury and drawer reconciliation with
   const drawerBefore=await q("SELECT id,md5(to_jsonb(d)::text) digest FROM public.shift_operations d WHERE shift_id=$1 ORDER BY id",[sh]);
   await q("SELECT set_config('app.user_id',$1,true)",[ids.users.owner]);
   const obs=(await q("SELECT private.fiscal_prepare_late_existing_event_observation($1,$2,$3,$4) r",[ids.branchA,a.archive_reference,a.source_digest,randomUUID()]))[0].r;expect(obs,JSON.stringify(obs)).toMatchObject({success:true,ready:false});
+  for(const id of [src.deposit,src.withdraw]){
+   const source=(await q("SELECT recognition_status,effective_date::text effective_date FROM private.fiscal_late_existing_event WHERE observation_id=$1 AND source_kind='treasury' AND source_role='record' AND source_id=$2",[obs.observation_reference,id]))[0];
+   expect(source).toMatchObject({recognition_status:'recognized_lifecycle',effective_date:today});
+  }
+  const scopeSql="SELECT private.fiscal_late_single_treasury_scope(jsonb_populate_record(t,$2::jsonb),$3,ARRAY[$4::uuid,$5::uuid]) ok FROM public.treasury_transactions t WHERE id=$1";
+  const scopeCheck=async(patch:Record<string,unknown>)=>(await q(scopeSql,[src.deposit,JSON.stringify(patch),org,ids.branchA,sibling]))[0].ok;
+  expect(await scopeCheck({})).toBe(true);
+  for(const patch of [{to_account_id:null},{to_account_id:cashSibling},{branch_id:sibling},{organization_id:randomUUID()},{to_branch_id:sibling},{from_account_id:cashA},{created_at:overnight.toISOString()}])expect(await scopeCheck(patch)).toBe(false);
+  await db.query('SAVEPOINT ambiguous_treasury_account_mapping');try{
+   await expect(q('UPDATE public.treasury_accounts SET account_id=(SELECT account_id FROM public.treasury_accounts WHERE id=$1) WHERE id=$2',[cashA,ids.treasuryBankA])).rejects.toThrow('treasury_accounts_branch_id_account_id_key');
+  }finally{await db.query('ROLLBACK TO SAVEPOINT ambiguous_treasury_account_mapping');await db.query('RELEASE SAVEPOINT ambiguous_treasury_account_mapping');}
+  expect(await scopeCheck({})).toBe(true);
+  await db.query('SAVEPOINT original_treasury_journal_mismatch');try{
+   await q("UPDATE public.journal_entry_lines SET debit=debit+1 WHERE journal_entry_id=(SELECT id FROM public.journal_entries WHERE reference_id=$1 AND reference_type='treasury_deposit') AND debit>0",[src.deposit]);
+   expect(await scopeCheck({})).toBe(false);
+  }finally{await db.query('ROLLBACK TO SAVEPOINT original_treasury_journal_mismatch');await db.query('RELEASE SAVEPOINT original_treasury_journal_mismatch');}
+  expect(await scopeCheck({})).toBe(true);
   const directSource=(await q("SELECT recognition_status,effective_date::text effective_date FROM private.fiscal_late_existing_event WHERE observation_id=$1 AND source_kind='expense' AND source_id=$2",[obs.observation_reference,src.directExpense]))[0];
   expect(directSource,JSON.stringify(directSource)).toMatchObject({recognition_status:'recognized_lifecycle',effective_date:today});
   const call='SELECT private.fiscal_prepare_late_cash_reconciliation($1,$2,$3) r',args=[ids.branchA,obs.observation_reference,randomUUID()];
