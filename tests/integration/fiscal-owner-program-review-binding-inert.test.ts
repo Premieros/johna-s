@@ -197,6 +197,12 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   const finalArgs=[ids.branchA,plan.plan_reference,plan.line_manifest_digest],finalRead='SELECT public.get_fiscal_owner_final_review_preview($1,$2,$3) r',bind='SELECT public.bind_fiscal_owner_final_review($1,$2,$3,$4,$5,$6) r';
   const final=await write(finalRead,finalArgs);expect(final,JSON.stringify(final)).toMatchObject({success:true,program_bundle_reference:program.bundle_reference,card_candidate_reference:card.reference,card_proposal_complete:true,can_bind_review:true,ready:false,receipt_created:false,coverage_count:dry.coordinate_count});
   expect(Number(final.coverage_unresolved_count)).toBeGreaterThan(0);
+  expect(final.recorded_source_status).toMatchObject({success:true,recorded_source_proof_complete_candidate:false,historical_physical_balances_verified:false,external_documents_assessed:false,writer_fence_proven:false,source_financial_complete:false,owner_confirmation_available:false,ready:false,source_readiness_digest:expect.stringMatching(/^[0-9a-f]{32}$/)});
+  await db.query("SELECT set_config('app.user_id',$1,true)",[owner]);
+  const sourceWithoutCard=(await db.query("SELECT private.fiscal_owner_whole_recorded_source_readiness(h,b,NULL) r FROM private.fiscal_owner_holdings_evidence_scope h JOIN private.fiscal_owner_program_balance_bundle b ON b.scope_id=h.id WHERE h.id=$1 AND b.id=$2",[result.scope_reference,program.bundle_reference])).rows[0].r;
+  expect(sourceWithoutCard).toEqual(final.recorded_source_status);
+  expect((await db.query("SELECT private.fiscal_owner_whole_recorded_source_readiness(h,b,'{\"rows\":[]}'::jsonb) r FROM private.fiscal_owner_holdings_evidence_scope h JOIN private.fiscal_owner_program_balance_bundle b ON b.scope_id=h.id WHERE h.id=$1 AND b.id=$2",[result.scope_reference,program.bundle_reference])).rows[0].r).toMatchObject({success:false,error:'FISCAL_SOURCE_READINESS_SCOPE_REQUIRED'});
+  await db.query('RESET app.user_id');
   const counts=final.coverage_summary as Record<string,{covered:number;unresolved:number;total:number}>;
   expect(counts.treasury.covered).toBeGreaterThanOrEqual(1);expect(counts.open_work.unresolved).toBeGreaterThan(0);
   expect(await write(bind,[...finalArgs,final.preview_digest,randomUUID(),false])).toMatchObject({success:false,error:'FISCAL_FINAL_REVIEW_CONFIRMATION_REQUIRED'});
@@ -212,6 +218,7 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   expect(openProof.event_coverage).toMatchObject({success:true,event_count:expectedEvents,financial_complete:false,event_coverage_digest:expect.stringMatching(/^[0-9a-f]{32}$/)});
   expect(openProof.event_coverage.event_count).toBe(openProof.event_coverage.recorded_effect_count+openProof.event_coverage.recorded_metadata_count+openProof.event_coverage.event_unresolved_count);
   expect(openProof.event_coverage.event_unresolved_count).toBeGreaterThan(0);
+  expect(sourceWithoutCard).toMatchObject({event_count:expectedEvents,recorded_effect_count:openProof.event_coverage.recorded_effect_count,recorded_metadata_count:openProof.event_coverage.recorded_metadata_count,unresolved_event_count:openProof.event_coverage.event_unresolved_count,blockers:expect.arrayContaining(['ACTIVE_SOURCE_EFFECTS_UNRESOLVED'])});
   expect(openProof.event_coverage.recorded_effect_count).toBeGreaterThan(0);
   expect(openProof.event_coverage.recorded_metadata_count).toBeGreaterThan(0);
   expect(openProof.event_coverage.family_summary.raw_price_event.recorded_metadata_count).toBeGreaterThan(0);
