@@ -328,6 +328,9 @@ export function usePosOrder(input: UsePosOrderInput) {
       return;
     }
 
+    const hasMatchingPending = pendingSaleRef.current?.payload.p_order_id === base.activeOrderId && pendingSaleRef.current?.payload.p_branch_id === input.branchId;
+    if (!hasMatchingPending && base.blockKnownTerminalOrder?.()) return;
+
     if (!base.activeOrderId) {
       base.setCheckoutOpen(true);
       return;
@@ -339,10 +342,12 @@ export function usePosOrder(input: UsePosOrderInput) {
       base.setPaidAmount(base.paymentMethod === 'credit' ? 0 : preview.total);
       base.setCheckoutOpen(true);
     })();
-  }, [base, clearSettlementPreview, loadPaymentPreview]);
+  }, [base, clearSettlementPreview, loadPaymentPreview, input.branchId]);
 
   const completeSale = useCallback(async (payments?: SplitTenderInput[]): Promise<boolean> => {
     const explicitlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    const hasMatchingPending = pendingSaleRef.current?.payload.p_order_id === base.activeOrderId && pendingSaleRef.current?.payload.p_branch_id === input.branchId;
+    if ((explicitlyOffline || !hasMatchingPending) && base.blockKnownTerminalOrder?.()) return false;
 
     if (explicitlyOffline) {
       if (payments) { show(isAr ? 'الدفع المقسّم يتطلب اتصالًا بالإنترنت' : 'Split payment requires an online connection', 'error'); return false; }
@@ -613,6 +618,7 @@ export function usePosOrder(input: UsePosOrderInput) {
 
   const printReceipt = useCallback(async () => {
     if (!input.effSettings) return;
+    if (base.blockKnownTerminalOrder?.()) return;
     if (base.orderLoading || (base.activeOrderId && !base.activeOrderNumber)
       || (base.tableId && (base.activeTable?.id !== base.tableId || base.activeTable.branch_id !== input.branchId))) {
       show(isAr ? 'انتظر اكتمال تحميل بيانات الطلب والطاولة قبل الطباعة.' : 'Wait for the order and table details to finish loading before printing.', 'warning');

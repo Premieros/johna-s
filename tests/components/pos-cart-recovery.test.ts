@@ -2,10 +2,10 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Order, OrderItem, Product, DiningTable } from '@/lib/types';
 import { usePosOrder, type UsePosOrderInput } from '@/features/pos/hooks/usePosOrderBase';
-const mocks = vi.hoisted(() => ({ fetch: vi.fn(), create: vi.fn(), update: vi.fn(), send: vi.fn(), show: vi.fn(), grants: new Set<string>() }));
+const mocks = vi.hoisted(() => ({ fetch: vi.fn(), create: vi.fn(), update: vi.fn(), send: vi.fn(), show: vi.fn(), grants: new Set<string>(), actor: 'cashier' }));
 vi.mock('@/api', () => ({ supabase: { from: vi.fn(()=>{const query={select:()=>query,eq:()=>query,maybeSingle:()=>Promise.resolve({data:{status:'occupied'},error:null})};return query;}) }, floorPlan: { createOrder: mocks.create, updateOrder: mocks.update } }));
 vi.mock('@/context/LanguageContext', () => ({ useLanguage: () => ({ lang: 'en', t: (key: string) => key }) }));
-vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'cashier' } }) }));
+vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: mocks.actor } }) }));
 vi.mock('@/lib/permissions', () => ({ useCan: () => (key: string) => mocks.grants.has(key) }));
 vi.mock('@/components/Toast', () => ({ useToast: () => ({ show: mocks.show }) }));
 vi.mock('@/features/pos/services/posOrders', () => ({ fetchOrderForWorkspace: mocks.fetch }));
@@ -18,7 +18,72 @@ const product = { id: 'product', name: 'Coffee', sale_price: 10, is_active: true
 const snapshot = () => ({ order: { id: 'order', status: 'open', order_type: 'takeaway', table_id: null, order_number: 'O1' } as Order, items: [{ id: 'line', product_id: product.id, quantity: 1, unit_name: 'piece', unit_price: 10, discount_amount: 0, bonus_quantity: 0 }] as OrderItem[], products: [product] });
 const input = (orderId: string | null): UsePosOrderInput => ({ branchId: 'branch', branchName: 'Branch', orderId, customers: [], effSettings: null, activeShift: null, products: [product], stockMap: {} });
 describe('POS saved-order and cart recovery', () => {
-  beforeEach(() => { vi.clearAllMocks(); mocks.grants.clear(); mocks.grants.add('pos.order.takeaway'); mocks.grants.add('pos.order.edit'); mocks.fetch.mockResolvedValue(snapshot()); mocks.create.mockResolvedValue({ data: { success: true, order_id: 'saved', order_number: 'O2' }, error: null }); mocks.update.mockResolvedValue({ data: { success: true }, error: null }); });
+  beforeEach(() => { vi.clearAllMocks(); mocks.actor='cashier'; mocks.grants.clear(); mocks.grants.add('pos.order.takeaway'); mocks.grants.add('pos.order.edit'); mocks.fetch.mockResolvedValue(snapshot()); mocks.create.mockResolvedValue({ data: { success: true, order_id: 'saved', order_number: 'O2' }, error: null }); mocks.update.mockResolvedValue({ data: { success: true }, error: null }); });
+  it.each(['holdOrder','sendToKitchen','printReceipt'] as const)('retains terminal cart and refuses repeat writes via %s', async (entry) => {
+    mocks.update.mockResolvedValue({data:{success:false,error:'ORDER_NOT_EDITABLE'},error:null});
+    const {result}=renderHook(()=>usePosOrder({...input('order'),effSettings:{} as UsePosOrderInput['effSettings']}));
+    await waitFor(()=>expect(result.current.cart).toHaveLength(1));
+    act(()=>result.current.addToCart(product));
+    const local=JSON.stringify(result.current.cart);
+    await act(async()=>{await result.current[entry]();});
+    expect(result.current.knownTerminalOrder).toBe(true);
+    expect(result.current.activeOrderId).toBe('order');
+    expect(JSON.stringify(result.current.cart)).toBe(local);
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+    await act(async()=>{await result.current.holdOrder();await result.current.sendToKitchen();await result.current.printReceipt();});
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+    expect(mocks.create).not.toHaveBeenCalled();expect(mocks.send).not.toHaveBeenCalled();expect(processSaleForOrder).not.toHaveBeenCalled();
+    expect(JSON.stringify(result.current.cart)).toBe(local);
+    expect(mocks.show).toHaveBeenCalledWith(expect.stringContaining('local items are retained'),'error',expect.objectContaining({action:'pos_update_order'}));
+  });
+  it('latches terminal kitchen refusal only after the already bound order update succeeded',async()=>{
+    mocks.send.mockResolvedValueOnce({success:false,error:'ORDER_NOT_EDITABLE'});
+    const {result}=renderHook(()=>usePosOrder(input('order')));
+    await waitFor(()=>expect(result.current.cart).toHaveLength(1));
+    const local=JSON.stringify(result.current.cart);
+    await act(async()=>{expect(await result.current.sendToKitchen()).toBe(false);});
+    expect(mocks.update).toHaveBeenCalledTimes(1);expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(result.current.knownTerminalOrder).toBe(true);expect(JSON.stringify(result.current.cart)).toBe(local);
+    await act(async()=>{expect(await result.current.sendToKitchen()).toBe(false);});
+    expect(mocks.update).toHaveBeenCalledTimes(1);expect(mocks.send).toHaveBeenCalledTimes(1);expect(mocks.create).not.toHaveBeenCalled();
+  });
+  it('does not infer terminal scope for a newly created order from late kitchen refusal',async()=>{
+    mocks.send.mockResolvedValueOnce({success:false,error:'ORDER_NOT_EDITABLE'});
+    const {result}=renderHook(()=>usePosOrder(input(null)));
+    act(()=>result.current.addToCart(product));
+    await act(async()=>{expect(await result.current.sendToKitchen()).toBe(false);});
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+    expect(result.current.knownTerminalOrder).toBe(false);expect(result.current.cart).toHaveLength(1);
+  });
+  it.each(['actor','branch','order'] as const)('ignores terminal update arriving after %s changed',async changed=>{
+    let finish!: (value:unknown)=>void;
+    mocks.update.mockImplementationOnce(()=>new Promise(done=>{finish=done;}));
+    const {result,rerender}=renderHook(({branch,id})=>usePosOrder({...input(id),branchId:branch}),{initialProps:{branch:'branch',id:'order'}});
+    await waitFor(()=>expect(result.current.cart).toHaveLength(1));
+    let pending!:Promise<boolean>;act(()=>{pending=result.current.holdOrder();});
+    await waitFor(()=>expect(mocks.update).toHaveBeenCalledTimes(1));
+    if(changed==='actor')mocks.actor='other-cashier';
+    rerender({branch:changed==='branch'?'other-branch':'branch',id:changed==='order'?'other-order':'order'});
+    await act(async()=>{finish({data:{success:false,error:'ORDER_CLOSED'},error:null});expect(await pending).toBe(false);});
+    await waitFor(()=>expect(result.current.orderLoading).toBe(false));
+    expect(result.current.knownTerminalOrder).toBe(false);
+    expect(result.current.blockKnownTerminalOrder()).toBe(false);
+    expect(mocks.show.mock.calls.some(x=>String(x[0]).includes('local items are retained'))).toBe(false);
+  });
+  it('does not latch unrelated rejection and only explicit reset permits a new order',async()=>{
+    mocks.update.mockResolvedValueOnce({data:{success:false,error:'REJECTED'},error:null}).mockResolvedValueOnce({data:{success:false,error:'ORDER_NOT_EDITABLE'},error:null});
+    const {result}=renderHook(()=>usePosOrder(input('order')));
+    await waitFor(()=>expect(result.current.cart).toHaveLength(1));
+    await act(async()=>{expect(await result.current.holdOrder()).toBe(false);});
+    expect(result.current.knownTerminalOrder).toBe(false);
+    await act(async()=>{expect(await result.current.holdOrder()).toBe(false);});
+    expect(result.current.knownTerminalOrder).toBe(true);expect(mocks.create).not.toHaveBeenCalled();
+    act(()=>result.current.resetWorkspace());act(()=>result.current.addToCart(product));
+    expect(result.current.knownTerminalOrder).toBe(false);
+    mocks.send.mockResolvedValue({success:true,items_sent_count:0});
+    await act(async()=>{await result.current.sendToKitchen();});
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+  });
   it('keeps a deleted line deleted when feedback callbacks change on rerender', async () => {
     const { result, rerender } = renderHook(() => usePosOrder(input('order')));
     await waitFor(() => expect(result.current.cart).toHaveLength(1));

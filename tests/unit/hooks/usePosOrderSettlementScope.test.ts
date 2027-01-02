@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks=vi.hoisted(()=>({permissions:{canEditOrder:false,canDiscount:false,canPrint:true},discount:vi.fn(),transfer:vi.fn(),fetch:vi.fn(),invoice:vi.fn(),pay:vi.fn(),show:vi.fn(),receiptHtml:vi.fn(),printWindow:vi.fn(),base:{activeOrderId:'a' as string | null,activeTable:null,orderType:'takeaway',tableId:null,cart:[],discountType:'amount' as 'amount'|'percent',discountAmount:0,paidAmount:0,paymentMethod:'cash',checkoutOpen:false,receiptSaleId:null as string | null,resetWorkspace:vi.fn(),setCheckoutOpen:vi.fn(),setPaidAmount:vi.fn(),setDiscountType:vi.fn(),setDiscountAmount:vi.fn(),printReceipt:vi.fn(),closeReceipt:vi.fn()}}));
+const mocks=vi.hoisted(()=>({permissions:{canEditOrder:false,canDiscount:false,canPrint:true},discount:vi.fn(),transfer:vi.fn(),fetch:vi.fn(),invoice:vi.fn(),pay:vi.fn(),show:vi.fn(),receiptHtml:vi.fn(),printWindow:vi.fn(),base:{blockKnownTerminalOrder:vi.fn(()=>false),activeOrderId:'a' as string | null,activeTable:null,orderType:'takeaway',tableId:null,cart:[],discountType:'amount' as 'amount'|'percent',discountAmount:0,paidAmount:0,paymentMethod:'cash',checkoutOpen:false,receiptSaleId:null as string | null,resetWorkspace:vi.fn(),setCheckoutOpen:vi.fn(),setPaidAmount:vi.fn(),setDiscountType:vi.fn(),setDiscountAmount:vi.fn(),printReceipt:vi.fn(),closeReceipt:vi.fn()}}));
 vi.mock('@/api',()=>({supabase:{rpc:mocks.transfer},floorPlan:{setCheckoutDiscount:mocks.discount}}));
 vi.mock('@/context/LanguageContext',()=>({useLanguage:()=>({lang:'en',t:(s:string)=>s})}));
 vi.mock('@/components/Toast',()=>({useToast:()=>({show:mocks.show})}));
@@ -20,7 +20,7 @@ import { ReceiptPrintApprovalError } from '@/features/pos/utils/printing';
 import { usePosOrder, type UsePosOrderInput } from '@/features/pos/hooks/usePosOrder';
 const input={branchId:'branch-a',products:[],customers:[],activeShift:{id:'shift-a'}} as unknown as UsePosOrderInput;
 const preview=(order:string,branch:string,warehouse:string)=>({preview:{success:true,order_id:order,branch_id:branch,warehouse_id:warehouse,items:[],subtotal:20,discount_amount:0,tax_amount:0,total:20,pending_quantity:1,unsent_quantity:0,has_payable_items:true},error:null});
-beforeEach(()=>{vi.clearAllMocks();mocks.fetch.mockReset();mocks.pay.mockReset();mocks.base.cart=[];mocks.base.activeOrderId='a';mocks.base.discountAmount=0;mocks.base.discountType='amount';mocks.permissions.canDiscount=false;mocks.invoice.mockReset().mockResolvedValue('INV');mocks.pay.mockResolvedValue({result:{success:false,error:'TEST_STOP'},error:null});});
+beforeEach(()=>{vi.clearAllMocks();mocks.base.blockKnownTerminalOrder.mockReset().mockReturnValue(false);mocks.fetch.mockReset();mocks.pay.mockReset();mocks.base.cart=[];mocks.base.activeOrderId='a';mocks.base.discountAmount=0;mocks.base.discountType='amount';mocks.permissions.canDiscount=false;mocks.invoice.mockReset().mockResolvedValue('INV');mocks.pay.mockResolvedValue({result:{success:false,error:'TEST_STOP'},error:null});});
 describe('payment confirmation warehouse source',()=>{
   it('re-reads warehouse on confirmation rather than reusing checkout preview',async()=>{
     mocks.fetch.mockResolvedValueOnce(preview('a','branch-a','old-warehouse')).mockResolvedValueOnce(preview('a','branch-a','pinned-warehouse'));
@@ -177,11 +177,18 @@ it('does not clear a different workspace when an earlier payment completes', asy
   expect(mocks.base.activeOrderId).toBe('b');
   expect(mocks.base.resetWorkspace).not.toHaveBeenCalled();
 });
+it('keeps the known terminal local workspace instead of opening checkout or open-check print',async()=>{
+ mocks.base.blockKnownTerminalOrder.mockReturnValue(true);
+ const {result}=renderHook(()=>usePosOrder({...input,effSettings:{}} as unknown as UsePosOrderInput));
+ await act(async()=>{result.current.setCheckoutOpen(true);await result.current.printReceipt();expect(await result.current.completeSale()).toBe(false);});
+ expect(mocks.fetch).not.toHaveBeenCalled();expect(mocks.pay).not.toHaveBeenCalled();expect(mocks.invoice).not.toHaveBeenCalled();expect(mocks.base.resetWorkspace).not.toHaveBeenCalled();
+});
 it('recovers an ambiguous linked payment with its exact original attempt without a new preview', async () => {
   mocks.fetch.mockResolvedValueOnce(preview('a','branch-a','warehouse-a')).mockResolvedValueOnce({preview:null,error:'ORDER_NOT_EDITABLE'});
   mocks.pay.mockResolvedValueOnce({result:null,error:'Network timeout'}).mockResolvedValueOnce({result:{success:true,sale_id:'sale-a',invoice_number:'INV',idempotent_replay:true,order_completed:true},error:null});
   const {result}=renderHook(()=>usePosOrder(input));
   await act(async()=>{expect(await result.current.completeSale()).toBe(false);});
+  mocks.base.blockKnownTerminalOrder.mockReturnValue(true);
   await act(async()=>{expect(await result.current.completeSale()).toBe(true);});
   expect(mocks.fetch).toHaveBeenCalledTimes(1);
   expect(mocks.pay).toHaveBeenCalledTimes(2);

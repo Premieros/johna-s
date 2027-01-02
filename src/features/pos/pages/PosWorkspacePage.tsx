@@ -521,6 +521,7 @@ export function PosWorkspacePage() {
       setMobileOrderOpen(false);
       return;
     }
+    if (pos.knownTerminalOrder && pos.cart.length > 0 && !window.confirm(isAr ? 'سيتم ترك الأصناف المحلية غير المحفوظة في الطلب المنتهي. متابعة؟' : 'The unsaved local items in the ended order will be left behind. Continue?')) return;
     navigate(`/pos/${orderId}`, { state: { branchId: effectiveBranch, ...(opts.pay ? { pay: 1 } : {}) } });
   };
 
@@ -796,6 +797,7 @@ export function PosWorkspacePage() {
         activeShift={activeShift}
         onOpenShiftModal={() => setShiftModalOpen(true)}
         onNewOrder={() => {
+          if (pos.knownTerminalOrder && pos.cart.length > 0 && !window.confirm(isAr ? 'الأصناف المحلية للطلب المنتهي لم تحفظ. هل تريد تركها وبدء طلب جديد؟' : 'The ended order has unsaved local items. Leave them and start a new order?')) return;
           pos.resetWorkspace();
           setTablesLandingDismissed(false);
           setTablesCollapsed(false);
@@ -808,6 +810,12 @@ export function PosWorkspacePage() {
         }}
         onExit={() => navigate('/dashboard')}
       />
+
+      {pos.knownTerminalOrder && (
+        <div data-testid="pos-terminal-order-warning" role="alert" className="border-b border-ui-warning/30 bg-ui-warning/10 px-3 py-2 text-sm font-bold text-ui-text">
+          {pos.terminalMessage}
+        </div>
+      )}
 
       {loadWarning && (
         <div data-testid="pos-load-warning" className="flex items-center justify-between gap-3 border-b border-ui-warning/30 bg-ui-warning/10 px-3 py-2 text-xs font-bold text-ui-text">
