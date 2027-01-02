@@ -287,7 +287,7 @@ test.describe('POS action-level', () => {
     const acknowledgments:unknown[]=[];
     await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/register_fiscal_offline_device`,async r=>r.fulfill({json:{success:true,device_reference:'qa-device',branch_id:BRANCH_ID,registered_only:true,offline_lease_enforced:false,ready:false}}));
     await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_fiscal_offline_device_barriers`,async r=>r.fulfill({json:{success:true,branch_id:BRANCH_ID,rows:[{barrier_reference:'qa-barrier',period_start:'2026-12-01',through_date:'2026-12-31',roster_changed:false}],local_queues_frozen:false,ready:false}}));
-    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/ack_fiscal_offline_drain`,async r=>{acknowledgments.push(r.request().postDataJSON());return r.fulfill({json:{success:true,ack_reference:'qa-ack',unresolved_count:3,verified_receipt_count:0,receipt_candidate_count:0,local_candidate_clear:false,local_queues_frozen:false,whole_branch_verified:false,ready:false}});});
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/ack_fiscal_offline_drain`,async r=>{acknowledgments.push(r.request().postDataJSON());return r.fulfill({json:{success:true,ack_reference:'qa-ack',unresolved_count:3,verified_receipt_count:0,receipt_candidate_count:0,local_candidate_clear:false,local_queues_frozen:false,receipt_payload_verified:false,whole_branch_verified:false,ready:false}});});
     await page.evaluate(()=>localStorage.setItem('pos_offline_sales_queue_v1','{broken'));
     await page.getByRole('button',{name:/^(المزيد|More)$/}).click();
     await page.getByTestId('pos-offline-drain-open').click();

@@ -36,7 +36,7 @@ export function FiscalOfflineDrainReview({branchId,actorId,ar,onClose}:{branchId
    const previous=attempt.current;if(previous&&JSON.stringify({...previous,p_request_id:undefined})!==JSON.stringify(args))attempt.current=null;
    const r=await accounting.ackFiscalOfflineDrain(attempt.current??(attempt.current={...args,p_request_id:crypto.randomUUID()}),c.signal);
    if(token!==generation.current)return;const p=r.data;
-   if(r.error||!p?.success||!p.ack_reference||p.ready!==false||p.whole_branch_verified!==false||p.local_queues_frozen!==false||!int(p.unresolved_count)||!int(p.receipt_candidate_count)||!int(p.verified_receipt_count)||p.verified_receipt_count>p.receipt_candidate_count||p.local_candidate_clear!==(p.unresolved_count===0&&p.verified_receipt_count===p.receipt_candidate_count)){
+   if(r.error||!p?.success||!p.ack_reference||p.ready!==false||p.whole_branch_verified!==false||p.local_queues_frozen!==false||p.receipt_payload_verified!==false||!int(p.unresolved_count)||!int(p.receipt_candidate_count)||!int(p.verified_receipt_count)||p.verified_receipt_count>p.receipt_candidate_count||p.local_candidate_clear!==(p.unresolved_count===0&&p.verified_receipt_count===p.receipt_candidate_count)){
     if(p?.error)attempt.current=null;setMessage(l('لم يتأكد إرسال الفحص. حدث قائمة الأجهزة إذا تغيرت.','Device review not confirmed. Refresh the roster if it changed.'));return;
    }
    attempt.current=null;setAck(p);
@@ -47,7 +47,7 @@ export function FiscalOfflineDrainReview({branchId,actorId,ar,onClose}:{branchId
   <h3 className="font-bold">{l('فحص أوفلاين الجهاز','Offline device review')}</h3><p>{l('الفحص يرسل حالة هذا الجهاز فقط ولا يغير أي فاتورة أو يغلق الفترة.','Review reports this device only; it never changes an invoice or closes the period.')}</p>
   <button type="button" disabled={busy} onClick={()=>void register()} className="rounded border px-3 py-2">{l('تسجيل الجهاز / تحديث الفترات','Register device / refresh periods')}</button>
   {rows.length>0&&<><label>{l('الفترة','Period')} <select aria-label={l('فترة الفحص','Review period')} value={selected} disabled={busy} onChange={e=>{setSelected(e.target.value);attempt.current=null;setAck(null);}}><option value="">{l('اختر الفترة','Choose period')}</option>{rows.map(r=><option key={r.barrier_reference} value={r.barrier_reference} disabled={r.roster_changed}>{r.period_start} → {r.through_date}{r.roster_changed?l(' (قائمة تغيرت)',' (Roster changed)'):''}</option>)}</select></label><button type="button" disabled={busy||!selected||!device} onClick={()=>void submit()} className="rounded border px-3 py-2">{l('فحص الطوابير وإرسال النتيجة','Inspect queues and report')}</button></>}
-  {message&&<p role="alert">{message}</p>}{ack&&<p role="status">{l('الحركات المعلقة أو غير المثبتة','Pending or unverified movements')}: {ack.unresolved_count} · {l('الإيصالات المؤكدة','Verified receipts')}: {ack.verified_receipt_count}/{ack.receipt_candidate_count}. {l('لا يزال اعتماد كل الأجهزة غير مثبت.','Complete device coverage remains unverified.')}</p>}
+  {message&&<p role="alert">{message}</p>}{ack&&<p role="status">{l('الحركات المعلقة أو غير المثبتة','Pending or unverified movements')}: {ack.unresolved_count} · {l('مفاتيح الإيصالات المطابقة','Matched receipt keys')}: {ack.verified_receipt_count}/{ack.receipt_candidate_count}. {l('لا يزال اعتماد كل الأجهزة غير مثبت.','Complete device coverage remains unverified.')}</p>}
   <button type="button" onClick={onClose} className="rounded border px-3 py-2">{l('إغلاق النافذة','Close dialog')}</button>
  </section></div>;
 }

@@ -17,7 +17,7 @@ export function OwnerOfflineDrainBarrier({branch,scopeReference,scopeDigest,ar,d
     if(p?.error==='FISCAL_OFFLINE_ROSTER_CHANGED')request.current=null;
     setError(l('تعذر تحديث فحص الأجهزة. أعد المحاولة أو جهز قائمة جديدة.','Device review could not be refreshed. Retry or prepare a new roster.'));return;
    }
-   if(refresh&&(!count(p.current_registered_device_count)||!count(p.acknowledged_device_count)||!count(p.local_clear_candidate_count)||!count(p.pending_device_count)||!count(p.observed_unresolved_count)||!count(p.unverified_receipt_count)||p.acknowledged_device_count+p.pending_device_count!==p.registered_device_count||p.local_clear_candidate_count>p.acknowledged_device_count||typeof p.roster_changed!=='boolean'||p.whole_branch_verified!==false||p.local_queues_frozen!==false)){setError(l('لم تتأكد نتيجة فحص الأجهزة.','Device review response could not be verified.'));return;}
+   if(refresh&&(!count(p.current_registered_device_count)||!count(p.acknowledged_device_count)||!count(p.local_clear_candidate_count)||!count(p.pending_device_count)||!count(p.observed_unresolved_count)||!count(p.unverified_receipt_count)||p.acknowledged_device_count+p.pending_device_count!==p.registered_device_count||p.local_clear_candidate_count>p.acknowledged_device_count||typeof p.roster_changed!=='boolean'||p.whole_branch_verified!==false||p.local_queues_frozen!==false||p.receipt_payload_verified!==false)){setError(l('لم تتأكد نتيجة فحص الأجهزة.','Device review response could not be verified.'));return;}
    setResult(p);if(!refresh)request.current=null;
   }catch{if(id===generation.current)setError(l('لم يتأكد فحص الأجهزة.','Device review not confirmed.'));}
   finally{if(id===generation.current)setBusy(false);}
@@ -28,7 +28,7 @@ export function OwnerOfflineDrainBarrier({branch,scopeReference,scopeDigest,ar,d
   <button type="button" disabled={busy||disabled} onClick={()=>void run(false)} className="rounded border px-3 py-2">{l('تجهيز قائمة الأجهزة','Prepare device roster')}</button>{result&&<button type="button" disabled={busy||disabled} onClick={()=>void run(true)} className="ms-2 rounded border px-3 py-2">{l('تحديث نتيجة الأجهزة','Refresh device review')}</button>}
   {error&&<p role="alert">{error}</p>}
   {result&&<div aria-live="polite"><p>{l('الأجهزة المسجلة','Registered devices')}: {result.registered_device_count}</p>
-   {result.acknowledged_device_count!==undefined&&<p>{l('أرسلت الفحص','Reported review')}: {result.acknowledged_device_count} · {l('لم ترسل','Awaiting review')}: {result.pending_device_count} · {l('حركات معلقة','Pending movements')}: {result.observed_unresolved_count} · {l('إيصالات لم تتأكد','Unverified receipts')}: {result.unverified_receipt_count}</p>}
+   {result.acknowledged_device_count!==undefined&&<p>{l('أرسلت الفحص','Reported review')}: {result.acknowledged_device_count} · {l('لم ترسل','Awaiting review')}: {result.pending_device_count} · {l('حركات معلقة','Pending movements')}: {result.observed_unresolved_count} · {l('مفاتيح إيصالات لم تطابق','Unmatched receipt keys')}: {result.unverified_receipt_count}</p>}
    {result.roster_changed&&<p>{l('تغيرت قائمة الأجهزة. جهز قائمة جديدة.','Device roster changed. Prepare a new roster.')}</p>}
    <p>{l('لا يمكن اعتماد الإغلاق من هذا الفحص وحده.','The period cannot be sealed from this review alone.')}</p></div>}
  </section>;

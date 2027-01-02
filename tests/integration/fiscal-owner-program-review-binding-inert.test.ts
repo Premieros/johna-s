@@ -8,11 +8,11 @@ import {canImpersonate,runAs,runAsPersist,seedRlsFixture,type RlsIds} from './rl
 const url=getDbUrl(),local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname);
 const committedEnabled=local&&(process.env.GITHUB_ACTIONS==='true'&&process.env.CI==='true'||process.env.QA_FISCAL_DISPOSABLE_REFUND==='true');
 describe.skipIf(!local).each(committedEnabled?['transaction','committed'] as const:['transaction'] as const)('actual owner recorded source bundle and explicit final review binding (%s)',mode=>{
- const database='qa_fiscal_refund_'+randomUUID().replace(/-/g,'');let control:pg.Client|undefined,created=false;
+ const database='qa_fiscal_refund_'+randomUUID().replace(/-/g,'');let control:pg.Client|undefined,created=false;let testDatabaseUrl=url!;
  const restart=async()=>{await db.query("COMMIT; BEGIN; SET LOCAL timezone='Africa/Cairo'");};
  let db:pg.Client,ids:RlsIds,available=false,org='',cashId='',cashName='';
  let start='',end='',opening='';
- beforeAll(async()=>{let isolated=url!;if(mode==='committed'){const source=new URL(url!);const sourceName=decodeURIComponent(source.pathname.slice(1));expect(sourceName).toMatch(/^[a-zA-Z0-9_-]+$/);const maintenance=new URL(url!);maintenance.pathname=sourceName==='postgres'?'/template1':'/postgres';control=openDb(maintenance.toString());await control.connect();await control.query('CREATE DATABASE '+database+' TEMPLATE "'+sourceName+'"');created=true;source.pathname='/'+database;isolated=source.toString();}db=openDb(isolated);await db.connect();await db.query("BEGIN; SET LOCAL timezone='Africa/Cairo'");await installApprovedRawWriterFixture(db,url!);ids=await seedRlsFixture(db);available=await canImpersonate(db);if(!available)return;
+ beforeAll(async()=>{let isolated=url!;if(mode==='committed'){const source=new URL(url!);const sourceName=decodeURIComponent(source.pathname.slice(1));expect(sourceName).toMatch(/^[a-zA-Z0-9_-]+$/);const maintenance=new URL(url!);maintenance.pathname=sourceName==='postgres'?'/template1':'/postgres';control=openDb(maintenance.toString());await control.connect();await control.query('CREATE DATABASE '+database+' TEMPLATE "'+sourceName+'"');created=true;source.pathname='/'+database;isolated=source.toString();}testDatabaseUrl=isolated;db=openDb(isolated);await db.connect();await db.query("BEGIN; SET LOCAL timezone='Africa/Cairo'");await installApprovedRawWriterFixture(db,url!);ids=await seedRlsFixture(db);available=await canImpersonate(db);if(!available)return;
   const dates=(await db.query("SELECT (date_trunc('month',d)-interval '1 month')::date::text start,(date_trunc('month',d)::date-1)::text stop,date_trunc('month',d)::date::text opening,d::text today FROM (SELECT (statement_timestamp() AT TIME ZONE 'Africa/Cairo')::date d)x")).rows[0];start=dates.start;end=dates.stop;opening=dates.opening;
   await db.query("INSERT INTO public.branch_settings(branch_id,currency,business_day_mode,business_day_start,business_day_end) VALUES($1,'EGP','fixed_time','00:00','00:00') ON CONFLICT(branch_id) DO UPDATE SET currency='EGP',business_day_mode=excluded.business_day_mode,business_day_start=excluded.business_day_start,business_day_end=excluded.business_day_end",[ids.branchA]);
   await db.query("INSERT INTO public.business_day_state(branch_id,business_date,started_at,updated_at) VALUES($1,$2,transaction_timestamp(),transaction_timestamp()) ON CONFLICT(branch_id) DO UPDATE SET business_date=excluded.business_date,started_at=excluded.started_at,updated_at=excluded.updated_at",[ids.branchA,dates.today]);
@@ -282,16 +282,42 @@ describe.skipIf(!local).each(committedEnabled?['transaction','committed'] as con
   await db.query('RESET app.user_id');
   const bindReq=randomUUID(),binding=await write(bind,[...finalArgs,final.preview_digest,bindReq,true]);
   expect(binding,JSON.stringify(binding)).toMatchObject({success:true,bound_card_candidate:card.reference,bound_program_bundle:program.bundle_reference,ready:false,receipt_created:false,review_bound_only:true,coverage_digest:final.coverage_digest,coverage_count:final.coverage_count,coverage_unresolved_count:final.coverage_unresolved_count});
+  const reviewedOffline=final.offline_drain_status as {offline_drain_readiness_digest:string;blockers:string[]};
+  expect(reviewedOffline).toMatchObject({success:true,registered_device_count:1,current_registered_device_count:2,acknowledged_device_count:1,local_clear_candidate_count:1,roster_changed:true,legacy_unknown_clients:true,offline_lease_enforced:false,local_queues_frozen:false,receipt_payload_verified:false,whole_branch_verified:false,ready:false});
+  expect(reviewedOffline.blockers).toEqual(expect.arrayContaining(['LEGACY_CLIENT_COVERAGE_UNKNOWN','OFFLINE_LEASE_NOT_ENFORCED','LOCAL_QUEUES_NOT_FROZEN','OPERATION_PAYLOAD_RECEIPTS_NOT_PROVEN','DEVICE_ROSTER_CHANGED']));
+  expect(binding).toMatchObject({offline_drain_readiness_digest:reviewedOffline.offline_drain_readiness_digest,offline_drain_complete_candidate:false});
+  expect((await db.query('SELECT offline_drain_readiness_digest,offline_drain_complete_candidate FROM private.fiscal_owner_final_review_binding WHERE id=$1',[binding.binding_reference])).rows[0]).toEqual({offline_drain_readiness_digest:reviewedOffline.offline_drain_readiness_digest,offline_drain_complete_candidate:false});
   const reviewedSource=final.recorded_source_status as {source_readiness_digest:string;blockers:string[]};
   expect(binding).toMatchObject({recorded_source_readiness_digest:reviewedSource.source_readiness_digest,recorded_source_complete_candidate:false});
   expect((await db.query('SELECT recorded_source_readiness_digest,recorded_source_complete_candidate FROM private.fiscal_owner_final_review_binding WHERE id=$1',[binding.binding_reference])).rows[0]).toEqual({recorded_source_readiness_digest:reviewedSource.source_readiness_digest,recorded_source_complete_candidate:false});
   await db.query("SELECT set_config('app.user_id',$1,true)",[owner]);
   const sourceGate=(await db.query('SELECT private.fiscal_late_owner_plan_final_gate($1,$2,$3) r',finalArgs)).rows[0].r;
-  expect(sourceGate).toMatchObject({success:false,error:'FISCAL_FINAL_COMPREHENSIVE_EVIDENCE_REQUIRED',ready:false,receipt_created:false,source_readiness_digest:reviewedSource.source_readiness_digest,source_blockers:reviewedSource.blockers});
+  expect(sourceGate).toMatchObject({success:false,error:'FISCAL_FINAL_COMPREHENSIVE_EVIDENCE_REQUIRED',ready:false,receipt_created:false,source_readiness_digest:reviewedSource.source_readiness_digest,source_blockers:reviewedSource.blockers,offline_drain_readiness_digest:reviewedOffline.offline_drain_readiness_digest,offline_drain_blockers:reviewedOffline.blockers});
+  if(mode==='committed'){
+   const contender=openDb(testDatabaseUrl);await contender.connect();try{
+    await contender.query("BEGIN; SET LOCAL lock_timeout='250ms'; SET LOCAL statement_timeout='3s'");
+    const blocked=await runAsPersist(contender,cashier,registerDevice,[ids.branchA,randomUUID(),'qa-test']);expect(blocked.error).toMatch(/lock timeout/i);
+    await contender.query('ROLLBACK');
+    await contender.query("BEGIN; SET LOCAL lock_timeout='250ms'; SET LOCAL statement_timeout='3s'");
+    const unrelated=await runAsPersist(contender,ids.users.super_admin,registerDevice,[ids.branchB,randomUUID(),'qa-test']);expect(unrelated.error).toBeUndefined();expect(unrelated.rows[0]?.r).toMatchObject({success:true,branch_id:ids.branchB,ready:false});
+   }finally{await contender.query('ROLLBACK').catch(()=>{});await contender.end();}
+  }
+
   expect((await db.query('SELECT private.fiscal_confirm_late_owner_reporting_plan($1,$2,$3,$4) r',[...finalArgs,randomUUID()])).rows[0].r).toMatchObject({success:false,error:'FISCAL_FINAL_COMPREHENSIVE_EVIDENCE_REQUIRED',ready:false,receipt_created:false});
   await db.query("SELECT set_config('app.user_id',$1,true)",[ids.users.cashier]);
   expect((await db.query('SELECT private.fiscal_late_owner_plan_final_gate($1,$2,$3) r',finalArgs)).rows[0].r).toMatchObject({success:false,error:'FISCAL_FINAL_OWNER_PLAN_UNKNOWN'});
   await db.query('RESET app.user_id');
+  await db.query('SAVEPOINT changed_device_roster_review');try{
+   const refreshed=await write(prepareBarrier,[...barrierScope,randomUUID()]);expect(refreshed).toMatchObject({success:true,registered_device_count:2,ready:false});
+   const superseding=await write(prepareBarrier,[...barrierScope,randomUUID()]);expect(superseding).toMatchObject({success:true,registered_device_count:2,ready:false});
+   expect(await write(ackDrain,[ids.branchA,enrolled.device_reference,deviceKey,refreshed.barrier_reference,randomUUID(),[0,0,0,0,0],[opKey]],cashier)).toMatchObject({success:false,error:'FISCAL_OFFLINE_BARRIER_UNKNOWN_OR_STALE'});
+   const newerPreview=await write(finalRead,finalArgs);expect(newerPreview.success).toBe(true);expect(newerPreview.preview_digest).not.toBe(final.preview_digest);expect(newerPreview.recorded_source_status).toEqual(final.recorded_source_status);
+   expect(await write(bind,[...finalArgs,final.preview_digest,randomUUID(),true])).toMatchObject({success:false,error:'FISCAL_FINAL_REVIEW_EVIDENCE_CHANGED_OR_MISSING'});
+   const reported=await write(ackDrain,[ids.branchA,enrolled.device_reference,deviceKey,superseding.barrier_reference,randomUUID(),[0,0,0,0,0],[opKey]],cashier);expect(reported).toMatchObject({success:true,receipt_payload_verified:false,whole_branch_verified:false,ready:false});
+   const acknowledgedPreview=await write(finalRead,finalArgs);expect(acknowledgedPreview.preview_digest).not.toBe(newerPreview.preview_digest);
+   expect(await write(listDevice,[ids.branchA,enrolled.device_reference,deviceKey],cashier)).toMatchObject({success:true,rows:[{barrier_reference:superseding.barrier_reference,roster_changed:false}],ready:false});
+  }finally{await db.query('ROLLBACK TO SAVEPOINT changed_device_roster_review');await db.query('RELEASE SAVEPOINT changed_device_roster_review');}
+  const restoredReview=await write(finalRead,finalArgs);expect(restoredReview.preview_digest).toBe(final.preview_digest);expect(restoredReview.offline_drain_status).toEqual(final.offline_drain_status);
   const matrix=(await db.query("SELECT coverage_manifest FROM private.fiscal_owner_final_review_binding WHERE id=$1",[binding.binding_reference])).rows[0].coverage_manifest as Array<{kind:string;covered:boolean;status:string}>;
   expect(matrix.length).toBe(final.coverage_count);
   expect(matrix.filter(x=>!x.covered).length).toBe(final.coverage_unresolved_count);
