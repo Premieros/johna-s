@@ -100,6 +100,10 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
     current_source_coordinates_bound:3,owner_document_candidates:1,owner_reporting_document_choices_bound:s.source_class==='late_coordinate_review'?1:0,owner_reporting_zero_choices_bound:0,treasury_choices_unresolved:s.source_class==='late_coordinate_review'?0:1,known_obligation_coordinates_preserved_unassessed:2,invalid_scope_coordinates:0,
     owner_document_independently_verified:false,historical_amounts_verified:false,pinned_consistent_days:null,recorded_gl_branch_count:1,unresolved_old_dates:2,registry_revision_scope_complete:false,writer_fence_complete:false,archive_complete:false}});
   }
+  if(path.endsWith('/rpc/prepare_fiscal_owner_offline_barrier')||path.endsWith('/rpc/get_fiscal_owner_offline_barrier_status')){
+   const payload=route.request().postDataJSON(),scope=evidenceScopes.get(payload.p_scope_id);if(!scope||scope.scope_digest!==payload.p_scope_digest)return route.fulfill({json:{success:false,error:'FISCAL_OFFLINE_OWNER_SCOPE_REQUIRED'}});
+   return route.fulfill({json:{success:true,barrier_reference:'qa-offline-barrier',registry_digest:'e'.repeat(32),registered_device_count:2,current_registered_device_count:2,acknowledged_device_count:1,local_clear_candidate_count:1,pending_device_count:1,observed_unresolved_count:0,unverified_receipt_count:0,roster_changed:false,legacy_unknown_clients:true,offline_lease_enforced:false,local_queues_frozen:false,whole_branch_verified:false,ready:false}});
+  }
   if(path.endsWith('/rpc/prepare_fiscal_owner_holdings_evidence')){
    const payload=route.request().postDataJSON();evidencePrepares.push(payload);const s=evidenceScope(payload);evidenceScopes.set(s.scope_reference,s);
    return route.fulfill({json:s});
@@ -351,6 +355,9 @@ test('owner prospective cutoff review mobile WebKit scroll layout never confirms
  const lateHoldings=coord.getByTestId('owner-holdings-evidence-draft');
  await lateHoldings.getByRole('button',{name:'Prepare documentary evidence checklist'}).click();
  await expect(lateHoldings.getByTestId('holdings-evidence-scope')).toContainText('Observed scope 3');
+ const offlineRoster=lateHoldings.getByTestId('owner-offline-drain-barrier');
+ await offlineRoster.getByRole('button',{name:'Prepare device roster'}).click();await expect(offlineRoster).toContainText('Registered devices: 2');
+ await offlineRoster.getByRole('button',{name:'Refresh device review'}).click();await expect(offlineRoster).toContainText('Awaiting review: 1');await expect(offlineRoster).toContainText('The period cannot be sealed from this review alone.');
  const program=lateHoldings.getByTestId('owner-program-balance-review');
  await program.getByRole('button',{name:'Match recorded balances'}).click();
  await expect(program.getByTestId('owner-program-balance-summary')).toContainText('Matched quantities');

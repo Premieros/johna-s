@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {accounting} from '@/api';
 import type {FiscalOwnerHoldingsEvidence,FiscalOwnerHoldingsRow,FiscalOwnerAtomicDryRun,FiscalOwnerReportingOpeningPlan,FiscalProgramBalanceRow} from '@/api/domains/accounting';
 import {useBranches} from '@/hooks/useBranches';
+import {OwnerOfflineDrainBarrier} from './OwnerOfflineDrainBarrier';
 import {OwnerProgramBalanceReview,programBalanceLabel,programNeedsNoReentry} from './OwnerProgramBalanceReview';
 import {OwnerFinalReviewBinding} from './OwnerFinalReviewBinding';
 
@@ -169,6 +170,7 @@ export function OwnerHoldingsEvidenceDraft({branch,sourceClass,reviewReference,s
   <button type="button" disabled={busy||dirty.length>0} onClick={()=>void prepare()} className="rounded border px-3 py-2">{l('تجهيز قائمة المستندات','Prepare documentary evidence checklist')}</button>
   {scope&&<p role="status" data-testid="holdings-evidence-scope">{scope.period_start} → {scope.through_date} · {l('بداية الفترة الجديدة','New period starts')} {scope.opening_date} · {l('النطاق المرصود','Observed scope')} {scope.coordinate_count} · {scope.observed_at}</p>}
   {scope&&sourceClass==='late_coordinate_review'&&scope.scope_reference&&scope.scope_digest&&<OwnerProgramBalanceReview key={scope.scope_reference} branch={branch} scopeReference={scope.scope_reference} scopeDigest={scope.scope_digest} visibleKeys={page?.rows?.map(r=>r.key)??[]} ar={ar} disabled={busy||dirty.length>0} onRows={setProgramRows}/>}
+  {scope&&sourceClass==='late_coordinate_review'&&scope.scope_reference&&scope.scope_digest&&<OwnerOfflineDrainBarrier key={scope.scope_reference} branch={branch} scopeReference={scope.scope_reference} scopeDigest={scope.scope_digest} ar={ar} disabled={busy||dirty.length>0}/>}
   {page&&scope&&<>
    <div className="flex flex-wrap items-center gap-2">
     <label>{l('الفرع','Branch')} <select aria-label={l('فرع المستند','Document branch')} value={filterBranch} disabled={busy||dirty.length>0} onChange={e=>void navigate(0,e.target.value,kind)}><option value="">{l('الكل','All')}</option>{scope.branch_scope?.map(id=><option key={id} value={id}>{branches.find(b=>b.id===id)?.name??l('الفرع','Branch')}</option>)}</select></label>

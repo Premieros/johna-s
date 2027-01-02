@@ -283,6 +283,31 @@ test.describe('POS action-level', () => {
     await expect(page.locator('body')).not.toHaveText(/Error Loading Data|خطأ في تحميل البيانات/i);
   });
 
+  test('device drain review strictly reads current browser queues and never claims the branch drained', async ({page})=>{
+    const acknowledgments:unknown[]=[];
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/register_fiscal_offline_device`,async r=>r.fulfill({json:{success:true,device_reference:'qa-device',branch_id:BRANCH_ID,registered_only:true,offline_lease_enforced:false,ready:false}}));
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/get_fiscal_offline_device_barriers`,async r=>r.fulfill({json:{success:true,branch_id:BRANCH_ID,rows:[{barrier_reference:'qa-barrier',period_start:'2026-12-01',through_date:'2026-12-31',roster_changed:false}],local_queues_frozen:false,ready:false}}));
+    await page.route(`${SUPABASE_ORIGIN}/rest/v1/rpc/ack_fiscal_offline_drain`,async r=>{acknowledgments.push(r.request().postDataJSON());return r.fulfill({json:{success:true,ack_reference:'qa-ack',unresolved_count:3,verified_receipt_count:0,receipt_candidate_count:0,local_candidate_clear:false,local_queues_frozen:false,whole_branch_verified:false,ready:false}});});
+    await page.evaluate(()=>localStorage.setItem('pos_offline_sales_queue_v1','{broken'));
+    await page.getByRole('button',{name:/^(المزيد|More)$/}).click();
+    await page.getByTestId('pos-offline-drain-open').click();
+    const dialog=page.getByTestId('pos-offline-drain-review');await expect(dialog).toBeVisible();
+    await dialog.getByRole('button',{name:/تسجيل الجهاز|Register device/}).click();
+    await dialog.getByRole('combobox').selectOption('qa-barrier');
+    await dialog.getByRole('button',{name:/فحص الطوابير وإرسال النتيجة|Inspect queues and report/}).click();
+    await expect(dialog.getByRole('alert')).toHaveText(/تعذر فحص الطوابير|Local queues could not be inspected/);expect(acknowledgments).toHaveLength(0);
+    await page.evaluate(async branch=>{
+      localStorage.setItem('pos_offline_sales_queue_v1',JSON.stringify([{localId:'old-local',synced:true,payload:{p_branch_id:branch,p_client_operation_key:'sale:old-legacy-key-123'}}]));
+      await new Promise<void>((resolve,reject)=>{const req=indexedDB.open('premier_pos_offline_db',3);req.onerror=()=>reject(req.error);req.onupgradeneeded=()=>{for(const name of ['sales_queue','orders_queue'])if(!req.result.objectStoreNames.contains(name))req.result.createObjectStore(name,{keyPath:'id'});};req.onsuccess=()=>{const db=req.result,tx=db.transaction(['sales_queue','orders_queue'],'readwrite');tx.objectStore('sales_queue').put({id:'qa-blocked-sale',status:'blocked',payload:{p_branch_id:branch,p_client_operation_key:'sale:qa-blocked-1234'}});tx.objectStore('orders_queue').put({id:'qa-hold',status:'pending',payload:{branch_id:branch}});tx.oncomplete=()=>{db.close();resolve();};tx.onabort=()=>{db.close();reject(tx.error);};};});
+    },BRANCH_ID);
+    await dialog.getByRole('button',{name:/فحص الطوابير وإرسال النتيجة|Inspect queues and report/}).click();
+    await expect(dialog.getByRole('status')).toHaveText(/الحركات المعلقة أو غير المثبتة|Pending or unverified movements/);
+    expect(acknowledgments).toHaveLength(1);expect(acknowledgments[0]).toMatchObject({p_branch_id:BRANCH_ID,p_barrier_reference:'qa-barrier',p_counts:[1,0,1,0,1],p_receipt_candidates:[]});
+    await expect(dialog.getByRole('status')).toHaveText(/اعتماد كل الأجهزة غير مثبت|Complete device coverage remains unverified/);
+    await dialog.getByRole('button',{name:/إغلاق النافذة|Close dialog/}).click();await expect(dialog).toHaveCount(0);
+  });
+
+
 
   test('table landing uses full width without cart; Online opens direct quick-order workspace', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });

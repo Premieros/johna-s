@@ -161,6 +161,12 @@ describe.skipIf(!local).each(committedEnabled?['transaction','committed'] as con
   expect(unmatchedR).toMatchObject({success:true,reconciliation_id:expect.any(String)});
   expect(await write("SELECT public.add_statement_line($1,CURRENT_DATE,'QA unmatched statement',2,NULL) r",[unmatchedR.reconciliation_id],ids.users.super_admin)).toMatchObject({success:true});
   expect(await write("SELECT public.complete_bank_reconciliation($1) r",[unmatchedR.reconciliation_id],ids.users.super_admin)).toMatchObject({success:true});
+  const offlineNumber=await write('SELECT public.next_fiscal_pos_sale_number($1,$2,NULL) r',[ids.branchA,ids.shiftA],ids.users.cashier);
+  const offlineKey='sale:'+randomUUID();
+  const normalReceipt=await write(`SELECT public.process_offline_sale_idempotent(p_client_operation_key := $1,p_invoice_number := $2,p_branch_id := $3,p_warehouse_id := $4,p_customer_id := NULL,p_salesperson_id := NULL,p_subtotal := 20,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 20,p_paid_amount := 20,p_payment_method := 'cash',p_status := 'completed',p_items := $5::jsonb,p_shift_id := $6,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL,p_reconcile_only := false) r`,[offlineKey,offlineNumber.number,ids.branchA,ids.whA,JSON.stringify([{product_id:product,unit_name:'piece',quantity:1,unit_price:20,discount_amount:0,bonus_quantity:0,total:20}]),ids.shiftA],ids.users.cashier);
+  expect(normalReceipt,JSON.stringify(normalReceipt)).toMatchObject({success:true,sale_id:expect.any(String)});
+  const opKey=(await db.query('SELECT operation_key FROM private.pos_sale_idempotency WHERE sale_id=$1',[normalReceipt.sale_id])).rows[0].operation_key;
+
   const original=(await db.query("SELECT md5(to_jsonb(t)::text) digest FROM public.treasury_accounts t WHERE id=$1",[cashId])).rows;
   const old=(await db.query("SELECT id,md5(to_jsonb(d)::text) digest FROM public.daily_closes d WHERE branch_id=$1",[ids.branchA])).rows;
   const scope=await read('SELECT public.get_owner_period_opening_candidates($1,$2,$3) r',[ids.branchA,start,end]);
@@ -194,6 +200,42 @@ describe.skipIf(!local).each(committedEnabled?['transaction','committed'] as con
   expect(await write(importSql,[...args,candidate.reference,randomUUID()])).toMatchObject({success:false,error:'FISCAL_SAVED_CANDIDATE_EXISTING_REVIEW'});
   const submission=(await db.query("SELECT entries FROM private.fiscal_owner_holdings_evidence_submission WHERE scope_id=$1 AND submission_digest=$2",[result.scope_reference,result.submission_digest])).rows[0].entries;
   expect(Object.values(submission)).toEqual([expect.objectContaining({mode:'document_candidate',document_date:opening,document_amount:'18.45',document_currency:'EGP',reference:'QA counted cash',verified:false})]);
+  const barrierScope=[ids.branchA,result.scope_reference,result.scope_digest];
+  const prepareBarrier='SELECT public.prepare_fiscal_owner_offline_barrier($1,$2,$3,$4) r',registerDevice='SELECT public.register_fiscal_offline_device($1,$2,$3) r',barrierStatus='SELECT public.get_fiscal_owner_offline_barrier_status($1,$2,$3,$4) r',ackDrain='SELECT public.ack_fiscal_offline_drain($1,$2,$3,$4,$5,$6,$7) r';
+  const emptyBarrier=await write(prepareBarrier,[...barrierScope,randomUUID()]);
+  expect(emptyBarrier).toMatchObject({success:true,registered_device_count:0,legacy_unknown_clients:true,offline_lease_enforced:false,ready:false});
+  const deviceKey=randomUUID(),cashier=ids.users.cashier;
+  expect(await write(registerDevice,[ids.branchB,deviceKey,'qa-test'],cashier)).toMatchObject({success:false,error:'FISCAL_OFFLINE_DEVICE_SCOPE_REQUIRED'});
+  const enrolled=await write(registerDevice,[ids.branchA,deviceKey,'qa-test'],cashier);expect(enrolled).toMatchObject({success:true,device_reference:expect.any(String),registered_only:true,ready:false});
+  expect(await write(registerDevice,[ids.branchA,deviceKey,'qa-test'],cashier)).toMatchObject({success:true,device_reference:enrolled.device_reference});
+  expect(await write(barrierStatus,[...barrierScope,emptyBarrier.barrier_reference])).toMatchObject({success:true,roster_changed:true,registered_device_count:0,current_registered_device_count:1,ready:false});
+  expect(await write(prepareBarrier,[...barrierScope,randomUUID()],cashier)).toMatchObject({success:false,error:'FISCAL_OFFLINE_OWNER_SCOPE_REQUIRED'});
+  const barrierReq=randomUUID(),barrier=await write(prepareBarrier,[...barrierScope,barrierReq]);
+  expect(barrier).toMatchObject({success:true,registered_device_count:1,ready:false});
+  const ackBase=[ids.branchA,enrolled.device_reference,deviceKey,barrier.barrier_reference];
+  const listDevice='SELECT public.get_fiscal_offline_device_barriers($1,$2,$3) r';
+  expect(await write(listDevice,[ids.branchA,enrolled.device_reference,deviceKey],cashier)).toMatchObject({success:true,rows:[{barrier_reference:barrier.barrier_reference,period_start:start,through_date:end,roster_changed:false}],ready:false});
+  expect(await write(listDevice,[ids.branchA,enrolled.device_reference,deviceKey],ids.users.super_admin)).toMatchObject({success:false,error:'FISCAL_OFFLINE_DEVICE_SCOPE_REQUIRED'});
+
+
+  expect(await write(ackDrain,[...ackBase,randomUUID(),[0,0,0,0,0],[opKey]],ids.users.super_admin)).toMatchObject({success:false,error:'FISCAL_OFFLINE_DEVICE_SCOPE_REQUIRED'});
+  expect(await write(ackDrain,[...ackBase,randomUUID(),[1,0,0,0,0],[opKey]],cashier)).toMatchObject({success:true,unresolved_count:1,verified_receipt_count:1,local_candidate_clear:false,whole_branch_verified:false,ready:false});
+  expect(await write(ackDrain,[...ackBase,randomUUID(),[0,0,0,0,0],['sale:'+randomUUID()]],cashier)).toMatchObject({success:true,verified_receipt_count:0,local_candidate_clear:false,ready:false});
+  const ackReq=randomUUID(),ack=await write(ackDrain,[...ackBase,ackReq,[0,0,0,0,0],[opKey]],cashier);
+  expect(ack).toMatchObject({success:true,verified_receipt_count:1,local_candidate_clear:true,local_queues_frozen:false,whole_branch_verified:false,ready:false});
+  expect(await write(ackDrain,[...ackBase,ackReq,[0,0,0,0,0],[opKey]],cashier)).toMatchObject({success:true,ack_reference:ack.ack_reference});
+  expect(await write(ackDrain,[...ackBase,ackReq,[1,0,0,0,0],[opKey]],cashier)).toMatchObject({success:false,error:'FISCAL_OFFLINE_ACK_CONFLICT'});
+  const drainStatus=await write(barrierStatus,[...barrierScope,barrier.barrier_reference]);
+  expect(drainStatus).toMatchObject({success:true,acknowledged_device_count:1,local_clear_candidate_count:1,pending_device_count:0,legacy_unknown_clients:true,whole_branch_verified:false,ready:false});
+  expect(JSON.stringify(drainStatus)).not.toContain(opKey);expect(JSON.stringify(drainStatus)).not.toContain(deviceKey);
+  expect(await write(barrierStatus,[...barrierScope,barrier.barrier_reference],cashier)).toMatchObject({success:false,error:'FISCAL_OFFLINE_OWNER_SCOPE_REQUIRED'});
+  expect(await write(registerDevice,[ids.branchA,randomUUID(),'qa-test'],cashier)).toMatchObject({success:true});
+  expect(await write(ackDrain,[...ackBase,randomUUID(),[0,0,0,0,0],[opKey]],cashier)).toMatchObject({success:false,error:'FISCAL_OFFLINE_BARRIER_UNKNOWN_OR_STALE'});
+  expect(await write(prepareBarrier,[...barrierScope,barrierReq])).toMatchObject({success:false,error:'FISCAL_OFFLINE_ROSTER_CHANGED'});
+  expect(await write(barrierStatus,[...barrierScope,barrier.barrier_reference])).toMatchObject({success:true,roster_changed:true,current_registered_device_count:2,ready:false});
+  expect(await write(listDevice,[ids.branchA,enrolled.device_reference,deviceKey],cashier)).toMatchObject({success:true,rows:[{barrier_reference:barrier.barrier_reference,roster_changed:true}],ready:false});
+  expect((await db.query("SELECT has_table_privilege('authenticated','private.fiscal_offline_device_registry','SELECT') auth,has_table_privilege('anon','private.fiscal_offline_drain_ack','SELECT') anon,has_table_privilege('service_role','private.fiscal_offline_drain_barrier','SELECT') service")).rows[0]).toEqual({auth:false,anon:false,service:false});
+
   const programSql='SELECT public.prepare_fiscal_owner_program_balances($1,$2,$3,$4) r',programArgs=[ids.branchA,result.scope_reference,result.scope_digest,randomUUID()];
   expect(await write(programSql,programArgs,ids.users.cashier_b)).toMatchObject({success:false,error:'FISCAL_PROGRAM_OWNER_SCOPE_REQUIRED'});
   const program=await write(programSql,programArgs);

@@ -1,7 +1,19 @@
 {
-  "generated_at": "2027-01-01T23:40:50.640Z",
+  "generated_at": "2027-01-02T00:54:13.899Z",
   "source": "scripts/db/gen-contract.js (extracted from src/api/domains + src)",
   "rpcs": [
+    {
+      "name": "ack_fiscal_offline_drain",
+      "params": [
+        "barrier_reference",
+        "branch_id",
+        "counts",
+        "device_key",
+        "device_reference",
+        "receipt_candidates",
+        "request_id"
+      ]
+    },
     {
       "name": "add_inventory_batch",
       "params": [
@@ -729,6 +741,14 @@
       ]
     },
     {
+      "name": "get_fiscal_offline_device_barriers",
+      "params": [
+        "branch_id",
+        "device_key",
+        "device_reference"
+      ]
+    },
+    {
       "name": "get_fiscal_owner_final_review_preview",
       "params": [
         "branch_id",
@@ -744,6 +764,15 @@
         "kind",
         "limit",
         "offset",
+        "scope_digest",
+        "scope_id"
+      ]
+    },
+    {
+      "name": "get_fiscal_owner_offline_barrier_status",
+      "params": [
+        "barrier_reference",
+        "branch_id",
         "scope_digest",
         "scope_id"
       ]
@@ -1482,6 +1511,15 @@
       ]
     },
     {
+      "name": "prepare_fiscal_owner_offline_barrier",
+      "params": [
+        "branch_id",
+        "request_id",
+        "scope_digest",
+        "scope_id"
+      ]
+    },
+    {
       "name": "prepare_fiscal_owner_program_balances",
       "params": [
         "branch_id",
@@ -1964,6 +2002,14 @@
         "issue_kind",
         "screen",
         "user_message"
+      ]
+    },
+    {
+      "name": "register_fiscal_offline_device",
+      "params": [
+        "app_version",
+        "branch_id",
+        "device_key"
       ]
     },
     {
