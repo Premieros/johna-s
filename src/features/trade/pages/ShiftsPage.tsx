@@ -142,7 +142,7 @@ export function ShiftsPage() {
     if (!targetBranchId) { show(t('selectBranchFirst'), 'error'); return; }
     const existingOpen = items.find((shift) => shift.branch_id === targetBranchId && shift.status === 'open');
     if (existingOpen) {
-      show(isAr ? 'يوجد شفت مفتوح بالفعل لهذا الفرع. يجب إغلاقه قبل فتح شفت جديد.' : 'This branch already has an open shift. Close it before opening another.', 'error');
+      show(isAr ? 'يوجد شفت مفتوح بالفعل لهذا الفرع. يجب إغلاقه قبل فتح شفت جديد.' : 'This branch already has an open shift. Close it before opening another.', 'error', { diagnosticCode: 'SHIFT_ALREADY_OPEN', action: 'shift_open_existing', issueKind: 'expected', branchId: targetBranchId });
       setOpenModal(false);
       return;
     }
@@ -154,7 +154,9 @@ export function ShiftsPage() {
     if (openError) { show(openError.message, 'error'); return; }
     const res = data as RpcResult | null;
     if (!res?.success) {
-      show(res?.detail || res?.error || t('error'), 'error');
+      show(res?.detail || res?.error || t('error'), 'error', res?.error === 'SHIFT_ALREADY_OPEN'
+        ? { diagnosticCode: 'SHIFT_ALREADY_OPEN', action: 'shift_open', issueKind: 'expected', branchId: targetBranchId }
+        : undefined);
       if (res?.error === 'SHIFT_ALREADY_OPEN') { setOpenModal(false); reloadShifts(); }
       return;
     }
@@ -250,7 +252,7 @@ export function ShiftsPage() {
             isAr
               ? `تعذر إغلاق الوردية: يوجد ${block.openOrderCount} طلب مفتوح/معلق على ${block.openTableCount} طاولة.`
               : `Shift close blocked: ${block.openOrderCount} open/held order(s) on ${block.openTableCount} table(s).`,
-            'error',
+            'error', { diagnosticCode: 'OPEN_ORDERS_BLOCK_SHIFT_CLOSE', action: 'shift_close', issueKind: 'expected', branchId: closeTarget.branch_id },
           );
           return;
         }
@@ -361,15 +363,15 @@ export function ShiftsPage() {
       const res = data as BusinessDayCloseResult | null;
       if (!res?.success) {
         if (res?.error === 'OPEN_SHIFTS_REMAIN') {
-          show(isAr ? 'تعذر ترحيل اليوم مع الشفت المفتوح.' : 'Could not roll the day while the shift is open.', 'error');
+          show(isAr ? 'تعذر ترحيل اليوم مع الشفت المفتوح.' : 'Could not roll the day while the shift is open.', 'error', { diagnosticCode: 'OPEN_SHIFTS_REMAIN', action: 'day_close', issueKind: 'expected', branchId: targetBranchId });
           return;
         }
         if (res?.error === 'CURRENT_BUSINESS_DAY_ALREADY_CLOSED') {
-          show(isAr ? 'اليومية الحالية مغلقة بالفعل؛ حدّث الصفحة لإظهار يوم العمل الجديد.' : 'The current business day is already closed; refresh to load the next workday.', 'error');
+          show(isAr ? 'اليومية الحالية مغلقة بالفعل؛ حدّث الصفحة لإظهار يوم العمل الجديد.' : 'The current business day is already closed; refresh to load the next workday.', 'error', { diagnosticCode: 'CURRENT_BUSINESS_DAY_ALREADY_CLOSED', action: 'day_close', issueKind: 'expected', branchId: targetBranchId });
           return;
         }
         if (res?.error === 'NO_SHIFTS_FOR_DAY') {
-          show(isAr ? 'لا توجد شفتات لهذا اليوم المالي، لذلك لا يمكن إغلاقه بوضع أول شفت/آخر شفت.' : 'No shifts exist for this business date, so shift-span day close cannot run.', 'error');
+          show(isAr ? 'لا توجد شفتات لهذا اليوم المالي، لذلك لا يمكن إغلاقه بوضع أول شفت/آخر شفت.' : 'No shifts exist for this business date, so shift-span day close cannot run.', 'error', { diagnosticCode: 'NO_SHIFTS_FOR_DAY', action: 'day_close', issueKind: 'expected', branchId: targetBranchId });
           return;
         }
         if (res?.error === 'BUSINESS_DAY_NOT_FINISHED') {
@@ -379,7 +381,7 @@ export function ShiftsPage() {
             : '';
           show(isAr
             ? (cutoffLabel ? `لا يمكن إغلاق يوم العمل قبل ${cutoffLabel} بتوقيت القاهرة. يمكنك متابعة العمل حتى الموعد المحدد في إعدادات الفرع.` : 'لا يمكن إغلاق يوم العمل قبل موعد النهاية المحدد في إعدادات الفرع.')
-            : (cutoffLabel ? `The business day cannot close before ${cutoffLabel} Cairo time. Continue working until the branch cutoff.` : 'The business day cannot close before the end time configured for this branch.'), 'error', { action: 'day_close_before_cutoff', branchId: targetBranchId });
+            : (cutoffLabel ? `The business day cannot close before ${cutoffLabel} Cairo time. Continue working until the branch cutoff.` : 'The business day cannot close before the end time configured for this branch.'), 'error', { diagnosticCode: 'BUSINESS_DAY_NOT_FINISHED', action: 'day_close_before_cutoff', issueKind: 'expected', branchId: targetBranchId });
           return;
         }
         show(res?.detail || res?.error || t('error'), 'error');
