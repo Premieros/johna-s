@@ -167,6 +167,15 @@ describe.skipIf(!local).each(committedEnabled?['transaction','committed'] as con
   expect(normalReceipt,JSON.stringify(normalReceipt)).toMatchObject({success:true,sale_id:expect.any(String)});
   const opKey=(await db.query('SELECT operation_key FROM private.pos_sale_idempotency WHERE sale_id=$1',[normalReceipt.sale_id])).rows[0].operation_key;
 
+  const lotProduct=randomUUID(),lotUnit=randomUUID();
+  await db.query("INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active) VALUES($1,'QA original multi-lot product',$2,8,20,true)",[lotProduct,ids.branchA]);
+  await db.query("INSERT INTO public.inventory_units(id,code,name,unit_type,branch_id,cost_price,sale_price,is_active) VALUES($1,$2,'QA multi-lot unit','ready',$3,8,20,true)",[lotUnit,randomUUID(),ids.branchA]);
+  await db.query('INSERT INTO public.product_unit_links(product_id,unit_id,quantity) VALUES($1,$2,1)',[lotProduct,lotUnit]);
+  await db.query('INSERT INTO public.inventory_unit_batches(unit_id,branch_id,warehouse_id,quantity,unit_cost) VALUES($1,$2,$3,1,7),($1,$2,$3,1,9)',[lotUnit,ids.branchA,ids.whA]);
+  await attachRawComponentToUnit(db,lotUnit,ids.branchA,ids.whA,4,8);
+  const lotNumber=await write('SELECT public.next_fiscal_pos_sale_number($1,$2,NULL) r',[ids.branchA,ids.shiftA],ids.users.cashier);
+  const lotSale=await write(`SELECT public.process_sale_idempotent(p_client_operation_key := $1,p_invoice_number := $2,p_branch_id := $3,p_warehouse_id := $4,p_customer_id := NULL,p_salesperson_id := NULL,p_subtotal := 40,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 40,p_paid_amount := 40,p_payment_method := 'cash',p_status := 'completed',p_items := $5::jsonb,p_shift_id := $6,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) r`,['sale:'+randomUUID(),lotNumber.number,ids.branchA,ids.whA,JSON.stringify([{product_id:lotProduct,unit_name:'piece',quantity:2,unit_price:20,discount_amount:0,bonus_quantity:0,total:40}]),ids.shiftA],ids.users.cashier);
+  expect(lotSale,JSON.stringify(lotSale)).toMatchObject({success:true,sale_id:expect.any(String)});
   const original=(await db.query("SELECT md5(to_jsonb(t)::text) digest FROM public.treasury_accounts t WHERE id=$1",[cashId])).rows;
   const old=(await db.query("SELECT id,md5(to_jsonb(d)::text) digest FROM public.daily_closes d WHERE branch_id=$1",[ids.branchA])).rows;
   const scope=await read('SELECT public.get_owner_period_opening_candidates($1,$2,$3) r',[ids.branchA,start,end]);
@@ -345,6 +354,34 @@ describe.skipIf(!local).each(committedEnabled?['transaction','committed'] as con
   expect((await db.query(priceProofSql,[program.bundle_reference,approvedPrice.event_id])).rows[0].proof).toMatchObject({recorded_pricing_metadata_only:true});
 
   expect(openProof.event_coverage.family_summary.treasury.recorded_effect_count).toBeGreaterThanOrEqual(2);
+  expect((final.recorded_source_status as {blockers:string[]}).blockers).toContain('RECORDED_UNIT_HOLDINGS_UNRESOLVED');
+  expect(final.recorded_source_status).toMatchObject({unit_opening_holdings_certified:false});
+  const unitGroupSql="SELECT private.fiscal_late_sale_unit_group(b,e,p.pin_digest) proof FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id JOIN public.inventory_unit_entries u ON u.id::text=e.source_id AND u.reference_type='sale' AND u.entry_type='sale' JOIN private.fiscal_late_cash_reconciliation_pin p ON p.reconciliation_id=b.cash_id AND p.family='drawer' AND p.payload->>'operation_type'='sale' AND p.payload->>'reference_id'=u.reference_id::text WHERE b.id=$1 AND u.reference_id=$2 AND e.source_kind='inventory_unit_entry'";
+  const unitGroup=(await db.query(unitGroupSql,[program.bundle_reference,actualSale.sale_id])).rows[0].proof;
+  expect(unitGroup).toMatchObject({recorded_original_sale_unit_group_only:true,recorded_unit_rows:1,recorded_cogs:10,recorded_inventory_credit_kind:'inventory_rm',physical_raw_or_product_stock_certified:false,unit_opening_holdings_certified:false,current_recipe_used:false,refund_unit_group_certified:false});
+  expect(openProof.event_coverage.family_summary.inventory_unit_entry.recorded_effect_count).toBeGreaterThanOrEqual(1);
+  const lotGroups=(await db.query(unitGroupSql,[program.bundle_reference,lotSale.sale_id])).rows;
+  expect(lotGroups).toHaveLength(2);expect(lotGroups[0].proof).toMatchObject({recorded_original_sale_unit_group_only:true,recorded_unit_rows:2,recorded_cogs:16,recorded_inventory_credit_kind:'inventory_rm'});expect(lotGroups[1].proof).toEqual(lotGroups[0].proof);
+  await db.query('SAVEPOINT changed_current_unit_recipe');try{
+   await db.query('UPDATE public.product_unit_links SET quantity=quantity+1 WHERE product_id=$1',[lotProduct]);
+   await db.query('UPDATE public.inventory_units SET cost_price=99 WHERE id=$1',[lotUnit]);
+   expect((await db.query(unitGroupSql,[program.bundle_reference,lotSale.sale_id])).rows.map(x=>x.proof)).toEqual(lotGroups.map(x=>x.proof));
+  }finally{await db.query('ROLLBACK TO SAVEPOINT changed_current_unit_recipe');await db.query('RELEASE SAVEPOINT changed_current_unit_recipe');}
+
+  expect((await db.query(unitGroupSql.replace('p.pin_digest',"repeat('0',32)"),[program.bundle_reference,actualSale.sale_id])).rows[0].proof).toBeNull();
+  await db.query('SAVEPOINT changed_original_unit_movement');try{
+   await db.query("UPDATE public.inventory_unit_entries SET quantity=quantity-1 WHERE reference_id=$1 AND reference_type='sale' AND entry_type='sale'",[actualSale.sale_id]);
+   expect((await db.query(unitGroupSql,[program.bundle_reference,actualSale.sale_id])).rows[0].proof).toBeNull();
+  }finally{await db.query('ROLLBACK TO SAVEPOINT changed_original_unit_movement');await db.query('RELEASE SAVEPOINT changed_original_unit_movement');}
+  await db.query('SAVEPOINT mixed_original_unit_and_physical_sale');try{
+   await db.query("INSERT INTO public.inventory_ledger(product_id,branch_id,warehouse_id,quantity,unit_cost,total_cost,before_qty,after_qty,entry_type,reference_type,reference_id) VALUES($1,$2,$3,-1,10,10,2,1,'sale','sale',$4)",[product,ids.branchA,ids.whA,actualSale.sale_id]);
+   expect((await db.query(unitGroupSql,[program.bundle_reference,actualSale.sale_id])).rows[0].proof).toBeNull();
+  }finally{await db.query('ROLLBACK TO SAVEPOINT mixed_original_unit_and_physical_sale');await db.query('RELEASE SAVEPOINT mixed_original_unit_and_physical_sale');}
+  await db.query('SAVEPOINT changed_original_unit_cogs');try{
+   await db.query("UPDATE public.journal_entry_lines SET debit=debit+1 WHERE journal_entry_id=(SELECT id FROM public.journal_entries WHERE reference_id=$1 AND reference_type='sale') AND account_id=(SELECT account_id FROM public.account_mappings WHERE branch_id=$2 AND semantic_key='cogs')",[actualSale.sale_id,ids.branchA]);
+   expect((await db.query(unitGroupSql,[program.bundle_reference,actualSale.sale_id])).rows[0].proof).toBeNull();
+  }finally{await db.query('ROLLBACK TO SAVEPOINT changed_original_unit_cogs');await db.query('RELEASE SAVEPOINT changed_original_unit_cogs');}
+  expect((await db.query(unitGroupSql,[program.bundle_reference,actualSale.sale_id])).rows[0].proof).toEqual(unitGroup);
   expect(openProof.event_coverage.family_summary.sale.recorded_effect_count).toBeGreaterThanOrEqual(3);
   const refundProofSql="SELECT private.fiscal_late_cumulative_refund_effect(b,e,p.pin_digest) proof FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id JOIN private.fiscal_late_cash_reconciliation_pin p ON p.reconciliation_id=b.cash_id AND p.family='drawer' AND p.payload->>'operation_type'='sale' AND p.payload->>'reference_id'=e.source_id WHERE b.id=$1 AND e.source_kind='sale' AND e.source_id=$2";
   const repeatedProof=(await db.query(refundProofSql,[program.bundle_reference,refundSale.sale_id])).rows[0].proof;
