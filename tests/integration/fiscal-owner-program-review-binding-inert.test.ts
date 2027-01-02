@@ -6,10 +6,13 @@ import {attachRawComponentToUnit} from './componentTestFixtures';
 import {installApprovedRawWriterFixture} from './approvedRawWriterFixture';
 import {canImpersonate,runAs,runAsPersist,seedRlsFixture,type RlsIds} from './rls';
 const url=getDbUrl(),local=!!url&&['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname);
-describe.skipIf(!local)('actual owner recorded source bundle and explicit final review binding',()=>{
+const committedEnabled=local&&(process.env.GITHUB_ACTIONS==='true'&&process.env.CI==='true'||process.env.QA_FISCAL_DISPOSABLE_REFUND==='true');
+describe.skipIf(!local).each(committedEnabled?['transaction','committed'] as const:['transaction'] as const)('actual owner recorded source bundle and explicit final review binding (%s)',mode=>{
+ const database='qa_fiscal_refund_'+randomUUID().replace(/-/g,'');let control:pg.Client|undefined,created=false;
+ const restart=async()=>{await db.query("COMMIT; BEGIN; SET LOCAL timezone='Africa/Cairo'");};
  let db:pg.Client,ids:RlsIds,available=false,org='',cashId='',cashName='';
  let start='',end='',opening='';
- beforeAll(async()=>{db=openDb(url!);await db.connect();await db.query("BEGIN; SET LOCAL timezone='Africa/Cairo'");await installApprovedRawWriterFixture(db,url!);ids=await seedRlsFixture(db);available=await canImpersonate(db);if(!available)return;
+ beforeAll(async()=>{let isolated=url!;if(mode==='committed'){const source=new URL(url!);const sourceName=decodeURIComponent(source.pathname.slice(1));expect(sourceName).toMatch(/^[a-zA-Z0-9_-]+$/);const maintenance=new URL(url!);maintenance.pathname=sourceName==='postgres'?'/template1':'/postgres';control=openDb(maintenance.toString());await control.connect();await control.query('CREATE DATABASE '+database+' TEMPLATE \"'+sourceName+'\"');created=true;source.pathname='/'+database;isolated=source.toString();}db=openDb(isolated);await db.connect();await db.query("BEGIN; SET LOCAL timezone='Africa/Cairo'");await installApprovedRawWriterFixture(db,url!);ids=await seedRlsFixture(db);available=await canImpersonate(db);if(!available)return;
   const dates=(await db.query("SELECT (date_trunc('month',d)-interval '1 month')::date::text start,(date_trunc('month',d)::date-1)::text stop,date_trunc('month',d)::date::text opening,d::text today FROM (SELECT (statement_timestamp() AT TIME ZONE 'Africa/Cairo')::date d)x")).rows[0];start=dates.start;end=dates.stop;opening=dates.opening;
   await db.query("INSERT INTO public.branch_settings(branch_id,currency,business_day_mode,business_day_start,business_day_end) VALUES($1,'EGP','fixed_time','00:00','00:00') ON CONFLICT(branch_id) DO UPDATE SET currency='EGP',business_day_mode=excluded.business_day_mode,business_day_start=excluded.business_day_start,business_day_end=excluded.business_day_end",[ids.branchA]);
   await db.query("INSERT INTO public.business_day_state(branch_id,business_date,started_at,updated_at) VALUES($1,$2,transaction_timestamp(),transaction_timestamp()) ON CONFLICT(branch_id) DO UPDATE SET business_date=excluded.business_date,started_at=excluded.started_at,updated_at=excluded.updated_at",[ids.branchA,dates.today]);
@@ -20,9 +23,9 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   await db.query("INSERT INTO public.daily_closes(branch_id,business_date,status,created_at,closed_at,report_snapshot) VALUES($1,$2,'closed',$3,$3,$4::jsonb)",[ids.branchA,end,times.we,JSON.stringify({success:true,business_day_mode:'fixed_time',window_start:(times.ws as Date).toISOString(),window_end:(times.we as Date).toISOString(),cash_after_outflows:18.45,cash_sales:18.45,currency:'EGP',payment_methods:[{method:'card',sales_total:12}]})]);
   // Current fixture includes a new-period open shift; add a prior-origin shift as a separate outstanding item.
   // The source is left open, never force-closed, and is rolled back with the synthetic test transaction.
-  await db.query("INSERT INTO public.shifts(branch_id,cashier_id,opened_at,created_at,status,opening_amount) VALUES($1,$2,$3::timestamptz-interval '1 hour',$3::timestamptz-interval '1 hour','open',0)",[ids.branchA,ids.users.owner,times.we]);
+  if(mode==='transaction')await db.query("INSERT INTO public.shifts(branch_id,cashier_id,opened_at,created_at,status,opening_amount) VALUES($1,$2,$3::timestamptz-interval '1 hour',$3::timestamptz-interval '1 hour','open',0)",[ids.branchA,ids.users.owner,times.we]);
  },30000);
- afterAll(async()=>{if(db){await db.query('ROLLBACK').catch(()=>{});await db.end();}});
+ afterAll(async()=>{if(db){await db.query('ROLLBACK').catch(()=>{});await db.end();}if(control){if(created)await control.query('DROP DATABASE '+database);await control.end();}});
  it('prepares actual program source evidence and binds the exact owner-reviewed external card proposal, never seals',async ctx=>{
   if(!available)return ctx.skip();
   const owner=ids.users.owner;
@@ -49,7 +52,32 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
     p_subtotal := 20,p_discount_amount := 2,p_discount_type := 'amount',p_tax_amount := 1.8,p_bonus_amount := 0,p_total := 19.8,p_payments := $4::jsonb,p_status := 'completed',p_items := $5::jsonb,p_shift_id := $6,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) r`,[taxSaleNumber.number,ids.branchA,ids.whA,JSON.stringify([{payment_method:'cash',amount:5},{payment_method:'card',amount:14.8}]),JSON.stringify([{product_id:product,unit_name:'piece',quantity:1,unit_price:20,discount_amount:0,bonus_quantity:0,total:20}]),ids.shiftA,'sale:'+randomUUID()],ids.users.cashier);
   expect(taxSale,JSON.stringify(taxSale)).toMatchObject({success:true,sale_id:expect.any(String)});
   await db.query("UPDATE public.branch_settings SET tax_enabled=false,tax_rate=0 WHERE branch_id=$1",[ids.branchA]);
+  await db.query("UPDATE public.roles SET permissions=permissions||$1::jsonb WHERE role='cashier'",[JSON.stringify(['sales.refund.create'])]);
+  const refundSaleNumber=await write('SELECT public.next_fiscal_pos_sale_number($1,$2,NULL) r',[ids.branchA,ids.shiftA],ids.users.cashier);
+  const refundSale=await write(`SELECT public.process_sale_split_idempotent(p_client_operation_key := $7,p_invoice_number := $1,p_branch_id := $2,p_warehouse_id := $3,p_customer_id := NULL,p_salesperson_id := NULL,
+    p_subtotal := 60,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 60,p_payments := $4::jsonb,p_status := 'completed',p_items := $5::jsonb,p_shift_id := $6,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) r`,[refundSaleNumber.number,ids.branchA,ids.whA,JSON.stringify([{payment_method:'cash',amount:15},{payment_method:'card',amount:45}]),JSON.stringify([{product_id:product,unit_name:'piece',quantity:3,unit_price:20,discount_amount:0,bonus_quantity:0,total:60}]),ids.shiftA,'sale:'+randomUUID()],ids.users.cashier);
+  expect(refundSale,JSON.stringify(refundSale)).toMatchObject({success:true,sale_id:expect.any(String)});
+  const refundLine=(await db.query('SELECT id FROM public.sale_items WHERE sale_id=$1',[refundSale.sale_id])).rows[0].id;
+  for(const index of [1,2]){
+   if(mode==='committed')await restart();
+   const items=[{sale_item_id:refundLine,quantity:1}],reason='QA recorded partial '+index;
+   const request=await write('SELECT public.request_manager_approval($1,$2,$3,$4::jsonb,$5) r',['refund','sale',refundSale.sale_id,JSON.stringify({items,reason,refund_total:20,invoice_number:refundSaleNumber.number}),reason],ids.users.cashier);
+   expect(request).toMatchObject({success:true,request_id:expect.any(String)});
+   expect(await write('SELECT public.decide_manager_approval($1,true,$2) r',[request.request_id,'QA approved partial'],ids.users.super_admin)).toMatchObject({success:true});
+   const refunded=await write('SELECT public.process_refund($1,$2::jsonb,$3) r',[refundSale.sale_id,JSON.stringify(items),reason],ids.users.cashier);
+   expect(refunded,JSON.stringify(refunded)).toMatchObject({success:true,refunded_amount:20,fully_refunded:false});
+  }
+  if(mode==='committed'){await restart();await db.query("INSERT INTO public.shifts(branch_id,cashier_id,opened_at,created_at,status,opening_amount) VALUES($1,$2,($3::date::timestamp AT TIME ZONE 'Africa/Cairo')-interval '1 hour',($3::date::timestamp AT TIME ZONE 'Africa/Cairo')-interval '1 hour','open',0)",[ids.branchA,ids.users.owner,opening]);}
 
+  const singleRefundNumber=await write('SELECT public.next_fiscal_pos_sale_number($1,$2,NULL) r',[ids.branchA,ids.shiftA],ids.users.cashier);
+  const singleRefundSale=await write(`SELECT public.process_sale_split_idempotent(p_client_operation_key := $7,p_invoice_number := $1,p_branch_id := $2,p_warehouse_id := $3,p_customer_id := NULL,p_salesperson_id := NULL,
+    p_subtotal := 40,p_discount_amount := 0,p_discount_type := 'amount',p_tax_amount := 0,p_bonus_amount := 0,p_total := 40,p_payments := $4::jsonb,p_status := 'completed',p_items := $5::jsonb,p_shift_id := $6,p_order_type := 'takeaway',p_table_id := NULL,p_order_id := NULL,p_guest_count := NULL) r`,[singleRefundNumber.number,ids.branchA,ids.whA,JSON.stringify([{payment_method:'cash',amount:10},{payment_method:'card',amount:30}]),JSON.stringify([{product_id:product,unit_name:'piece',quantity:2,unit_price:20,discount_amount:0,bonus_quantity:0,total:40}]),ids.shiftA,'sale:'+randomUUID()],ids.users.cashier);
+  expect(singleRefundSale,JSON.stringify(singleRefundSale)).toMatchObject({success:true,sale_id:expect.any(String)});
+  const singleRefundLine=(await db.query('SELECT id FROM public.sale_items WHERE sale_id=$1',[singleRefundSale.sale_id])).rows[0].id;
+  const singleItems=[{sale_item_id:singleRefundLine,quantity:1}],singleReason='QA one unambiguous original refund';
+  const singleRequest=await write('SELECT public.request_manager_approval($1,$2,$3,$4::jsonb,$5) r',['refund','sale',singleRefundSale.sale_id,JSON.stringify({items:singleItems,reason:singleReason,refund_total:20,invoice_number:singleRefundNumber.number}),singleReason],ids.users.cashier);
+  expect(singleRequest).toMatchObject({success:true});expect(await write('SELECT public.decide_manager_approval($1,true,$2) r',[singleRequest.request_id,'QA approved single partial'],ids.users.super_admin)).toMatchObject({success:true});
+  expect(await write('SELECT public.process_refund($1,$2::jsonb,$3) r',[singleRefundSale.sale_id,JSON.stringify(singleItems),singleReason],ids.users.cashier)).toMatchObject({success:true,refunded_amount:20,fully_refunded:false});
   const purchased=randomUUID(),supplier=randomUUID();
   const oldAt=(await db.query("SELECT ($1::date+time '12:00') AT TIME ZONE 'Africa/Cairo' at",[end])).rows[0].at;
   await db.query("INSERT INTO public.products(id,name,branch_id,cost_price,sale_price,is_active,created_at,product_type) VALUES($1,'QA recorded purchase product',$2,7,15,true,$3,'ready')",[purchased,ids.branchA,oldAt]);
@@ -235,7 +263,25 @@ describe.skipIf(!local)('actual owner recorded source bundle and explicit final 
   }finally{await db.query('ROLLBACK TO SAVEPOINT altered_price_read_model');await db.query('RELEASE SAVEPOINT altered_price_read_model');}
   expect((await db.query(priceProofSql,[program.bundle_reference,approvedPrice.event_id])).rows[0].proof).toMatchObject({recorded_pricing_metadata_only:true});
 
-  expect(openProof.event_coverage.family_summary.sale.recorded_effect_count).toBeGreaterThanOrEqual(2);
+  expect(openProof.event_coverage.family_summary.sale.recorded_effect_count).toBeGreaterThanOrEqual(3);
+  const refundProofSql="SELECT private.fiscal_late_cumulative_refund_effect(b,e,p.pin_digest) proof FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id JOIN private.fiscal_late_cash_reconciliation_pin p ON p.reconciliation_id=b.cash_id AND p.family='drawer' AND p.payload->>'operation_type'='sale' AND p.payload->>'reference_id'=e.source_id WHERE b.id=$1 AND e.source_kind='sale' AND e.source_id=$2";
+  const repeatedProof=(await db.query(refundProofSql,[program.bundle_reference,refundSale.sale_id])).rows[0].proof;
+  if(mode==='committed')expect(repeatedProof).toMatchObject({recorded_cumulative_refund_only:true,recorded_original_total:60,recorded_refunded_total:40,recorded_refund_methods:{cash:10,card:30}});
+  else expect(repeatedProof).toBeNull(); // Same transaction timestamps are ambiguous; do not invent grouping.
+  if(mode==='committed'){
+   await db.query('SAVEPOINT changed_cumulative_refund');try{
+    await db.query('UPDATE public.sales SET refunded_amount=refunded_amount+1 WHERE id=$1',[refundSale.sale_id]);
+    expect((await db.query(refundProofSql,[program.bundle_reference,refundSale.sale_id])).rows[0].proof).toBeNull();
+   }finally{await db.query('ROLLBACK TO SAVEPOINT changed_cumulative_refund');await db.query('RELEASE SAVEPOINT changed_cumulative_refund');}
+   expect((await db.query(refundProofSql,[program.bundle_reference,refundSale.sale_id])).rows[0].proof).toEqual(repeatedProof);
+  }
+  const refundProof=(await db.query(refundProofSql,[program.bundle_reference,singleRefundSale.sale_id])).rows[0].proof;
+  expect(refundProof).toMatchObject({recorded_cumulative_refund_only:true,recorded_refunded_total:20,recorded_original_total:40,recorded_refund_methods:{cash:5,card:15},tax_policy_certified:false,ledger_repaired:false,source_replayed:false});
+  await db.query('SAVEPOINT missing_original_refund_drawer');try{
+   await db.query("DELETE FROM public.shift_operations WHERE id=(SELECT id FROM public.shift_operations WHERE reference_id=$1 AND operation_type='refund' LIMIT 1)",[singleRefundSale.sale_id]);
+   expect((await db.query(refundProofSql,[program.bundle_reference,singleRefundSale.sale_id])).rows[0].proof).toBeNull();
+  }finally{await db.query('ROLLBACK TO SAVEPOINT missing_original_refund_drawer');await db.query('RELEASE SAVEPOINT missing_original_refund_drawer');}
+  expect((await db.query(refundProofSql,[program.bundle_reference,singleRefundSale.sale_id])).rows[0].proof).toEqual(refundProof);
   const taxSaleProofSql="SELECT private.fiscal_late_sale_money_effect(b,e) proof FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='sale' AND e.source_id=$2";
   expect((await db.query(taxSaleProofSql,[program.bundle_reference,taxSale.sale_id])).rows[0].proof).toMatchObject({recorded_invoice_money_only:true,recorded_subtotal:20,recorded_discount:2,recorded_tax:1.8,recorded_funding_total:19.8,updated_tax_policy_used:false,stock_valuation_certified:false});
   await db.query('SAVEPOINT changed_recorded_tax_sale');try{
