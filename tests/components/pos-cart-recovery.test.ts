@@ -37,8 +37,8 @@ describe('POS saved-order and cart recovery', () => {
     expect(mocks.show).toHaveBeenCalledWith(expect.stringContaining('local items are retained'),'error',expect.objectContaining({action:'pos_update_order'}));
   });
   it.each(['ORDER_CLOSED','ORDER_CANCELLED','ORDER_NOT_EDITABLE'].flatMap(code =>
-    (['holdOrder','sendToKitchen','printReceipt'] as const).map(entry => [code, entry] as const)))
-  ('blocks %s after known resume refusal before %s writes', async (code, entry) => {
+    (['holdOrder','sendToKitchen','printReceipt'] as const).map(entry => [code, entry] as const)))(
+  'blocks %s after known resume refusal before %s writes', async (code, entry) => {
     mocks.fetch.mockRejectedValueOnce(new Error(code));
     mocks.update.mockResolvedValue({data:{success:false,error:'ORDER_NOT_EDITABLE'},error:null});
     const {result}=renderHook(()=>usePosOrder({...input('order'),effSettings:{} as UsePosOrderInput['effSettings']}));

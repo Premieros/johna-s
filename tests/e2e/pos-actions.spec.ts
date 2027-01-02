@@ -542,9 +542,12 @@ test.describe('POS action-level', () => {
     await addProduct(page);
     await page.getByTestId('pos-action-hold').click();
     await page.getByTestId('pos-action-send-kitchen').click();
-    await page.getByTestId('pos-action-print').click();
+    // No item was sent: the real header therefore offers no Print action.
+    // The direct print entry remains separately tested at the actual hook.
+    await expect(page.getByTestId('pos-action-print')).toHaveCount(0);
     expect(updates).toBe(0);
     expect(rpcCalls).not.toContain('create_order');expect(rpcCalls).not.toContain('send_to_kitchen');
+    expect(rpcCalls).not.toContain('enqueue_cloud_open_order_print');
     await expect(page.getByTestId(`pos-cart-qty-${PRODUCT_ID}`)).toHaveText('1');
     page.once('dialog',dialog=>dialog.dismiss());await page.getByTestId('pos-action-new-order').click();
     await expect(warning).toBeVisible();
