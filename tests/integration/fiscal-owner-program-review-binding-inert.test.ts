@@ -397,6 +397,19 @@ describe.skipIf(!local).each(committedEnabled?['transaction','committed'] as con
   if(mode==='transaction'){
    expect((await db.query('SELECT sale_id,amount::float8 amount FROM public.customer_payments WHERE id=$1',[creditReceiptId])).rows[0]).toEqual({sale_id:creditSaleId,amount:5});
    expect((await db.query('SELECT purchase_id,amount::float8 amount FROM public.supplier_payments WHERE id=$1',[partySupplierReceiptId])).rows[0]).toEqual({purchase_id:partyPurchaseId,amount:3});
+   const apPurchaseSql="SELECT private.fiscal_late_direct_purchase_effect(b,e) proof FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='purchase' AND e.source_id=$2";
+   const originalAp=(await db.query(apPurchaseSql,[program.bundle_reference,partyPurchaseId])).rows[0].proof;
+   expect(originalAp).toMatchObject({payment_method:'credit',goods_subtotal:7,recorded_funding_total:7,original_ap_funding_total:7,recorded_targeted_later_settlements:3,recorded_document_outstanding:4,cash_funding_reclassified:false,targeted_settlement_proof:{targeted_ap_settlement_only:true}});
+   expect((await db.query("SELECT amount::float8 amount,event_type,target_type FROM public.supplier_payment_allocations WHERE supplier_payment_id=$1 AND purchase_id=$2",[partySupplierReceiptId,partyPurchaseId])).rows).toEqual([{amount:3,event_type:'apply',target_type:'purchase'}]);
+   expect((await db.query("SELECT l.credit::float8 credit,l.debit::float8 debit FROM public.journal_entry_lines l JOIN public.journal_entries j ON j.id=l.journal_entry_id JOIN public.account_mappings m ON m.account_id=l.account_id AND m.branch_id=j.branch_id AND m.semantic_key='ap' WHERE j.reference_type='purchase' AND j.reference_id=$1",[partyPurchaseId])).rows).toEqual([{credit:7,debit:0}]);
+   await db.query('SAVEPOINT changed_targeted_ap_allocation');try{
+    await expect(db.query("UPDATE public.supplier_payment_allocations SET amount=amount+1 WHERE supplier_payment_id=$1",[partySupplierReceiptId])).rejects.toThrow("SUPPLIER_PAYMENT_ALLOCATION_IMMUTABLE");
+   }finally{await db.query('ROLLBACK TO SAVEPOINT changed_targeted_ap_allocation');await db.query('RELEASE SAVEPOINT changed_targeted_ap_allocation');}
+   await db.query('SAVEPOINT changed_targeted_ap_payment');try{
+    await db.query("UPDATE public.supplier_payments SET amount=amount+1 WHERE id=$1",[partySupplierReceiptId]);
+    expect((await db.query(apPurchaseSql,[program.bundle_reference,partyPurchaseId])).rows[0].proof).toBeNull();
+   }finally{await db.query('ROLLBACK TO SAVEPOINT changed_targeted_ap_payment');await db.query('RELEASE SAVEPOINT changed_targeted_ap_payment');}
+   expect((await db.query(apPurchaseSql,[program.bundle_reference,partyPurchaseId])).rows[0].proof).toEqual(originalAp);
    const partyPins=(await db.query("SELECT k.party_kind,k.status,k.recorded_current_document_debt::float8 debt,k.recorded_current_gl::float8 gl FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_party_obligation_pin k ON k.projection_id=b.party_id WHERE b.id=$1 AND k.party_id IN($2,$3) ORDER BY k.party_kind",[program.bundle_reference,creditEmployee,creditSupplier])).rows;
    expect(partyPins).toEqual([{party_kind:'customer',status:'recorded_book_reconciled',debt:15,gl:15},{party_kind:'supplier',status:'recorded_book_reconciled',debt:4,gl:4}]);
    expect(openProof.event_coverage.family_summary.customer_payment).toMatchObject({recorded_effect_count:1,unresolved_count:1});expect(openProof.event_coverage.family_summary.supplier_payment).toMatchObject({recorded_effect_count:1,unresolved_count:1});
