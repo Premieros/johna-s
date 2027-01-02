@@ -428,6 +428,20 @@ describe.skipIf(!local).each(committedEnabled?['transaction','committed'] as con
   const grnEffects=await db.query("SELECT e.source_id,private.fiscal_late_product_grn_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='purchase_receipt' AND e.source_id=ANY($2::text[])",[program.bundle_reference,[grn1.receipt_id,grn2.receipt_id]]);
   expect(grnEffects.rows.find(x=>x.source_id===grn1.receipt_id)).toMatchObject({effect:{stock_effects_only:true,receipt_recorded_value:7}});
   expect(grnEffects.rows.find(x=>x.source_id===grn2.receipt_id)).toMatchObject({effect:{stock_effects_only:true,receipt_recorded_value:14}});
+  const mirrorSql="SELECT private.fiscal_late_direct_purchase_stock_mirror_metadata(b,e,private.fiscal_late_direct_purchase_effect(b,parent)) proof FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id JOIN public.stock_transactions t ON t.id::text=e.source_id JOIN private.fiscal_late_existing_event parent ON parent.observation_id=b.observation_id AND parent.branch_id=e.branch_id AND parent.source_kind='purchase' AND parent.source_role='document' AND parent.source_id=t.reference_id::text WHERE b.id=$1 AND e.source_kind='stock_transaction' AND t.reference_id=$2";
+  const purchaseMirror=(await db.query(mirrorSql,[program.bundle_reference,actualPurchase.purchase_id])).rows[0].proof;
+  expect(purchaseMirror).toMatchObject({recorded_stock_mirror_only:true,financial_posting_certified:false,stock_movement_counted_again:false});
+  expect((await db.query(mirrorSql,[program.bundle_reference,taxPurchase.purchase_id])).rows[0].proof).toMatchObject({recorded_stock_mirror_only:true,financial_posting_certified:false});
+  expect(openProof.event_coverage.family_summary.stock_transaction.recorded_metadata_count).toBeGreaterThanOrEqual(4);
+  await db.query('SAVEPOINT changed_purchase_mirror');try{
+   await db.query("UPDATE public.stock_transactions SET after_quantity=after_quantity+1 WHERE reference_type='purchase' AND reference_id=$1",[actualPurchase.purchase_id]);
+   expect((await db.query(mirrorSql,[program.bundle_reference,actualPurchase.purchase_id])).rows[0].proof).toBeNull();
+  }finally{await db.query('ROLLBACK TO SAVEPOINT changed_purchase_mirror');await db.query('RELEASE SAVEPOINT changed_purchase_mirror');}
+  await db.query('SAVEPOINT duplicate_purchase_mirror');try{
+   await db.query("INSERT INTO public.stock_transactions(product_id,warehouse_id,branch_id,transaction_type,component_flow,reference_type,reference_id,quantity,before_quantity,after_quantity,unit_cost,created_by,created_at) SELECT product_id,warehouse_id,branch_id,transaction_type,component_flow,reference_type,reference_id,quantity,before_quantity,after_quantity,unit_cost,created_by,created_at FROM public.stock_transactions WHERE reference_type='purchase' AND reference_id=$1",[actualPurchase.purchase_id]);
+   expect((await db.query(mirrorSql,[program.bundle_reference,actualPurchase.purchase_id])).rows[0].proof).toBeNull();
+  }finally{await db.query('ROLLBACK TO SAVEPOINT duplicate_purchase_mirror');await db.query('RELEASE SAVEPOINT duplicate_purchase_mirror');}
+  expect((await db.query(mirrorSql,[program.bundle_reference,actualPurchase.purchase_id])).rows[0].proof).toEqual(purchaseMirror);
   expect(openProof.event_coverage.family_summary.purchase_receipt.recorded_effect_count).toBeGreaterThanOrEqual(2);
   expect(openProof.event_coverage.family_summary.purchase_receipt_item.recorded_effect_count).toBeGreaterThanOrEqual(2);
   const poEffects=await db.query("SELECT e.source_id,private.fiscal_late_complete_product_po_effect(b,e) effect FROM private.fiscal_owner_program_balance_bundle b JOIN private.fiscal_late_existing_event e ON e.observation_id=b.observation_id WHERE b.id=$1 AND e.source_kind='purchase' AND e.source_id=ANY($2::text[])",[program.bundle_reference,[po.purchase_id,pendingPo.purchase_id]]);
